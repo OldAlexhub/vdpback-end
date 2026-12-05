@@ -20,6 +20,8 @@ export function projectMongoStartupError(error, stage) {
     code = 'MONGO_URI'; guidance = 'Invalid project connection settings. Check MONGO_URL_PROJECT_DATABASE and percent-encode special characters in its credentials.';
   } else if (hasCode('ENOTFOUND', 'ENODATA', 'ESERVFAIL', 'EAI_AGAIN')) {
     code = 'MONGO_DNS'; guidance = 'MongoDB DNS lookup failed. Check the cluster hostname and SRV records in MONGO_URL_PROJECT_DATABASE.';
+  } else if (hasCode('ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR')) {
+    code = 'MONGO_TLS_ALERT'; guidance = 'MongoDB returned TLS alert internal error. First check Atlas Network Access for all Render service outbound IP ranges, then cluster/TLS configuration. Keep certificate verification enabled.';
   } else if (errors.some(item => /^(ERR_SSL_|ERR_TLS_|CERT_)/.test(String(item.code || ''))) || hasCode('UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN')) {
     code = 'MONGO_TLS'; guidance = 'MongoDB TLS negotiation failed. Check the cluster certificate and supported Node/driver versions; keep certificate verification enabled.';
   } else if (hasCode(20, 263)) {

@@ -101,7 +101,8 @@ test('Mongo startup diagnostics distinguish failures without leaking driver mess
   const cases = [
     [{ code: 18 }, 'MONGO_AUTH'], [{ code: 8000, message: `bad auth ${sensitive}` }, 'MONGO_AUTH'],
     [{ code: 13 }, 'MONGO_PERMISSIONS'], [{ name: 'MongoParseError' }, 'MONGO_URI'],
-    [{ code: 'ENOTFOUND' }, 'MONGO_DNS'], [{ code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' }, 'MONGO_TLS'],
+    [{ code: 'ENOTFOUND' }, 'MONGO_DNS'], [{ code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' }, 'MONGO_TLS_ALERT'],
+    [{ code: 'CERT_HAS_EXPIRED' }, 'MONGO_TLS'],
     [{ code: 20 }, 'MONGO_TRANSACTIONS'], [{ code: 85 }, 'MONGO_INDEX'],
     [{ name: 'MongoServerSelectionError' }, 'MONGO_NETWORK'], [{ code: 'ETIMEDOUT' }, 'MONGO_NETWORK'],
     [{ name: 'MongoServerSelectionError', reason: { servers: new Map([['private-host', { error: { cause: { code: 18 } } }]]) } }, 'MONGO_AUTH'],
