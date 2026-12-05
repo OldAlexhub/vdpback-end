@@ -1,0 +1,104 @@
+import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
+import { MongoSessionStore } from '../auth/mongo-session-store.js';
+
+const META = '__compass_finance_state__';
+const empty = () => ({ version: 1, users: [] });
+const options = { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' };
+export function projectMongoConfig({ uri, databaseName, sourceUri, sourceDatabaseName }) {
+  if (typeof uri !== 'string' || !/^mongodb(?:\+srv)?:\/\//.test(uri)) throw new Error('Set MONGO_URL_PROJECT_DATABASE to the dedicated project MongoDB URL, or demo://compass-finance for local development.');
+  if (uri === sourceUri) throw new Error('The project connection must be separate from MONGO_URL_READ_ONLY.');
+  const pathName = value => { try { return decodeURIComponent(value.split('?')[0].split('://')[1].split('/').slice(1).join('/')); } catch { return ''; } };
+  const selected = databaseName || pathName(uri) || 'compass_finance';
+  const protectedNames = ['admin', 'config', 'local', 'bigstar_db', sourceDatabaseName, sourceUri && pathName(sourceUri)].filter(Boolean).map(value => value.toLowerCase());
+  if (!/^[a-zA-Z0-9_-]{1,63}$/.test(selected) || protectedNames.includes(selected.toLowerCase())) throw new Error('Choose a dedicated MONGO_PROJECT_DATABASE; source and system databases cannot store Finance data.');
+  return { uri, databaseName: selected };
+}
+
+// Each array item is its own document. Statements and contracts never share a
+// single growing BSON document. Keep the existing domain model and audit IDs.
+export function encodeProjectState(state) {
+  if (state.version !== 1 || !Array.isArray(state.users)) throw new Error('Unsupported project data format.');
+  const rows = new Map();
+  const add = row => {
+    if (Buffer.byteLength(row.json || '', 'utf8') > 15 * 1024 * 1024) throw new Error('A project record exceeds the MongoDB document limit. Existing data was retained.');
+    if (rows.has(row._id)) throw new Error('Duplicate project record identity. Existing data was retained.');
+    rows.set(row._id, row);
+  };
+  for (const [key, value] of Object.entries(state)) {
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('Invalid project data key.');
+    if (!Array.isArray(value)) { add({ _id: `root:${key}`, key, kind: 'value', json: JSON.stringify(value) }); continue; }
+    add({ _id: `root:${key}`, key, kind: 'array' });
+    value.forEach((item, position) => {
+      const identity = typeof item?.id === 'string' ? `id:${item.id}` : `position:${position}`;
+      add({ _id: createHash('sha256').update(`${key}:${identity}`).digest('hex'), key, kind: 'item', position, json: JSON.stringify(item) });
+    });
+  }
+  return rows;
+}
+export function decodeProjectState(rows) {
+  if (!rows.length) return empty();
+  const result = {};
+  for (const row of rows.filter(row => row.kind !== 'item')) {
+    if (['__proto__', 'constructor', 'prototype'].includes(row.key)) throw new Error('Invalid project data key.');
+    result[row.key] = row.kind === 'array' ? [] : JSON.parse(row.json);
+  }
+  for (const row of rows.filter(row => row.kind === 'item').sort((a, b) => a.position - b.position)) {
+    if (!Object.hasOwn(result, row.key) || !Array.isArray(result[row.key])) throw new Error('Invalid project data structure.');
+    result[row.key].push(JSON.parse(row.json));
+  }
+  if (result.version !== 1 || !Array.isArray(result.users)) throw new Error('Unsupported project data format.');
+  return result;
+}
+
+export async function openMongoProjectState(config, { createClient = (uri, opts) => new mongoose.mongo.MongoClient(uri, opts), initialize = true } = {}) {
+  const { uri, databaseName } = projectMongoConfig(config);
+  const client = createClient(uri, { appName: 'CompassFinance-project', maxPoolSize: 10, serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000 });
+  try {
+    await client.connect();
+    const db = client.db(databaseName), collection = db.collection('compass_finance_state');
+    // Initialization is confined to the dedicated project database.
+    if (initialize) {
+      try { await collection.updateOne({ _id: META }, { $setOnInsert: { revision: 0 } }, { upsert: true }); }
+      catch (error) { if (error.code !== 11000) throw error; }
+      await collection.createIndex({ key: 1 });
+    }
+    async function transaction(action) {
+      const session = client.startSession();
+      try { return await session.withTransaction(() => action(session), options); }
+      finally { await session.endSession(); }
+    }
+    const read = keys => transaction(async session => decodeProjectState(await collection.find({ _id: { $ne: META },
+      ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray()));
+    // Verify transaction support at startup (Atlas / replica set required).
+    await read();
+    return {
+      mode: 'mongodb', read,
+      update: mutator => transaction(async session => {
+        // Acquire the project write lock before reading. Mongo retries a write
+        // conflict against the latest state, preserving cross-instance writes.
+        await collection.updateOne({ _id: META }, { $inc: { revision: 1 } }, { session });
+        const previous = await collection.find({ _id: { $ne: META } }, { session }).toArray();
+        const current = decodeProjectState(previous), next = await mutator(current);
+        if (next === current) return;
+        const encoded = encodeProjectState(next), old = new Map(previous.map(row => [row._id, row]));
+        const changes = [];
+        for (const [id, row] of encoded) {
+          const before = old.get(id);
+          if (!before || before.kind !== row.kind || before.position !== row.position || before.json !== row.json) changes.push({ replaceOne: { filter: { _id: id }, replacement: row, upsert: true } });
+        }
+        for (const id of old.keys()) if (!encoded.has(id)) changes.push({ deleteOne: { filter: { _id: id } } });
+        if (changes.length) await collection.bulkWrite(changes, { session, ordered: true });
+      }),
+      async sessionStore() {
+        const sessions = db.collection('compass_finance_sessions');
+        await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+        return new MongoSessionStore(sessions);
+      },
+      close: () => client.close(),
+    };
+  } catch {
+    await client.close().catch(() => {});
+    throw new Error('Cannot open the project MongoDB database. Check project credentials, network access and replica-set/Atlas transaction support. No source database is used as a fallback.');
+  }
+}

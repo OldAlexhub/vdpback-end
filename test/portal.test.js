@@ -41,9 +41,9 @@ test('startup seeding preserves an existing staff account', async (t) => {
   assert.equal(JSON.parse(await readFile(path.join(directory, 'project-demo.json'), 'utf8')).users.length, 1);
 });
 
-test('empty or real MongoDB URLs are rejected rather than connecting or falling back', async () => {
-  for (const uri of ['', undefined, 'mongodb://127.0.0.1/protected_source', 'mongodb+srv://example.invalid/source']) {
-    await assert.rejects(openProjectDatabase({ uri }), /Live database support is not enabled yet/);
+test('missing project configuration and protected source database names are rejected before connecting', async () => {
+  for (const uri of ['', undefined, 'mongodb://127.0.0.1/bigstar_db', 'mongodb+srv://example.invalid/admin']) {
+    await assert.rejects(openProjectDatabase({ uri }), /dedicated|MONGO_URL_PROJECT_DATABASE/);
   }
 });
 

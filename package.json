@@ -1,7 +1,7 @@
 {
   "name": "server",
   "version": "1.0.0",
-  "description": "Compass Finance local development API",
+  "description": "Compass Finance API",
   "license": "ISC",
   "author": "",
   "type": "module",
@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "migrate:project": "node scripts/import-project.js",
     "test": "node --test"
   },
   "dependencies": {

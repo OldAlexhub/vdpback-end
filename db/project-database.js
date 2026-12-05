@@ -1,5 +1,3 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../auth/passwords.js';
@@ -16,52 +14,28 @@ import { providerHandoverRevisions } from '../domain/provider-handovers.js';
 import { statementWorkflow } from './statement-workflow.js';
 import { statementStream } from '../domain/statement-readiness.js';
 
+import { openLocalProjectState } from './local-project-state.js';
+import { openMongoProjectState } from './mongo-project-state.js';
+
 const defaultDataDirectory = fileURLToPath(new URL('../data/', import.meta.url));
 
-// This adapter is deliberately local-only. It never opens a MongoDB connection,
-// never falls back to MONGO_URL_READ_ONLY, and rejects real connection strings.
-// A live project database adapter will be added when live access is configured.
-export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory }) {
-  if (uri !== 'demo://compass-finance') {
-    throw new Error('For local development, set MONGO_URL_PROJECT_DATABASE=demo://compass-finance. Live database support is not enabled yet.');
-  }
+// Both adapters share the existing domain rules. Only project-owned state is
+// persisted; the warehouse adapters remain strictly read-only.
+export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory, ...config }) {
+  const storage = uri === 'demo://compass-finance' ? await openLocalProjectState(dataDirectory) : await openMongoProjectState({ uri, ...config });
+  return createProjectDatabase(storage);
+}
 
-  await mkdir(dataDirectory, { recursive: true });
-  const filename = path.join(dataDirectory, 'project-demo.json');
-  let data;
-  try {
-    data = JSON.parse(await readFile(filename, 'utf8'));
-    if (data.version !== 1 || !Array.isArray(data.users)) {
-      throw new Error('Unsupported demo data format.');
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      throw new Error('Cannot read the local demo database. Existing data was not changed.');
-    }
-    data = { version: 1, users: [] };
-  }
-
-  // Serialize writes so concurrent year requests cannot overwrite each other
-  // or a newly seeded account. Commit the in-memory state only after rename.
-  let writeQueue = Promise.resolve();
-  function updateData(mutator) {
-    const operation = writeQueue.then(async () => {
-      const nextData = await mutator(data);
-      if (nextData === data) return;
-      const temporaryFile = `${filename}.${randomUUID()}.tmp`;
-      await writeFile(temporaryFile, `${JSON.stringify(nextData, null, 2)}\n`, { mode: 0o600 });
-      await rename(temporaryFile, filename);
-      data = nextData;
-    });
-    writeQueue = operation.catch(() => {});
-    return operation;
-  }
-
+export function createProjectDatabase(storage) {
+  const read = keys => storage.read(keys);
+  const updateData = mutator => storage.update(mutator);
   return {
-    mode: 'demo',
-    ...accountStore(async () => { await writeQueue; return structuredClone(data); }, updateData),
-    ...statementWorkflow(async () => { await writeQueue; return structuredClone(data); }, updateData),
-    async getSettings() { await writeQueue; return structuredClone(data.settings || null); },
+    mode: storage.mode,
+    close: () => storage.close(),
+    sessionStore: storage.sessionStore,
+    ...accountStore(() => read(['users']), updateData),
+    ...statementWorkflow(() => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions']), updateData),
+    async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
       await updateData((current) => current.settings ? current : { ...current, settings: { version: 1, introVideo: { enabled: !!introVideo?.videoId || !!introVideo?.required, videoId: introVideo?.videoId || null, required: !!introVideo?.required } } });
     },
@@ -74,7 +48,7 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
       }); return structuredClone(saved);
     },
     async getContractingState() {
-      await writeQueue;
+      const data = await read(['contractTemplates', 'contracts', 'calculationLibrary', 'calculationRevisions']);
       return structuredClone({ templates: data.contractTemplates || [], contracts: data.contracts || [], library: retainReviewedUberStandards(data.calculationLibrary || initialCalculationLibrary()), revisions: data.calculationRevisions || [] });
     },
     async applyProviderHandovers({ division, handovers, now }) {
@@ -129,14 +103,14 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
       return count;
     },
     async listStatements(divisionId) {
-      await writeQueue;
+      const data = await read(['statements']);
       return (data.statements || []).filter((row) => row.division.id === divisionId).map((row) => ({
         id: row.id, version: row.version, provider: structuredClone(row.provider), ...(row.payee ? { payee: structuredClone(row.payee) } : {}), cycle: structuredClone(row.cycle),
         status: row.status, createdAt: row.createdAt,
       })).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version);
     },
     async getStatement(divisionId, statementId) {
-      await writeQueue;
+      const data = await read(['statements']);
       return structuredClone((data.statements || []).find((row) => row.id === statementId && row.division.id === divisionId) || null);
     },
     async saveStatement(statement, actor, now = new Date()) {
@@ -155,7 +129,7 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
       return structuredClone(saved);
     },
     async getCalculationRevisions() {
-      await writeQueue;
+      const data = await read(['calculationRevisions']);
       if (data.calculationRevisions !== undefined && !Array.isArray(data.calculationRevisions)) throw new Error('Invalid revision history.');
       return structuredClone(data.calculationRevisions || []);
     },
@@ -183,6 +157,11 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
       return structuredClone(engine);
     },
     async getCalculationLibrary() {
+      const stored = (await read(['calculationLibrary'])).calculationLibrary;
+      if (stored !== undefined) {
+        validateCalculationLibrary(stored);
+        if (retainReviewedUberStandards(stored) === stored) return structuredClone(stored);
+      }
       await updateData((current) => {
         if (current.calculationLibrary !== undefined) {
           validateCalculationLibrary(current.calculationLibrary);
@@ -191,17 +170,17 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
         }
         return { ...current, calculationLibrary: initialCalculationLibrary() };
       });
-      return structuredClone(data.calculationLibrary);
+      return structuredClone((await read(['calculationLibrary'])).calculationLibrary);
     },
     async findUser(username, role) {
-      await writeQueue;
+      const data = await read(['users']);
       const user = data.users.find((candidate) => candidate.username === username && candidate.role === role);
       return user ? { ...user } : null;
     },
     async seedStaff({ username, password }) {
       const normalizedUsername = (username || '').trim().toLowerCase();
       if (!normalizedUsername || !password) {
-        throw new Error('Set DEMO_STAFF_USERNAME and DEMO_STAFF_PASSWORD in server/.env to create the demo staff account.');
+        throw new Error('Set ADMIN_USERNAME and ADMIN_PASSWORD (or the existing DEMO_STAFF settings) to initialize the staff account.');
       }
       await updateData(async (current) => {
         const existing = current.users.find((user) => user.username === normalizedUsername && user.role === 'staff');

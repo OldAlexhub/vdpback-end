@@ -1,3 +1,4 @@
+import { untrustedCrossSite } from '../auth/request-origin.js';
 import express from 'express';
 import { reportingPeriod } from '../domain/warehouse-performance.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
@@ -11,7 +12,7 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
   const root = '/api/staff/divisions/:divisionId/contracting';
   const videoPolicy = async () => { const settings = await database.getSettings?.(); const video = settings?.introVideo; return video ? { ...video, required: video.enabled && video.required, unavailable: video.enabled && !video.videoId } : introVideo; };
   const wrap = (handler) => async (req,res) => { try { await handler(req,res); } catch(error) { const result = requestError(error); res.status(result.status).json({message:result.message}); } };
-  const writes = (req,res,next) => { if (req.get('Sec-Fetch-Site') === 'cross-site' || !(req.is('application/json') || req.is('application/pdf'))) return res.status(403).json({message:'Use Compass Finance to save contracts.'}); next(); };
+  const writes = (req,res,next) => { if (untrustedCrossSite(req) || !(req.is('application/json') || req.is('application/pdf'))) return res.status(403).json({message:'Use Compass Finance to save contracts.'}); next(); };
   async function division(req) { const value = (await divisionDirectory.listDivisions()).find((row) => row.id === req.params.divisionId); if (!value) fail('Division not found.',404); return value; }
   async function directory(div) { const period = reportingPeriod({},now(),div.serviceType); const rows = await warehouse.directory(div.id,period,period); if (!rows) fail('The division directory is unavailable.',503); return rows; }
   const pending = new Map();

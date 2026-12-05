@@ -1,12 +1,12 @@
 # Compass Finance API
 
-Run `npm install`, then `npm run dev` from this directory. The API listens on `http://127.0.0.1:4000`.
+Run `npm install`, then `npm run dev` from this directory. The local API listens on `http://127.0.0.1:4000`. Render production uses `0.0.0.0:$PORT`; see [Render deployment](../RENDER.md).
 
 Configuration and local setup are documented in [the project README](../README.md). `server/.env.example` lists the supported settings. The fake project database is stored in `data/project-demo.json`; source divisions are read separately through `db/source-divisions.js`, using `MONGO_URL_READ_ONLY` and the explicit `MONGO_READ_ONLY_DATABASE` setting.
 
 Endpoints:
 
-- `GET /api/health` — app name and demo status.
+- `GET /api/health` — app name, health and storage mode.
 - `GET /api/auth/session` — the current session or `user: null`.
 - `GET /api/staff/divisions/:divisionId/profiles/:kind/:recordId/contracts` — profile contract owners, completeness and dated forms; kind is `providers` or `operators`. Optional `on` and authorized `owner` select a date and contract scope.
 - Engine/agreement version writes accept either `providerId` or an eligible independent `operatorId`. Profile saves preserve the selected style through `terms.profileContract`.

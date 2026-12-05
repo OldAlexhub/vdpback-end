@@ -14,6 +14,8 @@ import { registerContractingRoutes } from './contracting/routes.js';
 import { publicUser, can, divisionAllowed, staffPermission } from './auth/access.js';
 import { registerAccountRoutes } from './auth/account-routes.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
+import { originPolicy, untrustedCrossSite } from './auth/request-origin.js';
+import { loginThrottle } from './auth/login-throttle.js';
 
 const sessionName = 'compass_finance.sid';
 const sessionAction = (request, action) => new Promise((resolve, reject) => {
@@ -26,12 +28,16 @@ function requireStaff(request, response, next) {
   next();
 }
 
-export function createApp({ database, sessionSecret, divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, now = () => new Date() }) {
+export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, now = () => new Date() }) {
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   }
   const app = express();
+  if (production && !sessionStore) throw new Error('Production requires persistent session storage.');
+  if (production) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use('/api', originPolicy(allowedOrigins, production));
+  if (production) app.use('/api/auth/login', loginThrottle());
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     response.set('X-Content-Type-Options', 'nosniff');
@@ -43,7 +49,8 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
     secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'strict', secure: false, maxAge: 8 * 60 * 60 * 1000 },
+    ...(sessionStore ? { store: sessionStore } : {}),
+    cookie: { httpOnly: true, sameSite: production ? 'none' : 'strict', secure: production, maxAge: 8 * 60 * 60 * 1000 },
   }));
 
   // Reload account access on every request; session copies cannot retain revoked
@@ -61,7 +68,7 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
         request.session.user = publicUser(current);
       }
       const path = request.originalUrl.split('?')[0];
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && request.get('Sec-Fetch-Site') === 'cross-site') return response.status(403).json({ message: 'Save changes from Compass Finance.' });
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && untrustedCrossSite(request)) return response.status(403).json({ message: 'Save changes from Compass Finance.' });
       if (!['GET', 'HEAD'].includes(request.method) && (/^\/api\/(auth\/change-password|staff\/(users|settings))/.test(path) || /\/providers\/[^/]+\/account$/.test(path)) && !request.is('application/json')) return response.status(400).json({ message: 'Send account changes as JSON.' });
       if (request.session.user?.mustChangePassword && !['/api/auth/session', '/api/auth/logout', '/api/auth/change-password', '/api/auth/login', '/api/health'].includes(path) && !path.startsWith('/api/contract-sign/')) return response.status(403).json({ message: 'Change your temporary password before continuing.', code: 'password_change_required' });
       if (path.startsWith('/api/staff/')) {
@@ -113,7 +120,7 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
 
   app.post('/api/auth/logout', async (request, response) => {
     await sessionAction(request, 'destroy');
-    response.clearCookie(sessionName, { path: '/', httpOnly: true, sameSite: 'strict' });
+    response.clearCookie(sessionName, { path: '/', httpOnly: true, sameSite: production ? 'none' : 'strict', secure: production });
     response.status(204).end();
   });
 
@@ -242,7 +249,7 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
     const { divisionId, documentId } = request.params;
     if (!/^[a-f\d]{24}$/i.test(divisionId)) return response.status(400).json({ message: 'Choose a valid division.' });
     // Staff writes are JSON requests from this application, never cross-site forms.
-    if (!request.is('application/json') || request.get('Sec-Fetch-Site') === 'cross-site') return response.status(403).json({ message: 'Save changes from the Compass Finance staff portal.' });
+    if (!request.is('application/json') || untrustedCrossSite(request)) return response.status(403).json({ message: 'Save changes from the Compass Finance staff portal.' });
     try {
       const division = (await divisionDirectory.listDivisions()).find((record) => record.id === divisionId.toLowerCase());
       if (!division) return response.status(404).json({ message: 'This division is no longer available.' });
@@ -264,7 +271,7 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
   });
   app.post('/api/staff/divisions/:divisionId/calculation-engine/engines', requireStaff, async (request, response) => {
     try {
-      if (!request.is('application/json') || request.get('Sec-Fetch-Site') === 'cross-site') throw new RevisionError('Save engines from the staff portal.', 403);
+      if (!request.is('application/json') || untrustedCrossSite(request)) throw new RevisionError('Save engines from the staff portal.', 403);
       if (!/^[a-f\d]{24}$/i.test(request.params.divisionId)) throw new RevisionError('Choose a valid division.');
       const division = (await divisionDirectory.listDivisions()).find((row) => row.id === request.params.divisionId.toLowerCase());
       if (!division) throw new RevisionError('This division is unavailable.', 404);

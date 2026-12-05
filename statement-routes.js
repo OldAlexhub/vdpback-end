@@ -1,3 +1,4 @@
+import { untrustedCrossSite } from './auth/request-origin.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView } from './domain/calculation-engine.js';
@@ -146,7 +147,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     response.json({ ...statement, readiness: statementReadiness(statement), stream: statementStream(statement), ...(!statement.payee && isIndependentGroup(statement.provider.name, statement.division.code) ? { legacyGroupedPayee: true } : {}) });
   }, false));
   app.post(base + '/statements', requireStaff, handle(async (request, response, division) => {
-    if (!request.is('application/json') || request.get('Sec-Fetch-Site') === 'cross-site') throw new StatementError('Save statements from the staff portal.', 403);
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Save statements from the staff portal.', 403);
     if (typeof request.body?.previewToken !== 'string') throw new StatementError('Preview the statement before saving.');
     const statement = await preview(request.body, division);
     if (statement.contentHash !== request.body.previewToken) throw new StatementError('Source activity or terms changed. Refresh the preview before saving.', 409);
