@@ -11,7 +11,10 @@ export function originPolicy(allowedOrigins = [], production = false) {
       response.set('Access-Control-Allow-Origin', origin); response.vary('Origin');
       response.set('Access-Control-Allow-Credentials', 'true');
     }
-    if (untrustedCrossSite(request)) return response.status(403).json({ message: 'Use the Compass Finance website.' });
+    // PDF links and iframe navigations do not send an Origin header. Read
+    // requests still enforce session/ownership; unknown script origins above
+    // and untrusted cross-site writes remain blocked.
+    if (untrustedCrossSite(request) && !['GET', 'HEAD'].includes(request.method)) return response.status(403).json({ message: 'Use the Compass Finance website.' });
     if (request.method === 'OPTIONS') {
       if (!request.compassTrustedOrigin) return response.status(403).end();
       response.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');

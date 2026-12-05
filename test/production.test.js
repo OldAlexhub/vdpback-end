@@ -111,6 +111,10 @@ test('HTTPS proxy login survives app recreation, trusted frontend works, other o
   await new Promise(resolve => server.close(resolve)); server = await start(); base = `http://127.0.0.1:${server.address().port}`;
   const auth = { ...headers, Cookie: cookie.split(';')[0] };
   assert.equal((await fetch(base + '/api/staff/divisions', { headers: auth })).status, 200);
+  const navigation = { Cookie: auth.Cookie, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'X-Forwarded-Proto': 'https' };
+  assert.equal((await fetch(base + '/api/staff/divisions', { headers: navigation })).status, 200);
+  assert.equal((await fetch(base + '/api/staff/divisions', { headers: { ...auth, Origin: 'https://attacker.example' } })).status, 403);
+  assert.equal((await fetch(base + '/api/auth/logout', { method: 'POST', headers: { ...navigation, 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
   assert.equal((await fetch(base + '/api/auth/logout', { method: 'POST', headers: { ...auth, Origin: 'https://attacker.example' }, body: '{}' })).status, 403);
   const sessions = fake.tables.get('compass_finance_sessions'); for (const row of sessions.values()) row.expiresAt = new Date(0);
   assert.equal((await fetch(base + '/api/staff/divisions', { headers: auth })).status, 401);
