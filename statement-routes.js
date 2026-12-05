@@ -118,7 +118,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     response.status(201).json(await database.reviewStatement(division.id, request.body, request.session.user, now()));
   }));
   app.post(base + '/statement-releases', requireStaff, handle(async (request, response, division) => {
-    if (!request.is('application/json') || !Array.isArray(request.body?.entries) || !request.body.entries.length || request.body.entries.length > 500) throw new StatementError('Choose reviewed VDPs to push.');
+    if (!request.is('application/json') || !Array.isArray(request.body?.entries) || !request.body.entries.length || request.body.entries.length > 500 || request.body.entries.some(entry => !entry || typeof entry.statementId !== 'string' || typeof entry.reviewId !== 'string' || Object.keys(entry).some(key => !['statementId', 'reviewId'].includes(key)))) throw new StatementError('Choose reviewed VDPs to push. Release does not accept manual amounts or corrections.');
     for (const entry of request.body.entries) await freshStatement(division, entry.statementId);
     response.status(201).json({ releases: await database.releaseStatements(division.id, request.body.entries, request.session.user, now()) });
   }));

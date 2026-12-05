@@ -37,7 +37,7 @@ export function createApp({ database, sessionSecret, divisionDirectory, warehous
     response.set('X-Content-Type-Options', 'nosniff');
     next();
   });
-  app.use((request,response,next) => (request.path.includes('/contracting/') || request.path.startsWith('/api/contract-sign/') ? express.json({ limit: '2mb' }) : express.json({ limit: '32kb' }))(request,response,next));
+  app.use((request,response,next) => (request.path.includes('/contracting/') || request.path.startsWith('/api/contract-sign/') ? express.json({ limit: '2mb' }) : express.json({ limit: request.path.endsWith('/statement-releases') ? '128kb' : '32kb' }))(request,response,next));
   app.use(session({
     name: sessionName,
     secret: sessionSecret,

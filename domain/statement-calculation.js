@@ -69,7 +69,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       gap('tui_attendance', 'Some TUI hours lack verified login/logout times or a dated scheduled window.', reasons.join(' ') + ' Correct the existing warehouse records; no alternate time estimate is substituted.', tui.missingRecords);
     }
     if (weekTui && operationsSchedule.source === 'operations') {
-      for (const issue of operationsSchedule.issues) gap(`schedule_${issue.date}_${issue.dutyId || issue.route || 'coverage'}`,
+      for (const issue of operationsSchedule.issues.filter(issue => issue.blocksAttendance !== false)) gap(`schedule_${issue.date}_${issue.dutyId || issue.route || 'coverage'}`,
         `${issue.date}${issue.route ? ` · Route ${issue.route}` : ''}: ${issue.reason}`,
         issue.operatorName ? `${issue.operatorName}. Review this dated duty in the warehouse. Available scheduled hours remain shown.` : 'Restore this dated source record. Available scheduled hours remain shown.');
     } else if (weekTui && !contractCore && !known(commitment.hours)) gap('contract_hours', 'A weekly contracted-hours target could not be established.', commitment.basis);
@@ -177,6 +177,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const estimatedCoreCents = sumKnown(lines, 'amountCents');
   const fuel = calculateFuel({ facts, terms, prices: fuelPrices, adjustments: data.adjustments, financialAvailable: data.financial.status === 'available', gap });
   const earnedIncentiveCents = sumKnown(lines, 'earnedIncentiveCents');
+  if (earnedIncentiveCents === null && lines.some(line => Number.isSafeInteger(line.earnedIncentiveCents))) gap('amount_overflow', 'The incentive total exceeds supported monetary precision.', 'Review the reported quantities and dated tier rates.');
   const knownSubtotalCents = estimatedCoreCents !== null && Number.isSafeInteger(data.totals.creditsCents) && Number.isSafeInteger(data.totals.deductionsCents) ? estimatedCoreCents + (earnedIncentiveCents || 0) + (fuel.amountCents || 0) + data.totals.creditsCents - data.totals.deductionsCents - (lease.amountCents || 0) : null;
   const summarize = (selected) => ({ estimatedCoreCents: sumKnown(selected, 'amountCents'), earnedIncentiveCents: sumKnown(selected, 'earnedIncentiveCents'), maximumTopUpCents: sumKnown(selected, 'maximumTopUpCents'), missingMiles: selected.reduce((sum, row) => sum + row.missingMiles, 0) });
   const operators = data.operators.map((row) => ({ ...row, calculation: summarize(lines.filter((line) => line.operatorId === row.id)), hours: observedHours(facts.filter((fact) => fact.operatorId === row.id), uber), tui: summarizeTui(tuiRows.filter((fact) => fact.operatorId === row.id)) }));

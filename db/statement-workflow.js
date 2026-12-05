@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { StatementError } from '../domain/provider-statements.js';
+import { StatementError, statementTerms } from '../domain/provider-statements.js';
+import { retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
 import { isIndependentGroup } from '../domain/payees.js';
@@ -12,6 +13,12 @@ const approvalFor = (data, id) => (data.statementApprovals || []).find(row => ro
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
 const assertCurrent = (data, statement) => {
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
+  if (data.calculationLibrary && statement.selection) {
+    const payee = statementPayee(statement);
+    const terms = statementTerms(retainReviewedUberStandards(data.calculationLibrary), data.calculationRevisions || [], statement.division, statement.cycle,
+      statement.selection.scheduleId || '', payee.type === 'provider' ? payee.id : null, payee.type === 'operator' ? payee.id : null);
+    if (JSON.stringify(terms) !== JSON.stringify(statement.terms)) fail('Contract settings changed. Recalculate and review the current VDP.', 409);
+  }
 };
 const getStatement = (data, divisionId, id) => (data.statements || []).find(row => row.id === id && row.division.id === divisionId) || fail('Statement not found.', 404);
 const autoApprovals = (data, now) => {
@@ -62,7 +69,7 @@ export function statementWorkflow(read, update) {
     async releaseStatements(divisionId, entries, actor, now = new Date()) {
       let results;
       await update(data => {
-        if (!Array.isArray(entries) || !entries.length || entries.length > 500 || new Set(entries.map(row => row.statementId)).size !== entries.length) fail('Choose 1 to 500 different reviewed VDPs.');
+        if (!Array.isArray(entries) || !entries.length || entries.length > 500 || entries.some(row => !row || typeof row.statementId !== 'string' || typeof row.reviewId !== 'string' || Object.keys(row).some(key => !['statementId', 'reviewId'].includes(key))) || new Set(entries.map(row => row.statementId)).size !== entries.length) fail('Choose 1 to 500 different reviewed VDPs. Release does not accept manual amounts or corrections.');
         const additions = [];
         results = entries.map(input => {
           const statement = getStatement(data, divisionId, input.statementId); assertCurrent(data, statement);

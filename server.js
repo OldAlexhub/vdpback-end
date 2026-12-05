@@ -48,23 +48,28 @@ async function start() {
     if (division) await database.initializeFuelBenchmark(division);
   } catch { console.warn('Reviewed contract/fuel setup is pending source availability. Existing settings are retained.'); }
   const port = Number(process.env.PORT || 4000);
+  let stopAutomation = async () => {};
   // Keep the temporary sign-in and development session store on this computer.
   const server = app.listen(port, '127.0.0.1', () => {
     console.log(`Compass Finance API: http://127.0.0.1:${port}`);
     console.log('Local demo accounts ready. Source divisions are accessed through the read-only directory.');
-    const stopAutomation = startStatementAutomation({ automation: app.locals.statementAutomation, database });
-    server.once('close', stopAutomation);
+    stopAutomation = startStatementAutomation({ automation: app.locals.statementAutomation, database });
+    server.once('close', () => { void stopAutomation(); });
   });
   server.on('error', () => {
     console.error('Compass Finance could not start. Check whether the API port is already in use.');
     process.exitCode = 1;
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => server.close(async () => {
-      await divisionDirectory.close();
-      await warehouseSource.close();
-      process.exit(0);
-    }));
+    process.once(signal, () => {
+      const automationStopped = stopAutomation();
+      server.close(async () => {
+        await automationStopped;
+        await divisionDirectory.close();
+        await warehouseSource.close();
+        process.exit(0);
+      });
+    });
   }
 }
 

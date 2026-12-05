@@ -136,6 +136,33 @@ function masterInput() {
     revisions: [{ sequence: 1, effectiveAt: '2026-11-15T05:00:00Z', assignments: [{ assignmentId: 'cut', routeId: 'route', routeType: 'standard', routeActive: true, providerId, providerOwnershipEstablished: true,
       daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '08:00', endTime: '17:00', status: 'active', weekdayOverrides: [{ day: 'TUE', fields: ['provider'], providerId: 'other' }] }] }] };
 }
+
+test('entered mileage TUI tiers calculate per week from clipped contract attainment and add each earned increment once', () => {
+  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 10, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
+  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]) };
+  inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
+  const worked = (date, countedHours) => fact({ id: date, date, route: '101', completedTrips: 3,
+    attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: `${date}T13:00:00Z`,
+      actualEndAt: new Date(Date.parse(`${date}T14:00:00Z`) + countedHours * 3600000).toISOString(), serviceHoursBasis: 'pivit_pullout_pullin' } });
+  for (const [hours, increment, tier] of [[8.9, 0, 'Core rate'], [9, 338, '90% TUI tier'], [9.8, 808, '98% TUI tier'], [10, 808, '98% TUI tier']]) {
+    const result = calculate([worked(period.from, hours), worked('2026-11-23', hours)], [contracted], inputs);
+    assert.equal(result.calculation.earnedIncentiveCents, increment * 2);
+    assert.equal(result.calculation.knownSubtotalCents, (1690 + 2145 + 2525 + increment) * 2);
+    assert.deepEqual(result.weekly.map(row => row.tier), [tier, tier]);
+    assert.equal(result.operators[0].calculation.earnedIncentiveCents, increment * 2);
+    assert.equal(result.daily.reduce((sum, row) => sum + row.calculation.earnedIncentiveCents, 0), increment * 2);
+    assert.ok(!result.calculation.gaps.some(row => ['contract_assignment', 'incentive_eligibility', 'tui_earned_inputs'].includes(row.code)));
+  }
+  const lateLogout = worked(period.from, 12);
+  const capped = calculate([lateLogout, worked('2026-11-23', 10)], [contracted], inputs);
+  assert.equal(capped.weekly[0].tui.hours, 10);
+  assert.equal(capped.calculation.earnedIncentiveCents, 1616);
+  const unavailable = worked(period.from, 10); delete unavailable.attendance.actualEndAt;
+  const partial = calculate([unavailable, worked('2026-11-23', 10)], [contracted], inputs);
+  assert.equal(partial.calculation.earnedIncentiveCents, 808);
+  assert.ok(partial.calculation.gaps.some(row => row.code === 'tui_earned_inputs'));
+});
 test('historical commitments apply dated weekday ownership and threshold changes, without backdating the current master', () => {
   const inputs = masterInput();
   inputs.master.thresholds.push({ effectiveDate: '2026-11-19', breakMinutes: 120, revenueRatio: 1 });
