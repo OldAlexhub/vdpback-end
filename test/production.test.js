@@ -8,6 +8,7 @@ import { importProjectState } from '../db/import-project-state.js';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { createApp } from '../app.js';
 import { loginThrottle } from '../auth/login-throttle.js';
+import { projectMongoStartupError } from '../db/mongo-startup-error.js';
 
 const config = { uri: 'mongodb://fixture/finance', sourceUri: 'mongodb://source/warehouse', sourceDatabaseName: 'warehouse' };
 const secret = 'production-fixture-session-secret-32-characters';
@@ -93,6 +94,47 @@ test('separate Mongo clients preserve concurrent domain changes, rollback failur
   assert.ok(fake.calls.every(name => name === 'finance'));
   const failure = { createClient: () => ({ async connect() { throw new Error('secret mongodb://credentials'); }, async close() {} }) };
   await assert.rejects(openMongoProjectState(config, failure), error => error.message.includes('Check project credentials') && !error.message.includes('secret'));
+});
+
+test('Mongo startup diagnostics distinguish failures without leaking driver messages or credentials', async () => {
+  const sensitive = 'mongodb://private-user:private-password@private-host/private-db';
+  const cases = [
+    [{ code: 18 }, 'MONGO_AUTH'], [{ code: 8000, message: `bad auth ${sensitive}` }, 'MONGO_AUTH'],
+    [{ code: 13 }, 'MONGO_PERMISSIONS'], [{ name: 'MongoParseError' }, 'MONGO_URI'],
+    [{ code: 'ENOTFOUND' }, 'MONGO_DNS'], [{ code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' }, 'MONGO_TLS'],
+    [{ code: 20 }, 'MONGO_TRANSACTIONS'], [{ code: 85 }, 'MONGO_INDEX'],
+    [{ name: 'MongoServerSelectionError' }, 'MONGO_NETWORK'], [{ code: 'ETIMEDOUT' }, 'MONGO_NETWORK'],
+    [{ name: 'MongoServerSelectionError', reason: { servers: new Map([['private-host', { error: { cause: { code: 18 } } }]]) } }, 'MONGO_AUTH'],
+    [{}, 'MONGO_STARTUP'],
+  ];
+  for (const [detail, code] of cases) {
+    const result = projectMongoStartupError({ message: sensitive, ...detail }, 'connection');
+    assert.equal(result.code, code); assert.equal(result.stage, 'connection');
+    assert.doesNotMatch(result.stack, /private-|mongodb:\/\//);
+    assert.equal(result.cause, undefined);
+  }
+  assert.equal(projectMongoStartupError({}, sensitive).stage, 'startup');
+  await assert.rejects(openMongoProjectState(config, { createClient() { throw new Error(sensitive); } }), error => error.code === 'MONGO_URI' && !error.message.includes(sensitive));
+  for (const failureStage of ['connection', 'project initialization', 'project index', 'transaction read', 'session index']) {
+    const fake = fakeMongo(), base = fake.createClient(); let closed = false;
+    const fail = () => { throw Object.assign(new Error(sensitive), { code: 13 }); };
+    const client = { ...base, async close() { closed = true; },
+      connect: failureStage === 'connection' ? fail : base.connect,
+      db(name) { const database = base.db(name); return { collection(name) {
+        const collection = database.collection(name);
+        if (failureStage === 'project initialization') collection.updateOne = fail;
+        if (failureStage === 'project index' || (failureStage === 'session index' && name === 'compass_finance_sessions')) collection.createIndex = fail;
+        if (failureStage === 'transaction read') collection.find = fail;
+        return collection;
+      } }; },
+    };
+    const check = error => error.code === 'MONGO_PERMISSIONS' && error.stage === failureStage && !error.message.includes(sensitive);
+    if (failureStage === 'session index') {
+      const storage = await openMongoProjectState(config, { createClient: () => client });
+      await assert.rejects(storage.sessionStore(), check); await storage.close();
+    } else await assert.rejects(openMongoProjectState(config, { createClient: () => client }), check);
+    assert.equal(closed, true);
+  }
 });
 
 test('HTTPS proxy login survives app recreation, trusted frontend works, other origins and expired sessions are rejected', async t => {
