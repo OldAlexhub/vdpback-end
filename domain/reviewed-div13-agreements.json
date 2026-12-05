@@ -1,0 +1,90 @@
+[
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae4fff66de6d0bfac1ece3a",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-28",
+    "proofHash": "a07298ad4083d33e9d6b2789f86249aeca90c3a377c4aa923613739084323512",
+    "reason": "DIV13 service terms reviewed a07298ad4083d33e"
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "1be432f438fd2952c650506a",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-09-29",
+    "proofHash": "58c45be0018ce89e184e60bd53b21fdcb4d2d14b69333533a612dc237c68f5b3",
+    "reason": "DIV13 service terms reviewed 58c45be0018ce89e"
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa719eb26af3a76eea954",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-09-29",
+    "proofHash": "b66a3a16fb60507abff0bbdd05618b1afb0d3e19a0a9bf3c0c56d01de800743b",
+    "reason": "DIV13 service terms reviewed b66a3a16fb60507a"
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6adbece6520cf0c0542e5f3e",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-21",
+    "proofHash": "3fe6e9dadcf1695bee10b1b86b8301c578891e48b7d87bf3865238e6fcb4c16c",
+    "reason": "DIV13 service terms reviewed 3fe6e9dadcf1695b"
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae8e3db3b1451a2a6f6c4b8",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-30",
+    "proofHash": "3121b5dbf7b25128eb4eeebce8436cb54ce772ed79b0520c3aac094083f19849",
+    "reason": "DIV13 service terms reviewed 3121b5dbf7b25128"
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "ab50b35dd7eba03139544883",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-02",
+    "proofHash": "82bcdad9e24a11e4a69132ffda208a55b5a1f5fc1aa6d69feca77c4c9ab08b37",
+    "reason": "DIV13 service terms reviewed 82bcdad9e24a11e4"
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae5396b6de6d0bfac1ee76a",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-30",
+    "proofHash": "ec6c05a3ce9c810b2b165d0a4e1c60be04493950ec2a6fd1da2997dbf2276d6f",
+    "reason": "DIV13 service terms reviewed ec6c05a3ce9c810b"
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa718eb26af3a76eea951",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-09-30",
+    "proofHash": "e2db939c37ec176ea14dc5bbf47742eabeec3a03900679ef21f2420c312aef49",
+    "reason": "DIV13 service terms reviewed e2db939c37ec176e"
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6ae61e796e2e439e177e288f",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-06",
+    "proofHash": "5f03d2549f13fd688baacbf433a1ecbf8242b0a20236af38a64faab93c564688",
+    "reason": "DIV13 service terms reviewed 5f03d2549f13fd68"
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa71aeb26af3a76eea959",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-09-29",
+    "proofHash": "2f3ad5629e3dd2984fc8a337e0a92ac6d386927e1c924ec8b688b4d2f9148cac",
+    "reason": "DIV13 service terms reviewed 2f3ad5629e3dd298"
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6ae61e7c6e2e439e177e2890",
+    "documentId": "service-tui-2027",
+    "effectiveFrom": "2026-10-24",
+    "proofHash": "b7fecc281b1817d4171945e459cd39c7f7349dbca3a2fa9bdf73887643217ae3",
+    "reason": "Tru Six service terms reviewed b7fecc281b1817d4"
+  }
+]

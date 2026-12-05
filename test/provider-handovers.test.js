@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { initialCalculationLibrary, calculationEngineView } from '../domain/calculation-engine.js';
+import { documentTerms } from '../domain/calculation-revisions.js';
+import { providerHandoverRevisions } from '../domain/provider-handovers.js';
+import { contractStatus } from '../domain/profile-contracts.js';
+import { statementTerms } from '../domain/provider-statements.js';
+import { openProjectDatabase } from '../db/project-database.js';
+import { createWarehouseService } from '../domain/warehouse-service.js';
+import { payeeDirectory } from '../domain/payees.js';
+import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
+import { createApp } from '../app.js';
+
+const id = number => number.toString(16).padStart(24, '0');
+const division = { id: id(1), code: 'DIV_13', serviceType: 'standard' }, operatorId = id(2), providerId = id(3);
+const now = new Date('2026-12-04T17:00:00Z'), library = initialCalculationLibrary();
+const schedule = library.schedules.find(row => row.id === 'div13-provider');
+const agreement = library.agreements.find(row => row.tuiMode === 'tui' && row.origin !== 'project');
+const handover = { providerId, operatorId, operatorName: 'Owner Operator', effectiveFrom: '2026-11-23', sourceProviderIds: [id(4)] };
+const revisions = [schedule, agreement].map((document, index) => ({ id: `individual-${index}`, number: 1, divisionId: division.id,
+  providerId: null, operatorId, documentId: document.id, kind: index ? 'agreements' : 'schedules', effectiveFrom: '2026-10-01',
+  terms: { ...documentTerms(document, index ? 'agreements' : 'schedules'), ...(index ? { notes: ['Entered individual service terms'] } : {
+    tui: { enabled: false, method: 'distance_bands', tiers: [{ minPercent: 90, baseCents: 1800, middleCents: 2200, mileCents: 195 }, { minPercent: 98, baseCents: 1950, middleCents: 2400, mileCents: 200 }] },
+    contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago', routes: [{ route: '301', days: ['MON', 'TUE'], start: '06:00', end: '17:30' }] },
+  }) } }));
+const carry = (history = revisions, handovers = [handover]) => providerHandoverRevisions({ library, revisions: history, division, handovers, now });
+
+function rawFixture() {
+  const operations = [['2026-11-16', id(4), 2], ['2026-11-22', id(4), 1], ['2026-11-23', providerId, 3], ['2026-11-24', providerId, 4]];
+  return { division: { _id: division.id, code: division.code, type: 'standard', timezone: 'America/Chicago' },
+    providers: [{ _id: id(4), name: 'Big Star 13' }, { _id: providerId, name: 'New Owner Company' }],
+    operators: [{ _id: operatorId, division: division.id, name: 'Owner Operator', provider: providerId }], vehicles: [], routes: [], issues: [], uberDays: [],
+    entries: operations.map(([date, provider, trips], index) => ({ _id: `entry-${index}`, division: division.id, date, source: 'pivit',
+      components: [{ sourceRecordKey: `duty-${index}`, matchedOperator: operatorId, matchedProvider: provider,
+        assignment: { operator: operatorId, provider }, completedTrips: trips }] })) };
+}
+const candidates = raw => payeeDirectory(buildWarehouseSnapshot(raw, { from: '2026-10-01', to: '2026-12-04' })).providerHandovers;
+
+test('full-history detection distinguishes a new sole-operator company from existing providers, other identities and overlapping assignments', async () => {
+  assert.deepEqual(candidates(rawFixture()), [{ ...handover, lastIndependentDate: '2026-11-22' }]);
+  for (const change of [
+    raw => raw.operators.push({ _id: id(8), division: division.id, name: 'Another Operator', provider: providerId }),
+    raw => { raw.entries[0].components[0].matchedProvider = providerId; },
+    raw => { raw.entries[0].components[0].matchedOperator = id(8); raw.entries[1].components[0].matchedOperator = id(8); },
+    raw => { raw.providers[0].name = 'An Existing Provider'; },
+    raw => { raw.entries[1].date = '2026-11-23'; },
+    raw => { raw.entries[3].components[0].matchedProvider = id(4); },
+    raw => { raw.entries[3].components[0].matchedOperator = null; },
+    raw => { raw.operators[0].provider = id(4); },
+  ]) { const raw = rawFixture(); change(raw); assert.deepEqual(candidates(raw), []); }
+  const service = createWarehouseService({ source: { loadSnapshot: async () => rawFixture() } });
+  const directory = await service.directory(division.id, { from: '2026-11-24', to: '2026-11-24' }, { from: '2026-10-01', to: '2026-12-04' });
+  assert.equal(directory.providerHandovers[0].effectiveFrom, '2026-11-23');
+  assert.equal(directory.providers.find(row => row.id === providerId).summary.completedTrips, 4);
+});
+
+test('carryover copies the dated individual terms once, including inactive TUI tiers, core windows and agreement', () => {
+  const original = structuredClone(revisions);
+  const future = { ...structuredClone(revisions[0]), id: 'future-individual', effectiveFrom: '2026-12-01' };
+  future.terms.rates[0].amountCents = 9999;
+  const added = carry([...revisions, future]);
+  assert.equal(added.length, 2);
+  for (const [index, revision] of added.entries()) {
+    assert.equal(revision.providerId, providerId); assert.equal(revision.operatorId, undefined);
+    assert.equal(revision.effectiveFrom, handover.effectiveFrom);
+    assert.equal(revision.handover.sourceRevisionId, revisions[index].id);
+    assert.deepEqual(revision.terms, revisions[index].terms);
+  }
+  assert.deepEqual(revisions, original);
+  const history = [...revisions, future, ...added];
+  assert.deepEqual(carry(history), []);
+  assert.equal(contractStatus(library, history, division, { type: 'provider', id: providerId, hasOperations: true }, '2026-12-04').code, 'configured');
+  const terms = statementTerms(library, history, division, { startDate: '2026-11-16', endDate: '2026-11-29' }, schedule.id, providerId);
+  assert.equal(terms.find(row => row.from === handover.effectiveFrom).schedule.revisionId, added[0].id);
+  assert.equal(terms.find(row => row.from === handover.effectiveFrom).agreement.revisionId, added[1].id);
+  assert.equal(terms.find(row => row.from === handover.effectiveFrom).schedule.handover.sourceRevisionId, revisions[0].id);
+  assert.equal(calculationEngineView(library, division, { revisions: history, providerId, on: '2026-12-04' }).schedules[0].rates[0].amountCents, original[0].terms.rates[0].amountCents);
+});
+
+test('the first Contracting, report, profile, engine or statement read applies carryover consistently', async t => {
+  const endpoints = ['/contracting', '/directory', `/profiles/providers/${providerId}/contracts`,
+    `/calculation-engine?providerId=${providerId}`, '/statement-options', `/statements/preview?providerId=${providerId}&cycleId=VDP-2026-11-16`];
+  for (const endpoint of endpoints) await t.test(endpoint, async t => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'compass-handover-api-'));
+    assert.equal(path.dirname(path.resolve(directory)), path.resolve(tmpdir()));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const database = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
+    await database.seedStaff({ username: 'tester', password: 'test-password' });
+    await database.updateContracting(state => { state.revisions.push(...structuredClone(revisions)); });
+    const warehouse = createWarehouseService({ source: { loadSnapshot: async () => rawFixture(), loadCalculationInputs: async () => null } });
+    const server = createApp({ database, sessionSecret: 'provider-handover-test-secret-32-chars', warehouse,
+      divisionDirectory: { listDivisions: async () => [division] }, now: () => now }).listen(0, '127.0.0.1');
+    await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));
+    const base = `http://127.0.0.1:${server.address().port}`, prefix = `/api/staff/divisions/${division.id}`;
+    const login = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'tester', password: 'test-password', role: 'staff' }) });
+    const headers = { Cookie: login.headers.get('set-cookie').split(';')[0] };
+    const response = await fetch(base + prefix + endpoint, { headers }); assert.equal(response.status, 200);
+    const value = await response.json();
+    const history = await database.getCalculationRevisions(); assert.equal(history.length, 4);
+    if (endpoint.includes('/preview?')) {
+      assert.equal(value.summary.completedTrips, 7);
+      assert.ok(value.calculation.lines.every(row => row.revisionId === history[2].id));
+    }
+    const profile = await (await fetch(base + prefix + `/profiles/providers/${providerId}/contracts`, { headers })).json();
+    assert.equal(profile.status.code, 'configured');
+    assert.equal(profile.view.activeEngineId, schedule.id);
+    assert.equal(profile.view.schedules[0].selectedRevision.handover.sourceRevisionId, revisions[0].id);
+    const individual = await (await fetch(base + prefix + `/profiles/operators/${operatorId}/contracts`, { headers })).json();
+    assert.equal(individual.owner.type, 'provider');
+    assert.equal(individual.owner.id, providerId);
+    assert.ok(individual.owners.some(row => row.type === 'operator' && row.id === operatorId));
+    assert.equal((await database.getCalculationRevisions()).length, 4);
+  });
+});
+
+test('existing provider terms win; missing or ambiguous individual terms never become invented contracts', () => {
+  const existing = { ...revisions[0], id: 'existing-provider', providerId, operatorId: null, effectiveFrom: '2026-12-10' };
+  assert.deepEqual(carry([...revisions, existing]), []);
+  assert.deepEqual(carry([]), []);
+  assert.deepEqual(carry(revisions, [handover, { ...handover, operatorId: id(9) }]), []);
+  assert.deepEqual(carry(revisions, [{ ...handover, effectiveFrom: '2027-01-01' }]), []);
+  const partial = carry([revisions[0]]);
+  assert.equal(partial.length, 1);
+  assert.equal(contractStatus(library, [revisions[0], ...partial], division, { type: 'provider', id: providerId, hasOperations: true }, '2026-12-04').code, 'agreement_needed');
+  assert.deepEqual(carry(revisions.map(row => ({ ...row, divisionId: id(9) }))), []);
+});
+
+test('simultaneous handovers append one copy, survive reload and retain existing saved statements', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'compass-handover-'));
+  assert.equal(path.dirname(path.resolve(directory)), path.resolve(tmpdir()));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const database = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
+  await database.updateContracting(state => { state.revisions.push(...structuredClone(revisions)); });
+  const saved = await database.saveStatement({ division, provider: { id: operatorId, name: 'Owner Operator' }, payee: { type: 'operator', id: operatorId },
+    cycle: { id: 'VDP-2026-11-16' }, contentHash: 'saved-before-handover', totals: { coreCents: 12345 } }, { id: 'staff', username: 'Test Staff' }, now);
+  await Promise.all(Array.from({ length: 3 }, () => database.applyProviderHandovers({ division, handovers: [handover], now })));
+  const history = await database.getCalculationRevisions();
+  assert.equal(history.length, 4);
+  assert.deepEqual(history.slice(0, 2), revisions);
+  assert.deepEqual(await database.getStatement(division.id, saved.id), saved);
+  const copied = history[2];
+  await database.saveCalculationRevision({ division, documentId: copied.documentId, now, actor: { id: 'staff', username: 'Test Staff' },
+    input: { providerId, expectedRevisionId: copied.id, effectiveFrom: '2026-12-04', reason: 'Provider rate change', terms: {
+      ...copied.terms, profileContract: true, notes: copied.terms.notes.join('\n'),
+      rates: copied.terms.rates.map((rate, index) => ({ ...rate, amount: ((index ? rate.amountCents : 1750) / 100).toFixed(2) })),
+    } } });
+  await database.applyProviderHandovers({ division, handovers: [handover], now });
+  const amended = await database.getCalculationRevisions();
+  assert.equal(amended.length, 5);
+  assert.deepEqual(amended.slice(0, 4), history);
+  assert.equal(calculationEngineView(library, division, { revisions: amended, providerId, on: '2026-12-04' }).schedules[0].rates[0].amountCents, 1750);
+  assert.equal(calculationEngineView(library, division, { revisions: amended, operatorId, on: '2026-12-04' }).schedules[0].rates[0].amountCents, revisions[0].terms.rates[0].amountCents);
+  const reopened = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
+  assert.deepEqual(await reopened.getCalculationRevisions(), amended);
+  assert.deepEqual(await reopened.getStatement(division.id, saved.id), saved);
+});

@@ -1,0 +1,853 @@
+{
+  "version": 1,
+  "agreements": [
+    {
+      "id": "service-tui-2027",
+      "name": "TUI service agreement",
+      "tuiMode": "tui",
+      "documentYear": 2027,
+      "status": "template",
+      "source": {
+        "file": "Service Agreement/MASTER TUI Contract for Transportation Services_2027.pdf",
+        "filename": "MASTER TUI Contract for Transportation Services_2027.pdf",
+        "sha256": "14a118ed2155cd24eafa3a8bc44c7da10ec1fa013e74305c5fdf51d9c96b1c95",
+        "pages": 24,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "service-standard-2027",
+      "name": "Non-TUI service agreement",
+      "tuiMode": "non_tui",
+      "documentYear": 2027,
+      "status": "template",
+      "source": {
+        "file": "Service Agreement/MASTER Contract for Transportation Services_2027.pdf",
+        "filename": "MASTER Contract for Transportation Services_2027.pdf",
+        "sha256": "e2c41a4a94f80f1c97f99479613d86d23f3c05a390fc87a15681b3e9c9db8aa1",
+        "pages": 24,
+        "startPage": 1
+      }
+    }
+  ],
+  "schedules": [
+    {
+      "id": "div3-provider",
+      "divisionCodes": [
+        "DIV_3",
+        "DIV_3GL"
+      ],
+      "name": "Provider",
+      "tuiMode": "tui",
+      "paymentBasis": "Supply hours",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Revenue supply hour rate",
+          "amountCents": 3400,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2720,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 680,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "Covers both ADA and GoLink services. Weekly contracted hours and incentive conditions belong to the applicable contract."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV3 PROVIDER Schedule A Rates 2025.pdf",
+        "filename": "DIV3 PROVIDER Schedule A Rates 2025.pdf",
+        "sha256": "a094384fc2187ff6749246972b940d1539e0585f57a9e6088eecd08792e7b0cb",
+        "pages": 3,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div3-owner-operator",
+      "divisionCodes": [
+        "DIV_3",
+        "DIV_3GL"
+      ],
+      "name": "Owner operator",
+      "tuiMode": "tui",
+      "paymentBasis": "Supply hours",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Revenue supply hour rate",
+          "amountCents": 3200,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2560,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 640,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "Covers both ADA and GoLink services."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV3 OWNER OP Schedule A Rates 2025.xlsx.pdf",
+        "filename": "DIV3 OWNER OP Schedule A Rates 2025.xlsx.pdf",
+        "sha256": "2af4d013d3d94da57a85e45d9c92ddc72fccf9c646661d8537d257f0b2772697",
+        "pages": 3,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div5-final",
+      "divisionCodes": [
+        "DIV_5"
+      ],
+      "name": "CCCTA / One Seat · Final version",
+      "tuiMode": "non_tui",
+      "paymentBasis": "Hourly + trip and mileage",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "CCCTA wheelchair hourly",
+          "amountCents": 3250,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "CCCTA sedan hourly",
+          "amountCents": 2900,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "One Seat wheelchair load",
+          "amountCents": 650,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "One Seat wheelchair mileage",
+          "amountCents": 200,
+          "unit": "mile",
+          "page": 1
+        },
+        {
+          "label": "One Seat sedan load",
+          "amountCents": 500,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "One Seat sedan mileage",
+          "amountCents": 175,
+          "unit": "mile",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "The rate sections define hourly and load-plus-mileage payments. Fuel surcharge and standby conditions remain in the source."
+      ],
+      "reviewNotes": [
+        "Two different Division 5 versions were supplied. Confirm the applicable version before assigning it to a contract."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV 5 Schedule A Rates 2026_FINAL.pdf",
+        "filename": "DIV 5 Schedule A Rates 2026_FINAL.pdf",
+        "sha256": "ebf5fa469e64770cb040a777f8b63add31a3dc25b4d88dadadea22f981679d31",
+        "pages": 3,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div5-supplied",
+      "divisionCodes": [
+        "DIV_5"
+      ],
+      "name": "CCCTA / One Seat · Other supplied version",
+      "tuiMode": "non_tui",
+      "paymentBasis": "Hourly / trip section to review",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "CCCTA wheelchair hourly",
+          "amountCents": 3250,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "CCCTA sedan hourly",
+          "amountCents": 2900,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [
+        "The One Seat section is headed “Per Trip” but its rates are labelled hourly. Do not treat these as per-trip amounts.",
+        "A separate Final version contains different One Seat rates. Neither version is automatically activated."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV 5 Schedule A Rates 2026.pdf",
+        "filename": "DIV 5 Schedule A Rates 2026.pdf",
+        "sha256": "161ad44b2236ff214fe8b1b11151ad0a30472aa8bc96eab314ed0fa30216e6f1",
+        "pages": 3,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div6-sbp",
+      "divisionCodes": [
+        "DIV_6"
+      ],
+      "name": "LYNX · SBP",
+      "tuiMode": "non_tui",
+      "paymentBasis": "Per completed trip",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "One-way trip",
+          "amountCents": 2200,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "Conditional fuel reimbursement",
+          "amountCents": 125,
+          "unit": "completed trip",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "Fuel reimbursement is conditional on the source’s Orlando average fuel-price threshold of $3.25 per gallon. It is not an unconditional addition to the trip rate."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV6 Schedule A SBP Rates 2025.pdf",
+        "filename": "DIV6 Schedule A SBP Rates 2025.pdf",
+        "sha256": "6c6927447c31c8022a09fc0b64f0da2f91898c2566525d3f7c776fa91bb1b2aa",
+        "pages": 2,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div7-provider",
+      "divisionCodes": [
+        "DIV_7"
+      ],
+      "name": "Provider",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2434,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 430,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 2864,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 3294,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV7 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "filename": "DIV7 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "sha256": "09d22f5db97dab5fafbae5a32720beab2f35e0bfd37aa79ac95d73e31a5c5fc3",
+        "pages": 4,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div7-extended",
+      "divisionCodes": [
+        "DIV_7"
+      ],
+      "name": "Provider · Extended",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": null,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": null,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": null,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": null,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [
+        "The first-page rate fields are blank. Contract-specific rates must be supplied; rates from the standard provider schedule are not copied here.",
+        "The filename says 2025; the document heading says 2026."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV7 PROVIDER XTNDED Schedule A TUI Rates 2025.xlsx.pdf",
+        "filename": "DIV7 PROVIDER XTNDED Schedule A TUI Rates 2025.xlsx.pdf",
+        "sha256": "bc444b91ad18b8c3fe8e990e772287291d2b02037b23d196b5d4c5d6e349a9a4",
+        "pages": 7,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div8-provider",
+      "divisionCodes": [
+        "DIV_8"
+      ],
+      "name": "Provider",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2593,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 457,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 3050,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 3355,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV8 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "filename": "DIV8 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "sha256": "5d92ef6508ee2d333ca3a6ad4a8cad2c80548247f94a76345ae0c7ccb898af17",
+        "pages": 4,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div10-day",
+      "divisionCodes": [
+        "DIV_10"
+      ],
+      "name": "Day service",
+      "tuiMode": "tui",
+      "paymentBasis": "Per trip",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Per-trip core guarantee",
+          "amountCents": 2010,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "Per-trip top-up incentive",
+          "amountCents": 464,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "Per-trip bonus rate",
+          "amountCents": 2599,
+          "unit": "trip",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "This per-trip schedule includes TUI. Its agreement follows the TUI terms, not the payment unit."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV10 DayService_Schedule A TUI Rates 2026.xlsx.pdf",
+        "filename": "DIV10 DayService_Schedule A TUI Rates 2026.xlsx.pdf",
+        "sha256": "9c646622b7fcb9f1f809b1869ea828e1edf113b4327176b34432636003b7fd47",
+        "pages": 4,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div10-night",
+      "divisionCodes": [
+        "DIV_10"
+      ],
+      "name": "Night service",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2597,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 338,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 2935,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 3081,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV10 NightService_Schedule A TUI Rates 2026.xlsx.pdf",
+        "filename": "DIV10 NightService_Schedule A TUI Rates 2026.xlsx.pdf",
+        "sha256": "cc60c5e144aa7a785d784c835aebe32624bad0868f8d104049f1ee0cc0aa805a",
+        "pages": 4,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div11-io",
+      "divisionCodes": [
+        "DIV_11"
+      ],
+      "name": "Independent operator (IO)",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2170,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 280,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 2450,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 2730,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV11 IO Schedule A TUI Rates 2025.xlsx.pdf",
+        "filename": "DIV11 IO Schedule A TUI Rates 2025.xlsx.pdf",
+        "sha256": "be69c3ce68d5611b785e2655de6d5400042dd7e384bf772d5a5768768794ef45",
+        "pages": 3,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div11-provider",
+      "divisionCodes": [
+        "DIV_11"
+      ],
+      "name": "Provider",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2350,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 320,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 2670,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 3300,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV11 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "filename": "DIV11 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+        "sha256": "4a572907c9969a0c713037df478c16978696f1d152e3be57d16d6f5d3e9ac712",
+        "pages": 4,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div11-fleet",
+      "divisionCodes": [
+        "DIV_11"
+      ],
+      "name": "Provider with fleet",
+      "tuiMode": "tui",
+      "paymentBasis": "Hourly",
+      "documentYear": 2025,
+      "rates": [
+        {
+          "label": "Core rate guarantee",
+          "amountCents": 2350,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Top-up incentive",
+          "amountCents": 320,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Incentive hourly rate",
+          "amountCents": 2670,
+          "unit": "hour",
+          "page": 1
+        },
+        {
+          "label": "Bonus rate",
+          "amountCents": 3300,
+          "unit": "hour",
+          "page": 1
+        }
+      ],
+      "notes": [
+        "The fleet variant remains a separate Schedule A, even where its headline rates match the provider variant."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV11 PROVIDER W_Fleet Schedule A TUI Rates 2025.pdf",
+        "filename": "DIV11 PROVIDER W_Fleet Schedule A TUI Rates 2025.pdf",
+        "sha256": "6d82c4938ffcfb1e8f0e72c8a1edfd4535e1eba557ee377c122c521d36039f76",
+        "pages": 5,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div13-provider",
+      "divisionCodes": [
+        "DIV_13"
+      ],
+      "name": "Provider",
+      "tuiMode": "tui",
+      "paymentBasis": "Trip + mileage",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Per-trip core guarantee",
+          "amountCents": 1690,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "Per-mile guarantee",
+          "amountCents": 190,
+          "unit": "mile",
+          "page": 1
+        },
+        {
+          "label": "Per-trip top-up incentive",
+          "amountCents": 260,
+          "unit": "trip",
+          "page": 1
+        },
+        {
+          "label": "Per-mile top-up incentive",
+          "amountCents": 10,
+          "unit": "mile",
+          "page": 1
+        }
+      ],
+      "notes": [],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+        "filename": "DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+        "sha256": "9ae689c7e1a6851c27c38ce118ca682de75e3fd9fd460a722c4458f89b37dffa",
+        "pages": 5,
+        "startPage": 1
+      }
+    },
+    {
+      "id": "div2-uber",
+      "divisionCodes": [
+        "DIV_2"
+      ],
+      "name": "Uber WAV",
+      "tuiMode": "tui",
+      "paymentBasis": "Uber online hours / earnings top-up",
+      "documentYear": 2024,
+      "rates": [
+        {
+          "label": "Weekly hours 1–70",
+          "amountCents": null,
+          "unit": "online hour",
+          "page": 11
+        },
+        {
+          "label": "Over 70, up to 90 hours",
+          "amountCents": null,
+          "unit": "online hour",
+          "page": 11
+        }
+      ],
+      "notes": [
+        "Schedule A starts on page 11 of the supplied addendum. It includes top-up provisions tied to actual earnings and performance conditions."
+      ],
+      "reviewNotes": [
+        "The hourly rate fields are blank. Do not substitute rates from another division or assume that headline hours alone determine the payment."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV2 UberWAV Addendum to Contract Services 2024.pdf",
+        "filename": "DIV2 UberWAV Addendum to Contract Services 2024.pdf",
+        "sha256": "cf739d0a1b67cd441022d54dd65e6ecad62737f17902ec93a06891d325c95258",
+        "pages": 13,
+        "startPage": 11
+      }
+    },
+    {
+      "id": "div10-uber",
+      "divisionCodes": [
+        "DIV_10U"
+      ],
+      "name": "Uber WAV",
+      "tuiMode": "tui",
+      "paymentBasis": "Uber online hours / earnings top-up",
+      "documentYear": 2024,
+      "rates": [
+        {
+          "label": "Contract hourly rate",
+          "amountCents": null,
+          "unit": "online hour",
+          "page": 11
+        }
+      ],
+      "notes": [
+        "Schedule A starts on page 11 and includes top-up provisions tied to actual earnings."
+      ],
+      "reviewNotes": [
+        "The hourly rate is blank. The source also contains inconsistent location references; confirm the applicable executed terms before calculation."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV10 UberWAV Addendum to Contract for Transportation Services.pdf",
+        "filename": "DIV10 UberWAV Addendum to Contract for Transportation Services.pdf",
+        "sha256": "0578d676c49fc50b4d29f9b67da47bff8c56e28dfac47f28882a4c99cee21ab9",
+        "pages": 13,
+        "startPage": 11
+      }
+    },
+    {
+      "id": "div12-uber",
+      "divisionCodes": [
+        "DIV_12"
+      ],
+      "name": "Uber WAV",
+      "tuiMode": "tui",
+      "paymentBasis": "Uber online hours / earnings top-up",
+      "documentYear": 2024,
+      "rates": [
+        {
+          "label": "Start-up hourly rate",
+          "amountCents": null,
+          "unit": "online hour",
+          "page": 11
+        },
+        {
+          "label": "Full-scale hourly rate",
+          "amountCents": null,
+          "unit": "online hour",
+          "page": 11
+        }
+      ],
+      "notes": [
+        "Schedule A starts on page 11. Start-up and full-scale fields are separate, and top-up provisions refer to actual earnings."
+      ],
+      "reviewNotes": [
+        "Both rate fields and their applicable dates are blank. The source contains inconsistent location references requiring contract review."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV12 UberWAV Addendum to Contract for Transportation Services.pdf",
+        "filename": "DIV12 UberWAV Addendum to Contract for Transportation Services.pdf",
+        "sha256": "5291fbc5f1665b530eeca57a52a4550096a12911a892f0209f3ee411a671d824",
+        "pages": 13,
+        "startPage": 11
+      }
+    },
+    {
+      "id": "div3-uber",
+      "divisionCodes": [
+        "DIV_3U"
+      ],
+      "name": "Uber D2D",
+      "tuiMode": "tui",
+      "paymentBasis": "Uber online hours",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Core rate",
+          "amountCents": 2280,
+          "unit": "online hour",
+          "page": 12
+        },
+        {
+          "label": "KPI incentive rate",
+          "amountCents": 570,
+          "unit": "online hour",
+          "page": 12
+        }
+      ],
+      "notes": [
+        "Schedule A starts on page 12. The incentive depends on the prescribed KPIs and is not automatically earned on every online hour."
+      ],
+      "reviewNotes": [],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV3 Uber D2D Addendum to Contract for Transportation Services 2026.pdf",
+        "filename": "DIV3 Uber D2D Addendum to Contract for Transportation Services 2026.pdf",
+        "sha256": "7113fc8eb45010abc77c8e85742b17ac13c7e8655dc4d3477306a44c919fb24c",
+        "pages": 13,
+        "startPage": 12
+      }
+    },
+    {
+      "id": "div14-uber",
+      "divisionCodes": [
+        "DIV_14"
+      ],
+      "name": "Uber",
+      "tuiMode": "tui",
+      "paymentBasis": "Uber online hours",
+      "documentYear": 2026,
+      "rates": [
+        {
+          "label": "Core rate",
+          "amountCents": 2560,
+          "unit": "online hour",
+          "page": 12
+        },
+        {
+          "label": "KPI incentive rate",
+          "amountCents": 640,
+          "unit": "online hour",
+          "page": 12
+        }
+      ],
+      "notes": [
+        "Schedule A starts on page 12. Incentive eligibility follows the prescribed KPIs."
+      ],
+      "reviewNotes": [
+        "The supplied Schedule A includes a Dallas location label. Confirm the applicable executed terms for Division 14 before calculation."
+      ],
+      "status": "template",
+      "source": {
+        "file": "Schedule A/DIV14 Uber Addendum to Contract for Transportation Services 2026.pdf",
+        "filename": "DIV14 Uber Addendum to Contract for Transportation Services 2026.pdf",
+        "sha256": "193cff7c69b854ae5e9596df99ef130f4f46da07adbcf659965fda7b4f3cc7e4",
+        "pages": 13,
+        "startPage": 12
+      }
+    }
+  ]
+}

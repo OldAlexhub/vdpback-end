@@ -1,0 +1,312 @@
+import { currentCalendarDate } from './pay-cycles.js';
+import { summarizeUber, UBER_FIELDS } from './uber-performance.js';
+import { connectReportedVehicles, vehicleBelongsToProvider } from './vehicle-connections.js';
+import { publishedSchedules } from './operations-commitment.js';
+
+export const historyStartDate = (serviceType) => serviceType === 'uber' ? '2026-09-28' : '2026-10-01';
+
+export const id = (value) => value == null ? null : String(value._id || value);
+const number = (value) => Number.isFinite(value) && value >= 0 ? value : null;
+const day = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || '').slice(0, 10);
+const sum = (rows, field) => rows.reduce((total, row) => total + (row[field] || 0), 0);
+const inPeriod = (date, period) => date >= period.from && date <= period.to;
+const natural = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id);
+
+export function reportingPeriod(query = {}, now = new Date(), serviceType = 'standard') {
+  const today = currentCalendarDate(now);
+  const firstDate = historyStartDate(serviceType);
+  if (query.from === undefined && query.to === undefined) return {
+    from: firstDate, to: today,
+  };
+  const valid = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!valid(query.from) || !valid(query.to) || query.from > query.to || query.from < firstDate || query.to > today) {
+    throw new RangeError(`Choose valid start and end dates between ${firstDate} and ${today}.`);
+  }
+  return { from: query.from, to: query.to };
+}
+
+// Mirrors the warehouse's otpMetrics rule: use event counts first, otherwise
+// weight a published percentage by completed trips. Never average percentages.
+function otpContribution(metrics = {}) {
+  for (const [onTime, eligible] of [[metrics.otpOnTimeCount, metrics.otpEligibleCount], [metrics.otpOnTimeRequests, metrics.otpEligibleRequests]]) {
+    if (number(onTime) !== null && number(eligible) !== null && onTime <= eligible) return { numerator: onTime, denominator: eligible, estimated: false };
+  }
+  if (number(metrics.completedTrips) > 0 && number(metrics.otpPct) !== null && metrics.otpPct <= 1) {
+    return { numerator: metrics.otpPct * metrics.completedTrips, denominator: metrics.completedTrips, estimated: true };
+  }
+  return { numerator: 0, denominator: 0, estimated: false };
+}
+
+function uploadedDriver(source, component) {
+  if (['ecolane', 'rideco', 'pivit'].includes(source)) return true;
+  if (source !== 'spare') return false;
+  if (component.assignmentMode) return component.assignmentMode === 'uploaded_driver';
+  if (component.sourceFormat) return component.sourceFormat === 'spare_kpi_otp_ap';
+  return Boolean(component.sourceDutyId || component.sourceServiceCompany || component.sourceProvider);
+}
+
+function assignmentFor(entry, component) {
+  if (entry.assignmentOverride) return entry.assignmentOverride;
+  if (component.assignmentOverride) return component.assignmentOverride;
+  if (uploadedDriver(entry.source, component)) return {
+    operator: component.matchedOperator, provider: component.matchedProvider, vehicle: component.matchedVehicle,
+  };
+  return component.assignment?.operator ? component.assignment : entry.deployment || {};
+}
+
+function resolver(records) {
+  const recordsById = new Map(records.map((record) => [id(record), record]));
+  return (value) => {
+    let key = id(value);
+    const seen = new Set();
+    while (recordsById.get(key)?.mergedInto && recordsById.has(id(recordsById.get(key).mergedInto)) && !seen.has(key)) {
+      seen.add(key); key = id(recordsById.get(key).mergedInto);
+    }
+    return key;
+  };
+}
+
+const eventKind = (label) => ({ 'Late to First': 'lateToFirst', 'Late Deploy': 'lateDeploy',
+  'Early Route Closure': 'closures', 'Closed to Cover Another Route': 'closures' }[label] || 'other');
+
+export function summarizePerformance(facts, events) {
+  const knownTrips = facts.filter((fact) => fact.completedTrips !== null);
+  const otp = facts.reduce((total, fact) => ({ numerator: total.numerator + fact.otp.numerator, denominator: total.denominator + fact.otp.denominator }), { numerator: 0, denominator: 0 });
+  const eventCount = (kind) => events.filter((event) => event.kind === kind).length;
+  const observed = facts.some((fact) => fact.source !== 'uber');
+  return {
+    uber: summarizeUber(facts),
+    completedTrips: knownTrips.length ? sum(knownTrips, 'completedTrips') : null,
+    otpPct: otp.denominator > 0 ? otp.numerator / otp.denominator : null,
+    otpEligible: otp.denominator, otpEstimated: facts.some((fact) => fact.otp.estimated),
+    otpMissingRecords: facts.filter((fact) => fact.completedTrips > 0 && !fact.otp.denominator).length,
+    otpRepairPendingTrips: sum(facts, 'otpRepairPendingTrips'),
+    missingTripRecords: facts.length - knownTrips.length,
+    lateToFirst: eventCount('lateToFirst') || (observed ? 0 : null),
+    lateDeploy: eventCount('lateDeploy') || (observed ? 0 : null),
+    closures: eventCount('closures') || (observed ? 0 : null),
+    daysReported: new Set(facts.map((fact) => fact.date)).size,
+    provisionalRecords: facts.filter((fact) => fact.provisional).length,
+  };
+}
+
+export function buildWarehouseSnapshot(raw, period) {
+  const divisionId = id(raw.division);
+  const resolveOperator = resolver(raw.operators);
+  const resolveVehicle = resolver(raw.vehicles);
+  const vehicleIdentity = (value) => String(value || '').trim().toLowerCase();
+  const uberVehicleIds = (evidence) => [...new Set((evidence?.vehicles || []).flatMap((vehicle) => {
+    const uuid = vehicleIdentity(vehicle.vehicleUuid), plate = vehicleIdentity(vehicle.licensePlate);
+    const matches = raw.vehicles.filter((record) => id(record.division) === divisionId && (uuid
+      ? vehicleIdentity(record.uberVehicleUuid) === uuid : plate && vehicleIdentity(record.plate) === plate));
+    const retained = [...new Set(matches.map(resolveVehicle))];
+    return retained.length === 1 ? retained : [];
+  }))];
+  const factsByKey = new Map();
+  for (const entry of [...(raw.division.type === 'uber' ? [] : raw.entries)].sort((a, b) => +new Date(a.updatedAt || 0) - +new Date(b.updatedAt || 0))) {
+    if (id(entry.division) !== divisionId || !inPeriod(entry.date, period)) continue;
+    const components = entry.components?.length ? entry.components : [entry.metrics || {}];
+    components.forEach((component, index) => {
+      const assignment = assignmentFor(entry, component);
+      const operations = component.actualOperations || entry.actualOperations || {};
+      const dutyId = id(operations.runCutDay || component.assignment?.runCutDay || entry.deployment?.runCutDay);
+      const publishedDuties = (entry.deployment?.assignments || []).filter((row) => id(row.runCutDay) === dutyId);
+      const schedule = { ...(publishedDuties.length === 1 ? publishedDuties[0] : components.length === 1 ? entry.deployment : {}), ...component.assignment };
+      const attendanceOperations = component.actualOperations || (components.length === 1 ? entry.actualOperations : null) || {};
+      // Source keys identify a confirmed duty across reimports. Row-number-only
+      // fallbacks remain scoped to their entry, never to the entire day.
+      const sourceKey = component.sourceRecordKey || (component.sourceDutyId ? `duty:${component.sourceDutyId}` : `${id(entry)}:${index}`);
+      const key = `${entry.source}:${entry.date}:${sourceKey}`;
+      const fact = {
+        id: key, entryId: id(entry), date: entry.date, source: entry.source,
+        operatorId: resolveOperator(assignment.operator), providerId: id(assignment.provider), vehicleId: resolveVehicle(assignment.vehicle || component.matchedVehicle),
+        assignmentOverridden: Boolean(entry.assignmentOverride || component.assignmentOverride),
+        routeId: id(entry.route), route: component.sourceRoute || entry.deployment?.canonicalRoute || entry.sourceRouteCodes?.join(', ') || 'Unreported route',
+        dutyId, runCutId: id(schedule.runCut), sourceDutyId: component.sourceDutyId || null,
+        completedTrips: number(component.completedTrips), otp: otpContribution(component),
+        serviceHours: number(component.actualOperations?.actualServiceHours) ?? number(component.reportedServiceHours) ?? (components.length === 1 ? number(entry.actualOperations?.actualServiceHours) ?? number(entry.metrics?.reportedServiceHours) : null),
+        revenueHours: number(component.actualOperations?.actualRevenueHours) ?? number(component.reportedRevenueHours) ?? (components.length === 1 ? number(entry.actualOperations?.actualRevenueHours) ?? number(entry.metrics?.reportedRevenueHours) : null),
+        hoursBasis: component.actualOperations?.revenueHoursBasis || (component.reportedRevenueHours != null ? 'source_reported' : components.length === 1 ? entry.actualOperations?.revenueHoursBasis || 'source_reported' : null),
+        attendance: {
+          scheduledStartTime: schedule?.startTime || null, scheduledEndTime: schedule?.endTime || null,
+          isExtra: attendanceOperations.isExtra === true || schedule?.isExtra === true, status: schedule?.status || null,
+          actualStartAt: attendanceOperations.actualStartAt || null, actualEndAt: attendanceOperations.actualEndAt || null,
+          serviceHoursBasis: attendanceOperations.serviceHoursBasis || null,
+          startEvidence: attendanceOperations.sourceFields?.actualStartLocal || null, endEvidence: attendanceOperations.sourceFields?.actualEndLocal || null,
+          breaks: attendanceOperations.sourceFields?.visionLunch?.intervals || [],
+        },
+        hasTripData: number(component.completedTrips) > 0,
+        otpRepairPendingTrips: number(component.otpRepairPendingTrips) || 0,
+        outcome: component.operationalOutcome || entry.operationalOutcome || operations.dutyStatus || '',
+        lateToFirst: component.assignment?.lateToFirst === true,
+        lateDeploy: component.assignment?.lateDeploy === true,
+        submissionId: id(operations.submission), provisional: false,
+      };
+      // Route-level late totals belong to a person only when attribution is unique.
+      const assignments = new Set(components.map((part) => resolveOperator(assignmentFor(entry, part).operator)).filter(Boolean));
+      const duties = new Set(components.map((part) => id(part.actualOperations?.runCutDay || part.assignment?.runCutDay || entry.deployment?.runCutDay) || part.sourceDutyId).filter(Boolean));
+      if (assignments.size === 1 && duties.size <= 1) {
+        fact.lateToFirst ||= number(entry.deployment?.lateToFirst) > 0;
+        fact.lateDeploy ||= number(entry.deployment?.lateDeploy) > 0;
+      }
+      factsByKey.set(key, fact);
+    });
+  }
+  for (const record of [...raw.uberDays].sort((a, b) => +new Date(a.updatedAt || 0) - +new Date(b.updatedAt || 0))) {
+    if (id(record.division) !== divisionId || !inPeriod(record.serviceDate, period)) continue;
+    const key = `uber:${id(record.location) || divisionId}:${record.serviceDate}:${record.driverUuid || id(record)}`;
+    factsByKey.set(key, { id: key, date: record.serviceDate, source: 'uber', operatorId: resolveOperator(record.operator), providerId: id(record.provider),
+      uberDriverUuid: record.driverUuid || null,
+      uberLocationId: id(record.location) || null,
+      vehicleId: null, routeId: null, route: 'Uber daily activity', dutyId: null, completedTrips: number(record.metrics?.completedTrips),
+      vehicleIds: uberVehicleIds(record.evidence),
+      uber: Object.fromEntries(UBER_FIELDS.map((field) => [field, number(record.metrics?.[field])])),
+      hasTripData: number(record.metrics?.completedTrips) > 0 || number(record.evidence?.tripRecords) > 0 || Boolean(record.evidence?.vehicles?.length),
+      otp: otpContribution(), outcome: record.complete === false ? 'Provisional' : 'Reported', provisional: record.complete !== true,
+    });
+  }
+  const facts = [...factsByKey.values()];
+  // A confirmed trip record is history even if it was cancelled or its summary
+  // total is unavailable. Merely having a duty, roster row or issue is not.
+  for (const submission of raw.tripActivity || []) {
+    if (id(submission.division) !== divisionId || submission.status !== 'confirmed' || submission.removedAt) continue;
+    for (const row of submission.rows || []) {
+      if (!row.tripRecords?.length || row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus) || !inPeriod(row.date, period)) continue;
+      for (const fact of facts) {
+        if (fact.submissionId !== id(submission) || fact.source !== submission.source || fact.date !== row.date
+          || (!fact.assignmentOverridden && fact.operatorId !== resolveOperator(row.operator))
+          || !(fact.sourceDutyId ? fact.sourceDutyId === row.sourceDutyId : fact.dutyId && fact.dutyId === id(row.runCutDay))) continue;
+        fact.hasTripData = true;
+        if (row.vehicle) fact.vehicleIds = [...new Set([...(fact.vehicleIds || []), resolveVehicle(row.vehicle)])];
+      }
+    }
+  }
+  const activeOperators = new Set(facts.filter((fact) => fact.hasTripData).map((fact) => fact.operatorId));
+  const activeProviders = new Set(facts.filter((fact) => fact.hasTripData).map((fact) => fact.providerId));
+  const activeVehicles = new Set(facts.filter((fact) => fact.hasTripData).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]));
+  const eventsByKey = new Map();
+  function addEvent(event) {
+    const scope = event.dutyId || event.routeId || event.factId || event.id;
+    const key = `${event.date}:${scope}:${event.operatorId}:${event.kind === 'other' ? event.label : event.kind}`;
+    eventsByKey.set(key, { ...event, id: key });
+  }
+  for (const fact of facts) {
+    for (const [kind, label] of [['lateToFirst', 'Late to First'], ['lateDeploy', 'Late Deploy']]) {
+      if (fact[kind]) addEvent({ ...fact, factId: fact.id, kind, label });
+    }
+    if (eventKind(fact.outcome) === 'closures') addEvent({ ...fact, factId: fact.id, kind: 'closures', label: fact.outcome });
+  }
+  for (const record of raw.division.type === 'uber' ? [] : raw.issues) {
+    const date = day(record.date);
+    if (id(record.division) !== divisionId || !inPeriod(date, period)) continue;
+    const operatorId = resolveOperator(record.operator);
+    if (!operatorId) continue;
+    const dutyId = id(record.runCutDay), routeId = id(record.route);
+    const matching = facts.filter((fact) => fact.date === date && fact.operatorId === operatorId && (dutyId ? fact.dutyId === dutyId : routeId && fact.routeId === routeId));
+    const providers = new Set(matching.map((fact) => fact.providerId).filter(Boolean));
+    addEvent({ id: id(record), date, dutyId, routeId, operatorId, providerId: providers.size === 1 ? [...providers][0] : null,
+      route: matching[0]?.route || raw.routes.find((route) => id(route) === routeId)?.code || 'Unreported route',
+      kind: eventKind(record.disruptionType), label: record.disruptionType || 'Reported event',
+    });
+  }
+  const events = [...eventsByKey.values()].map(({ id: key, date, dutyId, routeId, operatorId, providerId, route, kind, label }) =>
+    ({ id: key, date, dutyId, routeId, operatorId, providerId, route, kind, label })).sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label));
+  const operatorIds = new Set([...raw.operators.filter((record) => id(record.division) === divisionId).map((record) => resolveOperator(record)), ...facts.map((fact) => fact.operatorId), ...events.map((event) => event.operatorId)]);
+  const operatorRecords = new Map(raw.operators.map((record) => [id(record), record]));
+  const providerNames = new Map(raw.providers.map((record) => [id(record), record.name]));
+  const operators = [...operatorIds].filter((key) => key && operatorRecords.has(key)).map((key) => {
+    const record = operatorRecords.get(key);
+    return { id: key, name: record.name || 'Unnamed operator', employeeId: record.employeeId || '', mobile: record.mobile || '',
+      eligibilities: record.eligibilities || '', active: record.active !== false, providerId: id(record.provider), providerName: providerNames.get(id(record.provider)) || 'Unassigned provider',
+      hasTripData: activeOperators.has(key),
+      activityOnly: id(record.division) !== divisionId,
+      summary: summarizePerformance(facts.filter((fact) => fact.operatorId === key), events.filter((event) => event.operatorId === key)),
+    };
+  }).sort(natural);
+  const vehicleIds = new Set([...raw.vehicles.filter((record) => id(record.division) === divisionId).map((record) => resolveVehicle(record)), ...facts.flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])])]);
+  let vehicles = raw.vehicles.filter((record) => vehicleIds.has(id(record)) && resolveVehicle(record) === id(record)).map((record) => ({
+    id: id(record), name: record.code || 'Unnamed vehicle', make: record.make || '', model: record.model || '', year: record.year || '', plate: record.plate || '', vin: record.vin || '',
+    active: record.active !== false, providerId: id(record.provider), providerName: providerNames.get(id(record.provider)) || 'Unassigned provider',
+    hasTripData: activeVehicles.has(id(record)),
+  })).sort(natural);
+  if (raw.division.type === 'uber') vehicles = connectReportedVehicles(vehicles, facts, operators, raw.providers);
+  const providerIds = new Set([...operators.map((operator) => operator.providerId), ...vehicles.flatMap((vehicle) => [vehicle.providerId, ...(vehicle.providerIds || [])]), ...facts.map((fact) => fact.providerId)]);
+  const providers = raw.providers.filter((record) => providerIds.has(id(record)) || record.uberRegistrations?.some((registration) => id(registration.division) === divisionId)).map((record) => ({
+    id: id(record), name: record.name || 'Unnamed provider', manager: typeof record.manager === 'string' ? record.manager : '', active: record.active !== false,
+    hasTripData: activeProviders.has(id(record)),
+    operatorCount: operators.filter((operator) => operator.providerId === id(record) || facts.some((fact) => fact.providerId === id(record) && fact.operatorId === operator.id)).length,
+    vehicleCount: vehicles.filter((vehicle) => vehicleBelongsToProvider(vehicle, id(record))).length,
+    summary: summarizePerformance(facts.filter((fact) => fact.providerId === id(record)), events.filter((event) => event.providerId === id(record))),
+  })).sort(natural);
+  return { division: raw.division, period, providers, operators, vehicles, facts, events, resolveOperator,
+    scheduledDuties: publishedSchedules(raw, resolveOperator), routes: raw.routes,
+    operatorAliases: Object.fromEntries(raw.operators.map((record) => [id(record), resolveOperator(record)])),
+    vehicleAliases: Object.fromEntries(raw.vehicles.map((record) => [id(record), resolveVehicle(record)])),
+    unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length,
+    refreshedAt: new Date().toISOString(),
+  };
+}
+
+// These decisions mirror the warehouse's source-specific pickup rules. A
+// missing source outcome remains unknown, including legacy Spare OTP repairs.
+export function pickupTiming(trip, division) {
+  const status = trip.tripStatus || trip.status;
+  if (['cancelled', 'no_show', 'scheduled', 'rejected', 'deleted'].includes(status)) return 'unavailable';
+  const actual = trip.actualPickupAt ? Date.parse(trip.actualPickupAt) : NaN;
+  const scheduled = trip.scheduledPickupAt ? Date.parse(trip.scheduledPickupAt) : NaN;
+  if (trip.pickupTimingBasis === 'spare_pickup_otp' || trip.scheduledPickupSource === 'Spare Scheduled Pickup Time') {
+    return status === 'performed' && Number.isFinite(actual) && number(trip.sparePickupLatenessSeconds) !== null ? trip.sparePickupLatenessSeconds > 0 ? 'late' : 'on_time' : 'unavailable';
+  }
+  if (typeof trip.visionPickupLate === 'boolean') return status === 'performed' && Number.isFinite(actual) && Number.isFinite(scheduled) ? trip.visionPickupLate ? 'late' : 'on_time' : 'unavailable';
+  const deadline = trip.pickupWindowEndAt ? Date.parse(trip.pickupWindowEndAt) : NaN;
+  if (trip.pickupTimingBasis === 'pivit_pickup_window' || trip.scheduledPickupSource === 'Pivit scheduled pickup') {
+    const start = trip.pickupWindowStartAt ? Date.parse(trip.pickupWindowStartAt) : NaN;
+    if (Number.isFinite(deadline)) return Number.isFinite(actual) && (!Number.isFinite(start) || deadline >= start) ? actual > deadline ? 'late' : 'on_time' : 'unavailable';
+  }
+  const variance = Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : (actual - scheduled) / 60000;
+  return Number.isFinite(actual) && Number.isFinite(scheduled) && Number.isFinite(variance) ? variance > (number(division.pickupWindowMinutes) ?? 30) ? 'late' : 'on_time' : 'unavailable';
+}
+
+export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEntries = [] }) {
+  const facts = snapshot.facts.filter((fact) => fact.operatorId === operatorId);
+  const trips = new Map();
+  const addTrips = (records, fact, rowKey) => records.forEach((trip, index) => {
+    const key = `${fact.source}:${fact.date}:${trip.sourceTripId || `${rowKey}:${trip.sourceRow ?? index}:${trip.sequence ?? index}`}`;
+    const instant = (value) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+    trips.set(key, { id: key, reference: trip.sourceTripId || `Row ${trip.sourceRow ?? trip.sequence ?? index + 1}`, date: fact.date,
+      route: fact.route, source: fact.source, status: trip.tripStatus || 'unreported',
+      scheduledPickupAt: instant(trip.scheduledPickupAt), actualPickupAt: instant(trip.actualPickupAt), actualDropoffAt: instant(trip.actualDropoffAt),
+      scheduledPickupTime: trip.scheduledPickupTime || null, actualPickupTime: trip.actualPickupTime || null, actualDropoffTime: trip.actualDropoffTime || null,
+      pickupVarianceMinutes: Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : null,
+      timing: pickupTiming(trip, snapshot.division),
+    });
+  });
+  const activeRows = new Map();
+  for (const submission of [...submissions].sort((a, b) => +new Date(a.confirmedAt || 0) - +new Date(b.confirmedAt || 0))) {
+    if (id(submission.division) !== id(snapshot.division) || submission.status !== 'confirmed' || submission.removedAt) continue;
+    for (const row of submission.rows || []) {
+      if (row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus) || !inPeriod(row.date, snapshot.period)) continue;
+      const fact = facts.find((candidate) => candidate.source === submission.source && candidate.submissionId === id(submission)
+        && candidate.date === row.date && (candidate.assignmentOverridden || snapshot.resolveOperator(row.operator) === operatorId)
+        && (candidate.sourceDutyId ? candidate.sourceDutyId === row.sourceDutyId : candidate.dutyId && candidate.dutyId === id(row.runCutDay)));
+      if (!fact) continue;
+      const dutyKey = `${submission.source}:${row.date}:${id(row.runCutDay) || row.sourceDutyId || row.rowKey}`;
+      const previous = activeRows.get(dutyKey);
+      const owner = id(submission);
+      if (!previous || previous.owner !== owner) activeRows.set(dutyKey, { owner, rows: [] });
+      const rowKey = `${dutyKey}:${row.rowKey || row.sourceDutyId || row.sourceRow || 0}`;
+      activeRows.get(dutyKey).rows.push({ row, fact, key: rowKey });
+    }
+  }
+  for (const group of activeRows.values()) for (const { row, fact, key } of group.rows) addTrips(row.tripRecords || [], fact, key);
+  for (const entry of pivitEntries) {
+    if (id(entry.division) !== id(snapshot.division)) continue;
+    (entry.components || []).forEach((component, index) => {
+      const key = `${entry.source}:${entry.date}:${component.sourceRecordKey || (component.sourceDutyId ? `duty:${component.sourceDutyId}` : `${id(entry)}:${index}`)}`;
+      const fact = facts.find((candidate) => candidate.id === key && candidate.entryId === id(entry));
+      if (fact) addTrips(component.sourceFields?.tripRecords || [], fact, key);
+    });
+  }
+  return [...trips.values()].sort((a, b) => b.date.localeCompare(a.date) || (a.actualPickupAt || a.scheduledPickupAt || '').localeCompare(b.actualPickupAt || b.scheduledPickupAt || '') || a.id.localeCompare(b.id));
+}

@@ -1,0 +1,151 @@
+import { buildWarehouseSnapshot, operatorTrips, summarizePerformance, id } from './warehouse-performance.js';
+import { adjustmentIdentities, buildOperatorAdjustments, moneyCents } from './operator-adjustments.js';
+import { providerStatementData, financialRecordsForOperator } from './provider-statements.js';
+import { calculateStatement } from './statement-calculation.js';
+import { fuelSettings } from './fuel-rules.js';
+import { payeeDirectory, payeeOwnsFact } from './payees.js';
+import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
+
+export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now }) {
+  const cache = new Map();
+  async function snapshot(divisionId, period, historyPeriod = period) {
+    const key = `${divisionId}:${historyPeriod.from}:${historyPeriod.to}`;
+    let entry = cache.get(key);
+    if (!entry || clock() - entry.createdAt > 30000) {
+      entry = { createdAt: clock(), trips: new Map(), adjustments: new Map() };
+      entry.promise = source.loadSnapshot(divisionId, historyPeriod).then((raw) => raw ? payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
+      cache.set(key, entry);
+      if (cache.size > 20) cache.delete(cache.keys().next().value);
+    }
+    const history = await entry.promise;
+    if (!history || period.from === historyPeriod.from && period.to === historyPeriod.to) return { data: history, entry, history };
+    const facts = history.facts.filter((fact) => fact.date >= period.from && fact.date <= period.to);
+    const events = history.events.filter((event) => event.date >= period.from && event.date <= period.to);
+    // Membership and hasTripData always come from full division history. Only
+    // performance totals change when a user narrows the reporting dates.
+    const operators = history.operators.map((operator) => ({ ...operator, summary: summarizePerformance(facts.filter((fact) => fact.operatorId === operator.id), events.filter((event) => event.operatorId === operator.id)) }));
+    const providers = history.providers.map((provider) => ({ ...provider, summary: summarizePerformance(facts.filter((fact) => fact.providerId === provider.id), events.filter((event) => event.providerId === provider.id)) }));
+    return { data: { ...history, period, facts, events, providers, operators,
+      unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
+  }
+  return {
+    refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },
+    async providerIdentity(divisionId, providerId, period) {
+      const { data } = await snapshot(divisionId, period);
+      const provider = data?.providers.find((row) => row.id === providerId);
+      if (!provider) return null;
+      const links = await source.loadProviderLinks(providerId);
+      const ids = providerRegistrationIds(providerIdentityLinks(links, divisionId, providerId));
+      let registrations = null;
+      try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
+      return resolveProviderIdentity(data, providerId, links, registrations);
+    },
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null) {
+      const { data, history } = await snapshot(divisionId, period, historyPeriod);
+      const payee = data?.payees.find((row) => row.type === (operatorId ? 'operator' : 'provider') && row.id === (operatorId || providerId));
+      if (!payee) return null; // Big Star grouping providers cannot receive a consolidated draft.
+      const operatorIds = operatorId ? new Set([operatorId]) : new Set(data.operators.filter((operator) => operator.providerId === providerId || history.facts.some((fact) => fact.providerId === providerId && fact.operatorId === operator.id)).map((row) => row.id));
+      let financial = { status: 'unavailable', operators: [] };
+      let leaseReferences = [], leaseReferencesAvailable = false;
+      let leaseInput = { available: false, providerLinks: [], operatorLinks: [] };
+      // Provider source links can include distinct Orion registrations for
+      // several locations. Preserve them; the lease's source provider location
+      // determines which registration belongs to this division.
+      try {
+        const owners = operatorId ? payee.sourceProviderIds : [providerId];
+        leaseInput.providerLinks = (await Promise.all(owners.map((owner) => source.loadProviderLinks(owner)))).flat();
+        leaseInput.linksAvailable = true;
+      } catch { /* A missing identity must not block unrelated adjustments. */ }
+      try {
+        if (!financeSource) throw new Error('Financial source unavailable.');
+        const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
+        leaseInput.operatorLinks = identities.filter((link) => link.kind === 'operator');
+        const usedVehicles = new Set(data.facts.filter((fact) => operatorIds.has(fact.operatorId)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
+        const raw = await financeSource.load({
+          operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator' && link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
+          vehicleIds: [...new Set(identities.filter((link) => link.kind === 'vehicle' && link.profiles.some((profile) => usedVehicles.has(profile.entityId))).map((link) => link.sourceId))], period,
+          uberDriverIds: [...new Set(history.facts.filter((fact) => operatorIds.has(fact.operatorId) && fact.uberDriverUuid).map((fact) => fact.uberDriverUuid))],
+          divisionCode: data.division.code,
+          vehicleCodes: [...new Set(data.vehicles.filter((vehicle) => usedVehicles.has(vehicle.id)).map((vehicle) => vehicle.name))], includeLeaseReferences: true,
+          leaseProviderIds: [...new Set(leaseInput.providerLinks.map((link) => String(link.orionId || '').trim()).filter(Boolean))],
+          // The same dated operator history supplies independent leases and
+          // provider attribution for scheduled duties without a trip upload.
+          leaseOperatorIds: [...new Set(leaseInput.operatorLinks.filter((link) => link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
+          includeLeaseCharges: true,
+        });
+        leaseInput = { ...leaseInput, ...raw.leaseCharges, available: raw.leaseCharges?.available === true && leaseInput.linksAvailable === true };
+        financial = { status: 'available', operators: [...operatorIds].map((id) => buildOperatorAdjustments(data, id, identities, financialRecordsForOperator(raw, data, history, identities, id), history)) };
+        const providerVehicles = new Set(data.facts.filter((fact) => payeeOwnsFact(payee, fact)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
+        leaseReferencesAvailable = raw.leaseReferencesAvailable === true;
+        leaseReferences = data.vehicles.filter((vehicle) => providerVehicles.has(vehicle.id)).map((vehicle) => {
+          const matching = (raw.leaseReferences || []).filter((row) => String(row.unit_id || '').split(' ')[0] === vehicle.name);
+          const rates = new Set(matching.map((row) => moneyCents(row.lease_amount)));
+          return { vehicleId: vehicle.id, vehicleName: vehicle.name, amountCents: matching.length && rates.size === 1 ? [...rates][0] : null,
+            reportedAt: matching.map((row) => row.ingestion_date).filter(Boolean).sort().at(-1) || null, status: 'reference_only' };
+        });
+      } catch { /* Keep service activity available; missing financial data is never zero. */ }
+      let inputs = null;
+      try { inputs = await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
+      const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
+      const prices = await Promise.all(benchmarks.map(async (benchmark) => {
+        try { return await fuelPrices?.load(benchmark, period.from, period.to); } catch { return null; }
+      }));
+      return calculateStatement({ ...providerStatementData(data, providerId, financial, payee), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput);
+    },
+    async adjustments(divisionId, operatorId, period, historyPeriod = period) {
+      const { data, entry, history } = await snapshot(divisionId, period, historyPeriod);
+      if (!data?.operators.some((record) => record.id === operatorId)) return null;
+      if (!financeSource) throw new Error('Orion financial records are not configured.');
+      const key = `${operatorId}:${period.from}:${period.to}`;
+      if (!entry.adjustments.has(key)) entry.adjustments.set(key, (async () => {
+        const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data, operatorId));
+        const raw = await financeSource.load({
+          operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator').map((link) => link.sourceId))],
+          vehicleIds: [...new Set(identities.filter((link) => link.kind === 'vehicle').map((link) => link.sourceId))], period,
+          uberDriverIds: [...new Set(history.facts.filter((fact) => fact.operatorId === operatorId && fact.uberDriverUuid).map((fact) => fact.uberDriverUuid))],
+          divisionCode: data.division.type === 'uber' ? data.division.code : null,
+        });
+        return buildOperatorAdjustments(data, operatorId, identities, raw, history);
+      })().catch((error) => { entry.adjustments.delete(key); throw error; }));
+      return entry.adjustments.get(key);
+    },
+    async directory(divisionId, period, historyPeriod = period) {
+      const { data } = await snapshot(divisionId, period, historyPeriod);
+      if (!data) return null;
+      const { providers, operators, vehicles, payees, providerHandovers, refreshedAt, unassignedRecords } = data;
+      return { divisionId, period, providers, operators, vehicles, payees, providerHandovers, refreshedAt, unassignedRecords };
+    },
+    async provider(divisionId, providerId, period, historyPeriod = period) {
+      const { data, history } = await snapshot(divisionId, period, historyPeriod);
+      const provider = data?.providers.find((record) => record.id === providerId);
+      if (!provider) return null;
+      const facts = data.facts.filter((fact) => fact.providerId === providerId);
+      const events = data.events.filter((event) => event.providerId === providerId);
+      const operators = data.operators.filter((operator) => operator.providerId === providerId || history.facts.some((fact) => fact.providerId === providerId && fact.operatorId === operator.id)).map((operator) => ({
+        ...operator, currentAssignment: operator.providerId === providerId,
+        summary: summarizePerformance(facts.filter((fact) => fact.operatorId === operator.id), events.filter((event) => event.operatorId === operator.id)),
+      }));
+      return { divisionId, period, provider, operators, unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length, refreshedAt: data.refreshedAt };
+    },
+    async operator(divisionId, operatorId, period, page = 1, historyPeriod = period) {
+      const { data, entry } = await snapshot(divisionId, period, historyPeriod);
+      const operator = data?.operators.find((record) => record.id === operatorId);
+      if (!operator) return null;
+      const tripKey = `${operatorId}:${period.from}:${period.to}`;
+      if (!entry.trips.has(tripKey)) entry.trips.set(tripKey, source.loadTrips(data, operatorId).then((raw) => operatorTrips(data, operatorId, raw)).catch((error) => { entry.trips.delete(tripKey); throw error; }));
+      const trips = await entry.trips.get(tripKey);
+      const facts = data.facts.filter((fact) => fact.operatorId === operatorId);
+      const events = data.events.filter((event) => event.operatorId === operatorId);
+      const dates = [...new Set([...facts.map((fact) => fact.date), ...events.map((event) => event.date)])].sort().reverse();
+      const daily = dates.map((date) => ({ date, routes: [...new Set(facts.filter((fact) => fact.date === date).map((fact) => fact.route))],
+        outcomes: [...new Set(facts.filter((fact) => fact.date === date).map((fact) => fact.outcome).filter(Boolean))],
+        summary: summarizePerformance(facts.filter((fact) => fact.date === date), events.filter((event) => event.date === date)),
+      }));
+      const pageSize = 50, pages = Math.max(1, Math.ceil(trips.length / pageSize)), currentPage = Math.min(page, pages);
+      return { divisionId, period, operator, daily, events, sources: [...new Set(facts.map((fact) => fact.source))],
+        trips: { rows: trips.slice((currentPage - 1) * pageSize, currentPage * pageSize), total: trips.length, completed: trips.filter((trip) => trip.status === 'performed').length, page: currentPage, pages, pageSize },
+        refreshedAt: data.refreshedAt,
+      };
+    },
+  };
+}

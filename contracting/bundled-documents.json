@@ -1,0 +1,128 @@
+[
+  {
+    "financeId": "service-tui-2027",
+    "file": "service-tui-2027.pdf",
+    "filename": "MASTER TUI Contract for Transportation Services_2027.pdf",
+    "sha256": "6686497f377584676e3209fa9e3b794a0a905ffcdd1a461804e83235a210fc68"
+  },
+  {
+    "financeId": "service-standard-2027",
+    "file": "service-standard-2027.pdf",
+    "filename": "MASTER Contract for Transportation Services_2027.pdf",
+    "sha256": "412e97584bbdeea1645aa313ff1a56ca546f0e6594b6644ea079b5d760377536"
+  },
+  {
+    "financeId": "div3-provider",
+    "file": "div3-provider.pdf",
+    "filename": "DIV3 PROVIDER Schedule A Rates 2025.pdf",
+    "sha256": "0acb4218da46d71173b2b15226f2fd0d4f756a120a229171b1b92f6c0b6304b2"
+  },
+  {
+    "financeId": "div3-owner-operator",
+    "file": "div3-owner-operator.pdf",
+    "filename": "DIV3 OWNER OP Schedule A Rates 2025.xlsx.pdf",
+    "sha256": "7257096a4021094f2d390ecd0bc3d0240807fc9197832329d886da56927800c2"
+  },
+  {
+    "financeId": "div5-final",
+    "file": "div5-final.pdf",
+    "filename": "DIV 5 Schedule A Rates 2026_FINAL.pdf",
+    "sha256": "28be45e5b93068ef6d62d800022b7c655f17736c2ca25d1a43c2ed04df17877c"
+  },
+  {
+    "financeId": "div5-supplied",
+    "file": "div5-supplied.pdf",
+    "filename": "DIV 5 Schedule A Rates 2026.pdf",
+    "sha256": "3e062b80e196b8d950f25a995f44ee69a105cfc52b40d127b4ddb2db9d6a2233"
+  },
+  {
+    "financeId": "div6-sbp",
+    "file": "div6-sbp.pdf",
+    "filename": "DIV6 Schedule A SBP Rates 2025.pdf",
+    "sha256": "8026b2c14225723496c3fd7d3c97e4b8dba97eaea59a950c79de3f579a9bc3a4"
+  },
+  {
+    "financeId": "div7-provider",
+    "file": "div7-provider.pdf",
+    "filename": "DIV7 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+    "sha256": "1141b9505fc2c00de0223489df2aa3c606f3ce9157b34cf5d0036c3efb2700e9"
+  },
+  {
+    "financeId": "div7-extended",
+    "file": "div7-extended.pdf",
+    "filename": "DIV7 PROVIDER XTNDED Schedule A TUI Rates 2025.xlsx.pdf",
+    "sha256": "c8628cd50ca7ecb49d3748e9143d6a404ca4cbb70ac19a8502626ef1b1a35184"
+  },
+  {
+    "financeId": "div8-provider",
+    "file": "div8-provider.pdf",
+    "filename": "DIV8 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+    "sha256": "7c704c895760e80f206a5366d6d3a1af527a8d2727bfc9862217b78c8eeee8e0"
+  },
+  {
+    "financeId": "div10-day",
+    "file": "div10-day.pdf",
+    "filename": "DIV10 DayService_Schedule A TUI Rates 2026.xlsx.pdf",
+    "sha256": "1d434929119a7dc44f3dba13f2389d7296bb6f995a17860f509df6e6d39c8fc0"
+  },
+  {
+    "financeId": "div10-night",
+    "file": "div10-night.pdf",
+    "filename": "DIV10 NightService_Schedule A TUI Rates 2026.xlsx.pdf",
+    "sha256": "1dc593e12ccd34268cb5b6a05a98c58a1f0d081098446eb511da8fb4f31a0ab4"
+  },
+  {
+    "financeId": "div11-io",
+    "file": "div11-io.pdf",
+    "filename": "DIV11 IO Schedule A TUI Rates 2025.xlsx.pdf",
+    "sha256": "b4f327afe726505b9843f26015a0172610dddae3fd681ee8639259bbb48577ec"
+  },
+  {
+    "financeId": "div11-provider",
+    "file": "div11-provider.pdf",
+    "filename": "DIV11 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
+    "sha256": "d8aafa1c3cab13fd846dd3e7853ab993971637a786090f4145904eefb23edae4"
+  },
+  {
+    "financeId": "div11-fleet",
+    "file": "div11-fleet.pdf",
+    "filename": "DIV11 PROVIDER W_Fleet Schedule A TUI Rates 2025.pdf",
+    "sha256": "db175080f9292dbebf03d01e0318be2155f3cf79c5ed0f36d15daac32ceab552"
+  },
+  {
+    "financeId": "div13-provider",
+    "file": "div13-provider.pdf",
+    "filename": "DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "sha256": "9b5ad85a3340c60f18862d7cb88c0eec3189c0f59b88b4c9a644dde9bd6a1a26"
+  },
+  {
+    "financeId": "div2-uber",
+    "file": "div2-uber.pdf",
+    "filename": "DIV2 UberWAV Addendum to Contract Services 2024.pdf",
+    "sha256": "02f92a58f585b5c566ba5adf49ad3e51cd21ef660db468eda0b8d9b60eea63bf"
+  },
+  {
+    "financeId": "div10-uber",
+    "file": "div10-uber.pdf",
+    "filename": "DIV10 UberWAV Addendum to Contract for Transportation Services.pdf",
+    "sha256": "1e11b689bcc9cde911bab836cdb1e2d96709a0f9811daecc82a0381ca29483b3"
+  },
+  {
+    "financeId": "div12-uber",
+    "file": "div12-uber.pdf",
+    "filename": "DIV12 UberWAV Addendum to Contract for Transportation Services.pdf",
+    "sha256": "3a560a1f85ad22dd9e069ce7e648f522fa697393cad74c2754eaa98de5702b5f"
+  },
+  {
+    "financeId": "div3-uber",
+    "file": "div3-uber.pdf",
+    "filename": "DIV3 Uber D2D Addendum to Contract for Transportation Services 2026.pdf",
+    "sha256": "186d98be8a509f389fe84dd2b86545290de756f8628a8de2453f03e3da0a5513"
+  },
+  {
+    "financeId": "div14-uber",
+    "file": "div14-uber.pdf",
+    "filename": "DIV14 Uber Addendum to Contract for Transportation Services 2026.pdf",
+    "sha256": "79ca120658247775d40f0bad983f4badbe0c868eee47f71f8e05c74b6343507f"
+  }
+]

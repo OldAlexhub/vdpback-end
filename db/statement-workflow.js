@@ -1,0 +1,142 @@
+import { randomUUID } from 'node:crypto';
+import { StatementError } from '../domain/provider-statements.js';
+import { currentCalendarDate } from '../domain/pay-cycles.js';
+import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
+import { isIndependentGroup } from '../domain/payees.js';
+
+const fail = (message, status = 400) => { throw new StatementError(message, status); };
+const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
+const reviewFor = (data, id) => (data.statementReviews || []).filter(row => row.statementId === id).at(-1) || null;
+const releaseFor = (data, stream) => (data.statementReleases || []).filter(row => row.stream === stream).at(-1) || null;
+const approvalFor = (data, id) => (data.statementApprovals || []).find(row => row.releaseId === id) || null;
+const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
+const assertCurrent = (data, statement) => {
+  if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
+};
+const getStatement = (data, divisionId, id) => (data.statements || []).find(row => row.id === id && row.division.id === divisionId) || fail('Statement not found.', 404);
+const autoApprovals = (data, now) => {
+  const date = currentCalendarDate(now), additions = [];
+  for (const release of data.statementReleases || []) {
+    if (releaseFor(data, release.stream)?.id !== release.id || approvalFor(data, release.id)) continue;
+    const statement = getStatement(data, release.divisionId, release.statementId);
+    // A date is inclusive through the end of the day in Finance's calendar.
+    // Open conversations deliberately do not defer automatic approval.
+    if (statement.cycle.submissionCloseDate < date) additions.push({ id: randomUUID(), releaseId: release.id, method: 'automatic', at: now.toISOString(), deadline: statement.cycle.submissionCloseDate, timezone: 'America/New_York' });
+  }
+  return additions.length ? { ...data, statementApprovals: [...(data.statementApprovals || []), ...additions] } : data;
+};
+const cleanText = (value, max, label) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : fail(`Enter ${label} up to ${max} characters.`);
+export const STATEMENT_ASPECTS = ['Service', 'TUI / incentives', 'Fuel', 'Leases', 'Adjustments / tolls', 'Other'];
+
+export function statementWorkflow(read, update) {
+  return {
+    async autoApproveStatements(now = new Date()) { await update(data => autoApprovals(data, now)); },
+    async statementQueue(divisionId, cycleId) {
+      const data = await read();
+      return currentStatements(data, divisionId, cycleId).map(statement => {
+        const stream = statementStream(statement), review = reviewFor(data, statement.id), release = releaseFor(data, stream);
+        const readiness = statementReadiness(statement), payee = statementPayee(statement);
+        return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
+          readiness, review, release: release ? { ...release, approval: approvalFor(data, release.id), current: release.statementId === statement.id } : null,
+          portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
+          questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
+          status: release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
+        };
+      }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
+    },
+    async reviewStatement(divisionId, input, actor, now = new Date()) {
+      let saved;
+      await update(data => {
+        if (Object.keys(input || {}).some(key => !['statementId', 'contentHash'].includes(key))) fail('Accounting review does not accept manual amounts or corrections.');
+        const statement = getStatement(data, divisionId, input?.statementId);
+        assertCurrent(data, statement);
+        if (statement.contentHash !== input.contentHash) fail('This calculation changed. Refresh before reviewing.', 409);
+        const readiness = statementReadiness(statement);
+        if (!readiness.ready) fail('Resolve the reported calculation gaps and refresh before marking this VDP reviewed.', 409);
+        saved = reviewFor(data, statement.id);
+        if (saved) return data;
+        saved = { id: randomUUID(), statementId: statement.id, contentHash: statement.contentHash, amountCents: readiness.amountCents, at: now.toISOString(), by: who(actor) };
+        return { ...data, statementReviews: [...(data.statementReviews || []), saved] };
+      }); return structuredClone(saved);
+    },
+    async releaseStatements(divisionId, entries, actor, now = new Date()) {
+      let results;
+      await update(data => {
+        if (!Array.isArray(entries) || !entries.length || entries.length > 500 || new Set(entries.map(row => row.statementId)).size !== entries.length) fail('Choose 1 to 500 different reviewed VDPs.');
+        const additions = [];
+        results = entries.map(input => {
+          const statement = getStatement(data, divisionId, input.statementId); assertCurrent(data, statement);
+          const payee = statementPayee(statement), review = reviewFor(data, statement.id);
+          if (payee.type !== 'provider' || isIndependentGroup(payee.name, statement.division.code)) fail('Independent operator VDPs stay internal. Only provider statements can be pushed to a portal.');
+          if (!review || review.id !== input.reviewId || review.contentHash !== statement.contentHash || !statementReadiness(statement).ready) fail('Every selected VDP must have a current accounting review.', 409);
+          if (!activeAccount(data, statement)) fail(`${payee.name} needs an active provider portal account before release.`, 409);
+          const stream = statementStream(statement), previous = releaseFor(data, stream);
+          if (previous?.statementId === statement.id && previous.reviewId === review.id) return previous;
+          const release = { id: randomUUID(), stream, divisionId, providerId: payee.id, statementId: statement.id, reviewId: review.id,
+            at: now.toISOString(), by: who(actor), supersedesId: previous?.id || null };
+          additions.push(release); return release;
+        });
+        return autoApprovals(additions.length ? { ...data, statementReleases: [...(data.statementReleases || []), ...additions] } : data, now);
+      }); return structuredClone(results);
+    },
+    async releasedStatements(links) {
+      const data = await read();
+      return (data.statementReleases || []).filter(row => links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)).map(release => {
+        const statement = getStatement(data, release.divisionId, release.statementId), review = reviewFor(data, release.statementId);
+        return { ...release, cycle: statement.cycle, provider: statement.provider, division: statement.division, version: statement.version,
+          amountCents: review.amountCents, approval: approvalFor(data, release.id), superseded: releaseFor(data, release.stream)?.id !== release.id };
+      }).sort((a, b) => b.at.localeCompare(a.at));
+    },
+    async releasedStatement(releaseId, links) {
+      const data = await read(), release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
+      if (!release) fail('This released VDP is not available.', 404);
+      const statement = getStatement(data, release.divisionId, release.statementId);
+      if (statementPayee(statement).type !== 'provider') fail('This released VDP is not available.', 404);
+      return { ...structuredClone(statement), status: 'released', release, review: reviewFor(data, statement.id), approval: approvalFor(data, release.id), superseded: releaseFor(data, release.stream)?.id !== release.id };
+    },
+    async approveStatement(releaseId, links, actor, now = new Date()) {
+      let approval;
+      await update(original => {
+        const data = autoApprovals(original, now);
+        const release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
+        if (!release || releaseFor(data, release.stream)?.id !== releaseId) fail('Open the current released version before approving.', 409);
+        approval = approvalFor(data, releaseId);
+        if (approval) return data;
+        approval = { id: randomUUID(), releaseId, method: 'provider', at: now.toISOString(), by: who(actor) };
+        return { ...data, statementApprovals: [...(data.statementApprovals || []), approval] };
+      }); return structuredClone(approval);
+    },
+    async statementQuestions({ divisionId, links, stream } = {}) {
+      const data = await read();
+      return (data.statementQuestions || []).filter(row => (!divisionId || row.divisionId === divisionId) && (!stream || row.stream === stream)
+        && (!links || links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId))).map(row => structuredClone(row)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    },
+    async askStatementQuestion(releaseId, links, input, actor, now = new Date()) {
+      let question;
+      await update(data => {
+        const release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
+        if (!release) fail('Open one of your released VDPs to ask accounting a question.', 404);
+        if (!STATEMENT_ASPECTS.includes(input.aspect)) fail('Choose the part of the VDP your question concerns.');
+        const statement = getStatement(data, release.divisionId, release.statementId), at = now.toISOString();
+        question = { id: randomUUID(), version: 1, releaseId, statementId: statement.id, statementVersion: statement.version,
+          stream: release.stream, divisionId: release.divisionId, providerId: release.providerId, providerName: statement.provider.name, cycle: statement.cycle,
+          aspect: input.aspect, subject: cleanText(input.subject, 120, 'a subject'), status: 'awaiting_accounting', createdAt: at, updatedAt: at,
+          messages: [{ id: randomUUID(), body: cleanText(input.message, 4000, 'your question'), at, by: who(actor) }] };
+        return { ...data, statementQuestions: [...(data.statementQuestions || []), question] };
+      }); return structuredClone(question);
+    },
+    async replyStatementQuestion(id, access, input, actor, now = new Date()) {
+      let saved;
+      await update(data => {
+        const old = (data.statementQuestions || []).find(row => row.id === id && (access.divisionId ? row.divisionId === access.divisionId : access.links?.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)));
+        if (!old) fail('Question not found.', 404);
+        if (old.version !== input.expectedVersion) fail('This conversation changed. Refresh before replying.', 409);
+        const at = now.toISOString(), provider = actor.role === 'provider';
+        if (!provider && input.status && !['awaiting_provider', 'resolved'].includes(input.status)) fail('Choose a valid conversation status.');
+        saved = { ...old, version: old.version + 1, updatedAt: at, status: provider ? 'awaiting_accounting' : input.status || 'awaiting_provider',
+          messages: [...old.messages, { id: randomUUID(), body: cleanText(input.message, 4000, 'your reply'), at, by: who(actor) }] };
+        return { ...data, statementQuestions: data.statementQuestions.map(row => row.id === id ? saved : row) };
+      }); return structuredClone(saved);
+    },
+  };
+}

@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { calculateStatement, multiplyCents } from '../domain/statement-calculation.js';
+import { weeklyCommitment, uberEarnings, tripMileage } from '../domain/statement-inputs.js';
+import { initialCalculationLibrary, retainReviewedUberStandards } from '../domain/calculation-engine.js';
+import { providerStatementData } from '../domain/provider-statements.js';
+
+const library = initialCalculationLibrary();
+const providerId = 'provider', operatorId = 'operator';
+const period = { from: '2026-11-16', to: '2026-11-29' };
+const fact = (patch = {}) => ({ id: 'fact', date: period.from, operatorId, providerId, source: 'pivit', dutyId: 'duty', completedTrips: 2, otp: { numerator: 2, denominator: 2 }, revenueHours: 8, serviceHours: 9, hoursBasis: 'source_reported', ...patch });
+const term = (id, patch = {}) => ({ from: period.from, through: period.to, schedule: { ...structuredClone(library.schedules.find((row) => row.id === id)), revisionId: 'original', ...patch } });
+function calculate(facts, terms, inputs = null, type = 'standard', finance = null) {
+  const snapshot = { division: { type, timezone: 'America/Chicago' }, period, providers: [{ id: providerId, name: 'Provider' }], operators: [{ id: operatorId, name: 'Operator', providerId }], facts, events: [] };
+  const financial = finance || { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [] }] };
+  return calculateStatement(providerStatementData(snapshot, providerId, financial), snapshot, inputs, terms);
+}
+
+test('dated hourly estimates reconcile operator/day/week and do not assume incentives or final payment', () => {
+  const before = term('div3-provider'), after = term('div3-provider');
+  before.through = '2026-11-22'; after.from = '2026-11-23'; after.schedule.revisionId = 'new';
+  after.schedule.rates.find((row) => row.label === 'Core rate guarantee').amountCents = 3000;
+  const result = calculate([fact(), fact({ date: '2026-11-23', revenueHours: 4 }), fact({ revenueHours: 999, providerId: 'other' })], [before, after]);
+  assert.equal(result.calculation.estimatedCoreCents, 33760); // 8 x 27.20 + 4 x 30.00
+  assert.equal(result.calculation.knownSubtotalCents, 33760);
+  assert.equal(result.operators[0].calculation.estimatedCoreCents, 33760);
+  assert.deepEqual(result.weekly.map((week) => week.calculation.estimatedCoreCents), [21760, 12000]);
+  assert.equal(result.daily.reduce((sum, row) => sum + row.calculation.estimatedCoreCents, 0), 33760);
+  assert.deepEqual(result.calculation.lines.map((row) => row.revisionId), ['original', 'new']);
+  assert.equal(result.totals.netCents, null);
+  assert.equal(result.weekly[0].qualifyingHours, null);
+});
+
+test('partial hours preserve unknowns; only verified adjustments enter the subtotal', () => {
+  const financial = { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [
+    { id: 'bonus', date: period.from, amountCents: 1000, treatment: 'credit', category: 'bonuses' },
+    { id: 'fine', date: period.from, amountCents: 400, treatment: 'deduction', category: 'liquidated_damages' },
+    { id: 'expense', date: period.from, amountCents: 900, treatment: 'expense', category: 'tolls' },
+  ] }] };
+  const result = calculate([fact(), fact({ date: '2026-11-17', revenueHours: null })], [term('div3-provider')], null, 'standard', financial);
+  assert.equal(result.calculation.knownSubtotalCents, 22360);
+  assert.equal(result.weekly[0].missingHours, 1);
+  assert.ok(result.calculation.gaps.some((row) => row.code === 'missing_units'));
+  const unknown = calculate([fact({ revenueHours: null })], [term('div3-provider')]);
+  assert.equal(unknown.calculation.estimatedCoreCents, null);
+  assert.equal(unknown.calculation.status, 'blocked');
+  const unavailable = calculate([fact()], [term('div3-provider')], null, 'standard', { status: 'unavailable', operators: [] });
+  assert.equal(unavailable.calculation.estimatedCoreCents, 21760);
+  assert.equal(unavailable.calculation.knownSubtotalCents, null);
+});
+
+function mileageInput(miles) {
+  return { pivitDays: [{ serviceDate: period.from, collectedAt: '2026-11-17T08:00:00Z', publishedAt: '2026-11-17T09:00:00Z',
+    publishedLedgerRows: [{ operator: operatorId, provider: providerId, runCutDay: 'duty', tripRecords: miles.map((_, index) => ({ sourceTripId: index + 1, tripStatus: 'performed' })) }],
+    trips: miles.map((value, index) => ({ tripNumber: index + 1, googleCalculatedMileage: value })) }] };
+}
+test('Division 13 uses piecewise trip-mile bands and leaves missing mileage at minimum core', () => {
+  const result = calculate([fact({ completedTrips: 4 })], [term('div13-provider')], mileageInput([5, 8, 10, null]));
+  assert.equal(result.calculation.estimatedCoreCents, 1690 + 2145 + 2525 + 1690);
+  assert.equal(result.calculation.lines[0].missingMiles, 1);
+  assert.equal(result.calculation.lines[0].mileageCents, 1290);
+  assert.equal(result.calculation.gaps.find((row) => row.code === 'trip_mileage').count, 1);
+  const refreshed = mileageInput([10, 10]); refreshed.pivitDays[0].collectedAt = '2026-11-18T08:00:00Z';
+  assert.deepEqual(tripMileage(refreshed, fact()), []);
+  assert.equal(calculate([fact()], [term('div13-provider')], refreshed).calculation.estimatedCoreCents, 3380);
+  const conflict = mileageInput([10]); conflict.pivitDays[0].trips.push({ tripNumber: 1, googleCalculatedMileage: 15 });
+  assert.equal(tripMileage(conflict, fact())[0].miles, null);
+});
+
+test('Division 13 TUI potential uses total mileage tiers; disabling TUI removes it without changing core pay', () => {
+  const active = term('div13-provider');
+  const result = calculate([fact({ completedTrips: 3 })], [active], mileageInput([5, 8, 10]));
+  assert.equal(result.calculation.maximumTopUpCents, 260 + 264 + 284);
+  assert.equal(result.calculation.knownSubtotalCents, 1690 + 2145 + 2525);
+  const off = term('div13-provider', { tui: { enabled: false, method: 'distance_bands', tiers: [
+    { minPercent: 90, baseCents: 1820, middleCents: 2244, mileCents: 195 }, { minPercent: 98, baseCents: 1950, middleCents: 2409, mileCents: 200 },
+  ] } });
+  const disabled = calculate([fact({ completedTrips: 3 })], [off], mileageInput([5, 8, 10]));
+  assert.equal(disabled.calculation.knownSubtotalCents, result.calculation.knownSubtotalCents);
+  assert.equal(disabled.calculation.maximumTopUpCents, null);
+  assert.equal(disabled.calculation.tui, null);
+  assert.ok(!disabled.calculation.gaps.some((row) => row.code.startsWith('tui_') || row.code === 'incentive_eligibility'));
+  assert.equal(disabled.weekly[0].tier, 'Not applicable');
+  const missing = calculate([fact({ completedTrips: 3 })], [active], mileageInput([5, 8, null]));
+  assert.equal(missing.calculation.maximumTopUpCents, null);
+  assert.ok(missing.calculation.gaps.some((row) => row.code === 'tui_tier_inputs'));
+});
+
+test('TUI activation boundaries use only enabled dates and flag partial-week eligibility', () => {
+  const off = term('div3-provider', { tui: { enabled: false, method: 'rate', tiers: [] } }); off.through = '2026-11-17';
+  const on = term('div3-provider'); on.from = '2026-11-18';
+  const result = calculate([fact(), fact({ id: 'later', date: '2026-11-18' })], [off, on]);
+  assert.deepEqual(result.calculation.tui.rows.map((row) => row.date), ['2026-11-18']);
+  assert.equal(result.calculation.lines[0].maximumTopUpCents, null);
+  assert.ok(result.calculation.gaps.some((row) => row.code === 'tui_period_scope'));
+  assert.equal(result.weekly[0].attainment, null);
+});
+
+test('trip core and conditional fuel are separate; unsupported contracts identify implementation gaps', () => {
+  const result = calculate([fact()], [term('div6-sbp')]);
+  assert.equal(result.calculation.estimatedCoreCents, 4400);
+  assert.equal(result.calculation.fuelPotentialCents, 250);
+  assert.equal(result.calculation.knownSubtotalCents, 4400);
+  assert.equal(result.calculation.tui, null);
+  const unsupported = calculate([fact()], [term('div12-uber')], null, 'uber');
+  assert.equal(unsupported.calculation.estimatedCoreCents, null);
+  assert.ok(unsupported.calculation.gaps.some((row) => row.code === 'calculation_model'));
+});
+
+test('TUI attainment and hourly top-up illustration use clipped attendance, never reported revenue hours', () => {
+  const inputs = masterInput();
+  const attendance = { scheduledStartTime: '08:00', scheduledEndTime: '16:00', actualStartAt: '2026-11-16T13:30:00Z', actualEndAt: '2026-11-16T22:30:00Z', serviceHoursBasis: 'source_reported' };
+  const contracted = term('div3-provider', { contractCore: { weeklyHours: 32, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '08:00', end: '16:00' }] } });
+  const worked = fact({ source: 'spare', route: '101', revenueHours: 10, attendance });
+  const result = calculate([worked], [contracted], inputs);
+  assert.equal(result.weekly[0].reportedHours, 10);
+  assert.equal(result.weekly[0].qualifyingHours, 8);
+  assert.equal(result.weekly[0].attainment, .25); // 8 counted hours / 32 dated contracted hours
+  assert.equal(result.calculation.maximumTopUpCents, 5440); // 8 hours x $6.80, not 10 hours
+  assert.equal(result.calculation.tui.outsideHours, 1);
+  assert.equal(result.operators[0].tui.hours, 8);
+  assert.equal(result.daily[0].tui.hours, 8);
+  assert.equal(result.totals.netCents, null);
+  const partial = calculate([worked, fact({ id: 'missing', date: '2026-11-17', route: '101' })], [contracted], inputs);
+  assert.equal(partial.weekly[0].qualifyingHours, 8);
+  assert.equal(partial.weekly[0].attainment, null);
+  assert.ok(partial.calculation.gaps.some((row) => row.code === 'tui_attendance'));
+  const oldPivit = calculate([fact({ attendance: { ...attendance, serviceHoursBasis: 'pivit_shift_fallback' } })], [term('div13-provider')], inputs);
+  assert.equal(oldPivit.weekly[0].qualifyingHours, null);
+  assert.equal(oldPivit.weekly[0].attainment, null);
+});
+
+function masterInput() {
+  return { master: { division: { type: 'standard', timezone: 'America/New_York', thresholds: { breakMinutes: 60, revenueRatio: 1 } },
+    thresholds: [{ effectiveDate: '2026-10-01', breakMinutes: 60, revenueRatio: 1 }], routes: [], runCuts: [], providers: [], links: [], plans: [] },
+    revisions: [{ sequence: 1, effectiveAt: '2026-11-15T05:00:00Z', assignments: [{ assignmentId: 'cut', routeId: 'route', routeType: 'standard', routeActive: true, providerId, providerOwnershipEstablished: true,
+      daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '08:00', endTime: '17:00', status: 'active', weekdayOverrides: [{ day: 'TUE', fields: ['provider'], providerId: 'other' }] }] }] };
+}
+test('historical commitments apply dated weekday ownership and threshold changes, without backdating the current master', () => {
+  const inputs = masterInput();
+  inputs.master.thresholds.push({ effectiveDate: '2026-11-19', breakMinutes: 120, revenueRatio: 1 });
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).hours, 30); // Mon/Wed 8 + Thu/Fri 7
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).historical, true);
+  inputs.master.thresholds = [];
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).historical, false);
+  inputs.revisions[0].effectiveAt = '2026-11-16T17:00:00Z';
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).historical, false);
+  inputs.revisions[0].effectiveAt = '2026-12-01T05:00:00Z';
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).hours, null);
+});
+
+test('Uber weekly commitments use one provider target, dated overrides and explicit within-week changes', () => {
+  const inputs = { master: { division: { type: 'uber' }, plans: [{ provider: providerId, contractedWeeklyHours: 999, commitmentVersions: [{ effectiveFrom: '2026-11-16', hours: 100 }] }] }, updates: [] };
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).hours, 100);
+  inputs.master.plans[0].commitmentVersions.push({ effectiveFrom: '2026-11-18', hours: 200 });
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).historical, false);
+  inputs.updates.push({ provider: providerId, weekStart: new Date('2026-11-16'), weeklyHours: 150, active: true });
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).hours, 150);
+  assert.equal(weeklyCommitment(inputs, providerId, period.from).historical, true);
+});
+
+test('Uber earnings deduplicate components and exclude conflicting identity; unreported currency never enters USD subtotal', () => {
+  const facts = [fact({ uberLocationId: 'location', uberDriverUuid: 'driver', uber: { totalSupplyHours: 10 } })];
+  const fare = { driverUuid: 'driver', transactionId: 'tx', component: 'fare', kind: 'fare', amount: 20, currency: null };
+  const batch = { location: 'location', serviceDate: period.from, collectedAt: '2026-11-17', revision: 1, complete: true, paymentRecords: [fare, fare, { ...fare, component: 'tip', kind: 'tip', amount: 2 }] };
+  const inputs = { uberBatches: [batch] };
+  const earnings = uberEarnings(inputs, facts, providerId);
+  assert.deepEqual(earnings.totals.map(({ currency, fareCents, tipCents, records }) => ({ currency, fareCents, tipCents, records })), [{ currency: 'Unreported', fareCents: 2000, tipCents: 200, records: 2 }]);
+  const result = calculate(facts, [term('div3-uber')], inputs, 'uber');
+  assert.equal(result.calculation.estimatedCoreCents, 22800);
+  assert.equal(result.calculation.knownSubtotalCents, 22800);
+  assert.ok(result.calculation.gaps.some((row) => row.code === 'uber_currency'));
+  const provisional = calculate(facts, [term('div3-uber')], { uberBatches: [{ ...batch, complete: false }] }, 'uber');
+  assert.ok(provisional.calculation.gaps.some((row) => row.code === 'uber_earnings_provisional'));
+  const otherDate = { ...batch, serviceDate: '2026-11-17' };
+  const otherOwner = { ...facts[0], date: '2026-11-17', providerId: 'other' };
+  assert.equal(uberEarnings({ uberBatches: [batch, otherDate] }, [...facts, otherOwner], providerId).totals.length, 0);
+  const corrected = { ...batch, collectedAt: '2026-11-18', paymentRecords: [{ ...fare, amount: 30 }] };
+  assert.equal(uberEarnings({ uberBatches: [batch, corrected] }, facts, providerId).totals[0].fareCents, 3000);
+});
+
+test('monetary multiplication rounds in cents, preserves zero and rejects unsafe inputs', () => {
+  assert.equal(multiplyCents(2720, 1.125), 3060);
+  assert.equal(multiplyCents(125, .5), 63);
+  assert.equal(multiplyCents(0, 10), 0);
+  assert.equal(multiplyCents(2720, null), null);
+  assert.equal(multiplyCents(-1, 10), null);
+  assert.equal(multiplyCents(Number.MAX_SAFE_INTEGER, 10), null);
+});
+
+test('new statement snapshots record weekly lease frequency without assuming historical deductions or changing old data', () => {
+  const snapshot = { division: { type: 'standard' }, period, providers: [{ id: providerId, name: 'Provider' }], operators: [{ id: operatorId, name: 'Operator' }], facts: [fact()], events: [] };
+  const data = { ...providerStatementData(snapshot, providerId, { status: 'available', operators: [] }), leaseReferences: [
+    { vehicleId: 'priced', amountCents: 26000, frequency: null }, { vehicleId: 'unknown', amountCents: null }, { vehicleId: 'no-charge', amountCents: 0 },
+  ] };
+  const before = structuredClone(data);
+  const result = calculateStatement(data, snapshot, null, [term('div3-provider')]);
+  assert.equal(result.leaseFrequency, 'weekly');
+  assert.deepEqual(result.leaseReferences.map((row) => row.frequency), ['weekly', 'weekly', 'weekly']);
+  assert.deepEqual(result.leaseReferences.map((row) => row.amountCents), [26000, null, 0]);
+  assert.equal(result.leaseReferences[0].frequencyBasis, 'project_rule');
+  assert.equal(result.totals.leaseCents, null);
+  assert.equal(result.calculation.knownSubtotalCents, 21760);
+  assert.match(result.calculation.gaps.find((row) => row.code === 'lease_source').message, /lease feed/);
+  assert.ok(!result.calculation.gaps.some((row) => row.code === 'lease_terms'));
+  assert.deepEqual(data, before);
+});
+
+test('reviewed Division 13 mileage-band enrichment is idempotent and preserves customized rates', () => {
+  const schedule = library.schedules.find((row) => row.id === 'div13-provider');
+  assert.equal(schedule.rates.find((row) => row.label === 'Core trip fare over 5 through 8 miles').amountCents, 2145);
+  assert.deepEqual(retainReviewedUberStandards(library), library);
+  const custom = structuredClone(library);
+  custom.schedules.find((row) => row.id === schedule.id).rates[0].amountCents = 1;
+  assert.deepEqual(retainReviewedUberStandards(custom), custom);
+});

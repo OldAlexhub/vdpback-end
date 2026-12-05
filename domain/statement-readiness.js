@@ -1,0 +1,26 @@
+// Review never changes calculated money or resolves missing source evidence.
+// These destinations lead staff back to the existing settings/reporting tools.
+export function statementReadiness(statement) {
+  const gaps = (statement.calculation?.gaps || []).map(gap => ({ ...gap,
+    destination: /^(contract_assignment|schedule_selection|dated_engine|core_rate|contract_core|tui_tier_inputs|fuel_settings)/.test(gap.code) ? 'contracting'
+      : /^(calculation_model|hours_model|contract_review|day_night_scope)/.test(gap.code) ? 'calculation' : 'assets',
+    category: /^(calculation_model|service_classification|hours_model|incentive_eligibility|uber_qualification|hour_qualification|day_night_scope|tui_period_scope)/.test(gap.code) ? 'Calculation rule'
+      : /^(contract_assignment|schedule_selection|dated_engine|core_rate|contract_core|tui_tier_inputs|fuel_settings)/.test(gap.code) ? 'Contract settings' : 'Reported data',
+  }));
+  if (!statement.calculation) gaps.push({ code: 'legacy_calculation', message: 'Refresh this historical draft to calculate current source data.', category: 'Reported data', destination: 'statements' });
+  const amountCents = statement.calculation?.knownSubtotalCents;
+  if (!Number.isSafeInteger(amountCents)) gaps.push({ code: 'net_missing', message: 'A complete statement amount is not available.', category: 'Reported data', destination: 'assets' });
+  return { ready: gaps.length === 0, amountCents: Number.isSafeInteger(amountCents) ? amountCents : null, gaps };
+}
+
+export const statementStream = statement => [statement.division.id, statement.payee?.type || 'provider', statement.payee?.id || statement.provider.id, statement.cycle.id].join(':');
+export const statementPayee = statement => statement.payee || { type: 'provider', ...statement.provider };
+export function currentStatements(data, divisionId, cycleId) {
+  const latest = new Map();
+  for (const statement of data.statements || []) if ((!divisionId || statement.division.id === divisionId) && (!cycleId || statement.cycle.id === cycleId)) latest.set(statementStream(statement), statement);
+  for (const head of data.statementHeads || []) {
+    const statement = (data.statements || []).find(row => row.id === head.statementId);
+    if (statement && (!divisionId || statement.division.id === divisionId) && (!cycleId || statement.cycle.id === cycleId)) latest.set(statementStream(statement), statement);
+  }
+  return [...latest.values()];
+}

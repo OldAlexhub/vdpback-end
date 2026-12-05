@@ -1,0 +1,58 @@
+// These warehouse providers are grouping records, not consolidated payees.
+// Match the division number as a token: Big Star 1 must not match Division 13.
+export function isIndependentGroup(name, divisionCode) {
+  const division = String(divisionCode || '').match(/\d+/)?.[0];
+  const match = String(name || '').trim().match(/^big\s*star[\s_-]*(?:(?:division|div)[\s_-]*)?0*(\d+)(?=$|[\s_-]|u\b)/i);
+  return !!division && !!match && Number(match[1]) === Number(division);
+}
+export const hasOperations = (fact) => !!fact.hasTripData || fact.completedTrips > 0 || fact.revenueHours > 0 || fact.serviceHours > 0 || fact.uber?.totalSupplyHours > 0;
+export const payeeKey = (payee) => `${payee.type}:${payee.id}`;
+export function payeeOwnsFact(payee, fact) {
+  return payee.type === 'operator' ? fact.operatorId === payee.id && payee.sourceProviderIds.includes(fact.providerId) : fact.providerId === payee.id;
+}
+
+export function providerHandovers(snapshot) {
+  const groups = new Set(snapshot.providers.filter(row => isIndependentGroup(row.name, snapshot.division.code)).map(row => row.id));
+  const handovers = [];
+  for (const provider of snapshot.providers.filter(row => !groups.has(row.id))) {
+    const activity = snapshot.facts.filter(fact => fact.providerId === provider.id);
+    const first = activity.filter(hasOperations).map(fact => fact.date).sort()[0];
+    if (!first || activity.some(fact => !fact.operatorId || fact.date < first)) continue;
+    const operators = new Set([...activity.map(fact => fact.operatorId),
+      ...snapshot.operators.filter(row => row.providerId === provider.id).map(row => row.id)]);
+    if (operators.size !== 1) continue;
+    const operatorId = [...operators][0], operator = snapshot.operators.find(row => row.id === operatorId);
+    if (!operator || operator.providerId !== provider.id) continue;
+    const prior = snapshot.facts.filter(fact => fact.operatorId === operatorId && fact.date < first && hasOperations(fact));
+    const last = prior.map(fact => fact.date).sort().at(-1);
+    if (!last || prior.filter(fact => fact.date === last).some(fact => !groups.has(fact.providerId))) continue;
+    // A same-day/overlapping group assignment does not establish a clean
+    // change date. A later move elsewhere also must not infer this handover.
+    if (snapshot.facts.some(fact => fact.operatorId === operatorId && fact.date >= first && fact.providerId !== provider.id && hasOperations(fact))) continue;
+    handovers.push({ providerId: provider.id, operatorId, operatorName: operator.name, effectiveFrom: first,
+      lastIndependentDate: last, sourceProviderIds: [...new Set(prior.filter(fact => groups.has(fact.providerId)).map(fact => fact.providerId))].sort() });
+  }
+  return handovers;
+}
+export function payeeDirectory(snapshot) {
+  const groups = new Set(snapshot.providers.filter((row) => isIndependentGroup(row.name, snapshot.division.code)).map((row) => row.id));
+  const providers = snapshot.providers.map((row) => ({ ...row, payoutMode: groups.has(row.id) ? 'individual_operators' : 'provider',
+    hasOperations: snapshot.facts.some((fact) => fact.providerId === row.id && hasOperations(fact)) }));
+  const operators = snapshot.operators.map((row) => {
+    const sourceProviderIds = [...new Set([...(groups.has(row.providerId) ? [row.providerId] : []), ...snapshot.facts.filter((fact) => fact.operatorId === row.id && groups.has(fact.providerId)).map((fact) => fact.providerId)])].sort();
+    return { ...row, independentPayee: sourceProviderIds.length > 0, currentIndependent: groups.has(row.providerId), sourceProviderIds,
+      hasIndependentOperations: snapshot.facts.some((fact) => fact.operatorId === row.id && groups.has(fact.providerId) && hasOperations(fact)) };
+  });
+  const payees = [
+    ...providers.filter((row) => row.payoutMode === 'provider').map((row) => ({ type: 'provider', id: row.id, name: row.name, hasTripData: row.hasTripData, hasOperations: row.hasOperations })),
+    ...operators.filter((row) => row.independentPayee).map((row) => ({ type: 'operator', id: row.id, name: row.name, sourceProviderIds: row.sourceProviderIds,
+      hasOperations: row.hasIndependentOperations, hasTripData: snapshot.facts.some((fact) => fact.operatorId === row.id && groups.has(fact.providerId) && (fact.hasTripData || fact.completedTrips > 0)) })),
+  ].map((row) => ({ ...row, key: payeeKey(row) })).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }) || a.key.localeCompare(b.key));
+  return { ...snapshot, providers, operators, payees, providerHandovers: providerHandovers({ ...snapshot, providers, operators }) };
+}
+
+export function directoryPayees(directory, division) {
+  // Production directories include dated payees; this fallback supports older
+  // adapters without inventing historical operator ownership.
+  return directory.payees || (directory.providers || []).filter((row) => !isIndependentGroup(row.name, division.code)).map((row) => ({ ...row, type: 'provider', key: `provider:${row.id}`, hasOperations: row.hasOperations ?? row.hasTripData }));
+}

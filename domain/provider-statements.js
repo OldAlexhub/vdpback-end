@@ -1,0 +1,146 @@
+import { createHash } from 'node:crypto';
+import { summarizePerformance } from './warehouse-performance.js';
+import { calculationEngineView } from './calculation-engine.js';
+import { payeeOwnsFact } from './payees.js';
+
+export class StatementError extends Error {
+  constructor(message, status = 400) { super(message); this.status = status; }
+}
+export const addDays = (date, days) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+
+// A batch query serves the provider, but each operator still receives only
+// relevant source groups. Keep whole groups so corrected/conflicting copies
+// cannot be resurrected by filtering individual versions first.
+export function financialRecordsForOperator(raw, data, history, identities, operatorId) {
+  const key = (value) => String(value || '').trim().toLowerCase();
+  const operatorSources = new Set(identities.filter((link) => link.kind === 'operator' && link.profiles.some((profile) => profile.entityId === operatorId)).map((link) => key(link.sourceId)));
+  const usedVehicles = new Set(data.facts.filter((fact) => fact.operatorId === operatorId).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
+  const vehicleSources = new Set(identities.filter((link) => link.kind === 'vehicle' && link.profiles.some((profile) => usedVehicles.has(profile.entityId))).map((link) => key(link.sourceId)));
+  const orionIds = new Set((raw.orion || []).filter((row) => operatorSources.has(key(row.referenceOperatorId)) || operatorSources.has(key(row.operatorId))).map((row) => key(row.id)));
+  const transactions = new Set((raw.tolls || []).filter((row) => vehicleSources.has(key(row.fleet_id))).map((row) => key(row.transaction_number)));
+  const driverIds = new Set(history.facts.filter((fact) => fact.operatorId === operatorId && fact.uberDriverUuid).map((fact) => key(fact.uberDriverUuid)));
+  return { ...raw,
+    orion: (raw.orion || []).filter((row) => orionIds.has(key(row.id))),
+    tolls: (raw.tolls || []).filter((row) => transactions.has(key(row.transaction_number))),
+    fastrak: (raw.fastrak || []).filter((row) => vehicleSources.has(key(row.fleet_id))),
+    uberTolls: (raw.uberTolls || []).filter((row) => driverIds.has(key(row.driver_uuid))),
+  };
+}
+
+// A dated financial entry must belong to exactly one historical provider.
+// Today's roster assignment is never evidence of historical ownership.
+export function financialProvider(facts, operatorId, row) {
+  const dated = facts.filter((fact) => fact.operatorId === operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
+  const owners = new Set(dated.map((fact) => fact.providerId));
+  return owners.size === 1 && !owners.has(null) && !owners.has(undefined) && !owners.has('') ? [...owners][0] : null;
+}
+
+export function providerStatementData(data, providerId, financial = { status: 'unavailable', operators: [] }, selectedPayee = null) {
+  const provider = selectedPayee || data.providers.find((row) => row.id === providerId);
+  if (!provider) return null;
+  const payee = selectedPayee || { type: 'provider', id: providerId, name: provider.name };
+  const facts = data.facts.filter((row) => payeeOwnsFact(payee, row));
+  const events = data.events.filter((row) => payeeOwnsFact(payee, row));
+  const summaryFor = (from, to) => summarizePerformance(facts.filter((row) => row.date >= from && row.date <= to), events.filter((row) => row.date >= from && row.date <= to));
+  const operators = data.operators.filter((operator) => facts.some((row) => row.operatorId === operator.id) || events.some((row) => row.operatorId === operator.id)).map((operator) => ({
+    id: operator.id, name: operator.name,
+    summary: summarizePerformance(facts.filter((row) => row.operatorId === operator.id), events.filter((row) => row.operatorId === operator.id)),
+  }));
+  const daily = [...new Set([...facts, ...events].map((row) => row.date))].sort().map((date) => ({ date, summary: summaryFor(date, date) }));
+  const weekly = [0, 7].map((offset) => {
+    const from = addDays(data.period.from, offset), to = addDays(from, 6);
+    return { from, to, summary: summaryFor(from, to), contractedHours: null, qualifyingHours: null, attainment: null, tier: null };
+  });
+  let ownershipReview = 0, sourceReview = 0;
+  const candidates = [];
+  for (const result of financial.operators) {
+    sourceReview += Object.values(result.review || {}).reduce((total, count) => total + (Number.isInteger(count) ? count : 0), 0);
+    for (const row of result.rows) {
+      const owner = financialProvider(data.facts, result.operatorId, row);
+      if (payee.type === 'operator') {
+        if (result.operatorId !== payee.id) continue;
+        const dated = data.facts.filter((fact) => fact.operatorId === result.operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
+        if (!dated.length || !dated.every((fact) => payeeOwnsFact(payee, fact))) { ownershipReview++; continue; }
+      } else {
+        if (!owner) { ownershipReview++; continue; }
+        if (owner !== providerId) continue;
+      }
+      const operator = data.operators.find((item) => item.id === result.operatorId);
+      candidates.push({ ...row, operatorId: result.operatorId, operatorName: operator?.name || 'Operator' });
+    }
+  }
+  const grouped = new Map();
+  for (const row of candidates) grouped.set(row.id, [...(grouped.get(row.id) || []), row]);
+  const adjustments = [];
+  for (const rows of grouped.values()) {
+    // The same transaction must never be credited to two operators.
+    if (new Set(rows.map((row) => JSON.stringify(row))).size !== 1) { ownershipReview++; continue; }
+    adjustments.push(rows[0]);
+  }
+  adjustments.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const sum = (predicate) => {
+    if (financial.status !== 'available') return null;
+    const rows = adjustments.filter(predicate);
+    if (rows.some((row) => !Number.isSafeInteger(row.amountCents))) return null;
+    const value = rows.reduce((total, row) => total + row.amountCents, 0);
+    return Number.isSafeInteger(value) ? value : null;
+  };
+  return {
+    provider: { id: provider.id, name: provider.name }, ...(selectedPayee ? { payee: { type: payee.type, id: payee.id, name: payee.name,
+      ...(payee.type === 'operator' ? { sourceProviderIds: [...new Set([...(payee.sourceProviderIds || []), ...facts.map((row) => row.providerId)])].sort() } : {}) } } : {}), summary: summarizePerformance(facts, events), operators, daily, weekly, adjustments,
+    financial: { status: financial.status, ownershipReview, sourceReview,
+      uberTollSourceAvailable: financial.operators.some((row) => row.uberTollSourceAvailable),
+      missingIdentity: financial.operators.filter((row) => !row.identityLinked).length },
+    totals: { grossCents: null, creditsCents: sum((row) => row.treatment === 'credit'),
+      deductionsCents: sum((row) => row.treatment === 'deduction'), tollExpensesCents: sum((row) => row.category === 'tolls' && row.treatment === 'expense'),
+      otherExpensesCents: sum((row) => row.category !== 'tolls' && row.treatment === 'expense'), leaseCents: null, netCents: null },
+    unassignedActivity: facts.filter((row) => !operators.some((operator) => operator.id === row.operatorId)).length,
+  };
+}
+
+// Pin every effective version within the cycle, including agreement revisions.
+// Provider settings take precedence; a saved assignment is not proof of a signed contract.
+export function statementTerms(library, revisions, division, cycle, scheduleId, providerId = null, operatorId = null) {
+  if (scheduleId && !library.schedules.some((row) => row.id === scheduleId && row.divisionCodes.includes(division.code))) throw new StatementError('Choose an engine from this division.');
+  const segments = [];
+  for (let date = cycle.startDate; date <= cycle.endDate; date = addDays(date, 1)) {
+    const view = calculationEngineView(library, division, { revisions, on: date, providerId, operatorId });
+    const selectedId = view.activeEngineId || scheduleId || (view.schedules.length === 1 ? view.schedules[0].id : null);
+    if (!selectedId) continue;
+    const schedule = view.schedules.find((row) => row.id === selectedId);
+    if (!schedule) continue; // A new engine must never apply before its start date.
+    const agreement = view.agreements.find((row) => row.id === schedule.agreementId);
+    const original = (id) => [...library.schedules, ...library.agreements].find((row) => row.id === id).source;
+    const key = [schedule.id, schedule.selectedRevision.id, agreement.id, agreement.selectedRevision.id].join(':');
+    if (segments.at(-1)?.key === key) { segments.at(-1).through = date; continue; }
+    segments.push({ key, from: date, through: date,
+      schedule: { id: schedule.id, revisionId: schedule.selectedRevision.id, name: schedule.name, tuiMode: schedule.tuiMode,
+        rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui, contractCore: schedule.contractCore, scope: schedule.selectedRevision.operatorId ? 'operator' : schedule.selectedRevision.providerId ? 'provider' : 'division', providerId: schedule.selectedRevision.providerId || null,
+        ...(schedule.selectedRevision.operatorId ? { operatorId: schedule.selectedRevision.operatorId } : {}),
+        ...(schedule.selectedRevision.handover ? { handover: structuredClone(schedule.selectedRevision.handover) } : {}),
+        contractReference: schedule.contractReference,
+        rates: schedule.rates, paymentBasis: schedule.paymentBasis, notes: schedule.notes, reviewNotes: schedule.reviewNotes,
+        uberStandards: schedule.uberStandards, source: original(schedule.id) },
+      agreement: { id: agreement.id, revisionId: agreement.selectedRevision.id, name: agreement.name, notes: agreement.notes, contractReference: agreement.contractReference, source: original(agreement.id), scope: agreement.selectedRevision.operatorId ? 'operator' : agreement.selectedRevision.providerId ? 'provider' : 'division',
+        ...(agreement.selectedRevision.handover ? { handover: structuredClone(agreement.selectedRevision.handover) } : {}) },
+    });
+  }
+  return segments;
+}
+
+export function buildStatement({ division, cycle, data, terms }) {
+  const content = { schemaVersion: data.calculation ? 2 : 1, status: 'draft', currency: 'USD',
+    division: { id: division.id, code: division.code, name: division.name, serviceType: division.serviceType },
+    cycle, ...data, terms,
+    pending: data.calculation ? data.calculation.gaps.map((gap) => gap.message) : [
+      'Service income and net payment await confirmed provider contract assignment, billable activity and incentive eligibility.',
+      'Vehicle lease deductions have not been configured.',
+      ...(!terms.length ? ['Select a Schedule A reference to include the applicable dated terms.'] : []),
+      ...(data.financial.status !== 'available' ? ['Financial source unavailable. Adjustment totals are pending.'] : []),
+      ...(data.financial.ownershipReview ? [`${data.financial.ownershipReview} financial entries need historical provider attribution and are excluded.`] : []),
+      ...(data.financial.sourceReview || data.financial.missingIdentity ? ['Some financial records need source or identity review. Only verified entries are included.'] : []),
+      ...(division.serviceType === 'uber' && !data.financial.uberTollSourceAvailable ? ['A dedicated Uber toll-refund feed is not available for this selection.'] : []),
+    ],
+  };
+  return { ...content, contentHash: createHash('sha256').update(JSON.stringify(content)).digest('hex') };
+}

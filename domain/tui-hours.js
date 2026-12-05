@@ -1,0 +1,141 @@
+// Finance reads the warehouse's published duty actuals and schedule snapshots.
+// Trip milestones, total hours, and planned Pivit shifts cannot establish login/logout.
+const HOUR = 3600000, DAY = 24 * HOUR;
+const round = (value) => Math.round(value * 1e6) / 1e6;
+const clock = (value) => /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value || '');
+const instant = (value) => {
+  if (!(value instanceof Date) && (typeof value !== 'string' || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value))) return null;
+  const number = +new Date(value);
+  return Number.isFinite(number) ? number : null;
+};
+const localParts = (time, zone) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+  timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+}).formatToParts(new Date(time)).map((part) => [part.type, part.value]));
+
+// Convert a local scheduled clock using the division's timezone. Ambiguous or
+// nonexistent DST clocks remain unknown, rather than guessing a payable interval.
+export function scheduledInstant(date, time, zone) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !clock(time) || !zone) return null;
+  const target = Date.parse(`${date}T${time.length === 5 ? time + ':00' : time}Z`);
+  if (!Number.isFinite(target) || new Date(target).toISOString().slice(0, 10) !== date) return null;
+  try {
+    const offsets = new Set([-DAY, 0, DAY].map((delta) => {
+      const check = target + delta, p = localParts(check, zone);
+      return Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`) - check;
+    }));
+    const matches = [...offsets].map((offset) => target - offset).filter((candidate) => {
+      const p = localParts(candidate, zone);
+      return Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`) === target;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  } catch { return null; }
+}
+
+export function mergeIntervals(intervals) {
+  const merged = [];
+  for (const [start, end] of intervals.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a).sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
+const duration = (intervals) => mergeIntervals(intervals).reduce((total, [a, b]) => total + b - a, 0);
+const subtract = (intervals, breaks) => mergeIntervals(breaks).reduce((result, [a, b]) => result.flatMap(([start, end]) => {
+  if (b <= start || a >= end) return [[start, end]];
+  return [...(a > start ? [[start, a]] : []), ...(b < end ? [[b, end]] : [])];
+}), mergeIntervals(intervals));
+
+function contractWindows(fact, start, end) {
+  const core = fact.contractCore;
+  if (core === undefined) return { intervals: [[start, end]] }; // Attendance-only consumers.
+  if (!(core.weeklyHours > 0) || !core.routes?.length || !core.timezone) return { error: 'The dated Schedule A needs contracted core hours and route incentive windows.' };
+  const normalize = value => String(value || '').trim().toUpperCase();
+  const route = normalize(fact.contractRoute || fact.route);
+  if (!route || route === 'UNREPORTED ROUTE' || route.includes(',')) return { error: 'The dated route identity is missing or ambiguous; its contracted incentive window cannot be matched.' };
+  const rules = core.routes.filter(row => normalize(row.route) === route);
+  const intervals = [];
+  for (const delta of [-1, 0, 1]) {
+    const date = new Date(Date.parse(fact.date + 'T00:00:00Z') + delta * DAY).toISOString().slice(0, 10);
+    const weekday = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][new Date(date + 'T12:00:00Z').getUTCDay()];
+    for (const rule of rules.filter(row => row.days.includes(weekday))) {
+      const through = rule.end < rule.start ? new Date(Date.parse(date + 'T00:00:00Z') + DAY).toISOString().slice(0, 10) : date;
+      const a = scheduledInstant(date, rule.start, core.timezone), b = scheduledInstant(through, rule.end, core.timezone);
+      if (a === null || b === null || b <= a) return { error: 'A contracted route window has invalid or ambiguous local times.' };
+      if (Math.min(end, b) > Math.max(start, a)) intervals.push([Math.max(start, a), Math.min(end, b)]);
+    }
+  }
+  return { intervals: mergeIntervals(intervals) };
+}
+
+export function dutyTui(fact, zone) {
+  const attendance = fact.attendance || {};
+  const base = { factId: fact.id, operatorId: fact.operatorId, providerId: fact.providerId, date: fact.date,
+    route: fact.route, dutyId: fact.dutyId, scheduledStartTime: attendance.scheduledStartTime || null, scheduledEndTime: attendance.scheduledEndTime || null,
+    actualStartAt: attendance.actualStartAt || null, actualEndAt: attendance.actualEndAt || null,
+    source: fact.source, sourceBasis: attendance.serviceHoursBasis || null, timezone: zone || null,
+    intervals: [], loggedIntervals: [], outsideIntervals: [], breakIntervals: [], hours: null, loggedHours: null, outsideHours: null, breakHours: null };
+  const missing = (reason) => ({ ...base, status: 'missing', reason });
+  if (fact.source === 'uber') return missing('Uber daily hour totals do not contain login/logout intervals matched to scheduled shifts.');
+  if (!fact.operatorId) return missing('The dated operator identity is missing.');
+  if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment needs attendance attribution review.');
+  if (attendance.isExtra || attendance.status === 'off') return { ...base, status: 'excluded', reason: 'This duty is outside the scheduled core assignment.', hours: 0 };
+  const start = scheduledInstant(fact.date, attendance.scheduledStartTime, zone);
+  const endDate = clock(attendance.scheduledEndTime) && clock(attendance.scheduledStartTime) && attendance.scheduledEndTime < attendance.scheduledStartTime
+    ? new Date(Date.parse(fact.date + 'T00:00:00Z') + DAY).toISOString().slice(0, 10) : fact.date;
+  const end = scheduledInstant(endDate, attendance.scheduledEndTime, zone);
+  if (start === null || end === null || end <= start) return missing('A valid dated scheduled window or timezone is missing.');
+  const contractual = contractWindows(fact, start, end);
+  if (contractual.error) return missing(contractual.error);
+  if (!contractual.intervals.length) return { ...base, status: 'excluded', reason: 'This route, day or time is outside the contracted incentive windows.', hours: 0 };
+  if (attendance.serviceHoursBasis === 'cancelled' && !attendance.actualStartAt && !attendance.actualEndAt && fact.completedTrips === 0) {
+    return { ...base, status: 'complete', reason: 'Confirmed unworked cancellation.', hours: 0, loggedHours: 0, outsideHours: 0, breakHours: 0 };
+  }
+  if (fact.source === 'pivit' && attendance.serviceHoursBasis !== 'pivit_pullout_pullin') return missing('Pivit actual pullout/pull-in times are missing; planned shift times are not attendance.');
+  if (!['source_reported', 'derived_actual_start_end', 'pivit_pullout_pullin'].includes(attendance.serviceHoursBasis)
+    || /fallback|inferred|last seen in service area/i.test(`${attendance.startEvidence || ''} ${attendance.endEvidence || ''}`)) return missing('The reported timing does not establish an actual login and logout.');
+  const login = instant(attendance.actualStartAt), logout = instant(attendance.actualEndAt);
+  if (login === null || logout === null || logout <= login || logout - login > 2 * DAY) return missing('Actual login/logout timestamps are missing or invalid.');
+  const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);
+  if (breaks.some(([a, b]) => a === null || b === null || b <= a)) return missing('A reported break interval is invalid.');
+  const overlap = contractual.intervals.flatMap(([a, b]) => Math.min(b, logout) > Math.max(a, login) ? [[Math.max(a, login), Math.min(b, logout)]] : []);
+  const counted = subtract(overlap, breaks);
+  const outside = subtract([[login, logout]], contractual.intervals);
+  const clippedBreaks = subtract(overlap, counted);
+  return { ...base, status: 'complete', reason: null, intervals: counted, loggedIntervals: [[login, logout]], outsideIntervals: outside, breakIntervals: clippedBreaks,
+    hours: round(duration(counted) / HOUR), loggedHours: round((logout - login) / HOUR), outsideHours: round(duration(outside) / HOUR), breakHours: round(duration(clippedBreaks) / HOUR) };
+}
+
+export function summarizeTui(rows) {
+  // Union per operator prevents duplicate duties or overlapping source rows
+  // from giving the same operator multiple hours for one clock interval.
+  const groups = new Map();
+  for (const row of rows.filter((row) => row.status === 'complete')) groups.set(row.operatorId, [...(groups.get(row.operatorId) || []), row]);
+  let hours = 0, logged = 0, outside = 0, breaks = 0;
+  for (const group of groups.values()) {
+    const counted = mergeIntervals(group.flatMap((row) => row.intervals));
+    hours += duration(counted);
+    logged += duration(group.flatMap((row) => row.loggedIntervals));
+    outside += duration(subtract(group.flatMap((row) => row.outsideIntervals), counted));
+    breaks += duration(subtract(group.flatMap((row) => row.breakIntervals), counted));
+  }
+  const missing = rows.filter((row) => row.status === 'missing').length;
+  const available = rows.some((row) => row.status !== 'missing');
+  return { hours: available ? round(hours / HOUR) : null, loggedHours: available ? round(logged / HOUR) : null,
+    outsideHours: available ? round(outside / HOUR) : null, breakHours: available ? round(breaks / HOUR) : null,
+    records: rows.length, missingRecords: missing, excludedRecords: rows.filter((row) => row.status === 'excluded').length,
+    complete: rows.length > 0 && missing === 0,
+    basis: 'Actual login/logout overlapping the published scheduled window; early login, late logout and reported breaks excluded.' };
+}
+
+export function buildTuiRows(facts, zone) {
+  const credited = new Map();
+  return [...facts].sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id))).map((fact) => {
+    const row = dutyTui(fact, zone);
+    if (row.status !== 'complete') return row;
+    const prior = credited.get(row.operatorId) || [];
+    const intervals = subtract(row.intervals, prior);
+    credited.set(row.operatorId, mergeIntervals([...prior, ...row.intervals]));
+    return { ...row, intervals, hours: round(duration(intervals) / HOUR), overlappingHoursRemoved: round((duration(row.intervals) - duration(intervals)) / HOUR) };
+  });
+}

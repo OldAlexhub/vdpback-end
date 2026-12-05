@@ -1,0 +1,436 @@
+[
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae4fff66de6d0bfac1ece3a",
+    "name": "Allendra Ervin",
+    "proofHash": "6fa05334a54a081e4c882abe566900f22a5e5235cd03d9637938f48f7a9791d7",
+    "sourceHash": "6fa05334a54a081e4c882abe566900f22a5e5235cd03d9637938f48f7a9791d7",
+    "sourceFile": "Allendra Ervin DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-28",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "302",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa719eb26af3a76eea954",
+    "name": "Brilliance Medical Transportation, LLC",
+    "proofHash": "139d4efb69ff3049071c65c2877ace77a21ee55db45fb02909bb5340ac6f3e79",
+    "sourceHash": "139d4efb69ff3049071c65c2877ace77a21ee55db45fb02909bb5340ac6f3e79",
+    "sourceFile": "Brilliance Medical Transportation LLC DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-09-29",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "312",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae8e3db3b1451a2a6f6c4b8",
+    "name": "Ellen Westra Mireles",
+    "proofHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3",
+    "sourceHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3",
+    "sourceFile": "CBJ DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-12-03",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "311",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6adbece6520cf0c0542e5f3e",
+    "name": "Charles Enosa",
+    "proofHash": "d8d7840d3f31c305e58a1888ef0300907e5f8bdfa5d01347f431e19f447faa26",
+    "sourceHash": "d8d7840d3f31c305e58a1888ef0300907e5f8bdfa5d01347f431e19f447faa26",
+    "sourceFile": "Charles Enosa DIV13 PROVIDER Schedule A TUI Rates 2026(1).pdf",
+    "effectiveFrom": "2026-10-21",
+    "core": {
+      "weeklyHours": 29.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "314",
+          "days": [
+            "MON"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "314",
+          "days": [
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "13:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "ab50b35dd7eba03139544883",
+    "name": "Eugene Soliz",
+    "proofHash": "346ee3b20376cd7ec2c8b31475f4e9af0efef63b622ce14544354d1842464670",
+    "sourceHash": "346ee3b20376cd7ec2c8b31475f4e9af0efef63b622ce14544354d1842464670",
+    "sourceFile": "Eugene Soliz DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-02",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "302",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae5396b6de6d0bfac1ee76a",
+    "name": "John Riley",
+    "proofHash": "6d6e5912a783c7cd25349f8e1d965056b984eac6d19bcc1486f6ce82b8b0ef5a",
+    "sourceHash": "6d6e5912a783c7cd25349f8e1d965056b984eac6d19bcc1486f6ce82b8b0ef5a",
+    "sourceFile": "John Riley DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-30",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "308",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa718eb26af3a76eea951",
+    "name": "MELINIO TRANSIT",
+    "proofHash": "5958bfcc533c9859a80e6dd4d13e254e85a8090f247c7b4425bb65550da0a05d",
+    "sourceHash": "5958bfcc533c9859a80e6dd4d13e254e85a8090f247c7b4425bb65550da0a05d",
+    "sourceFile": "Melinio Transit (ATX) DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-11-17",
+    "core": {
+      "weeklyHours": 275,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "304",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "305",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "306",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "307",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "309",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6ae61e796e2e439e177e288f",
+    "name": "Primenova Trading LLC",
+    "proofHash": "f4b4b92f2040c452f1be18f5fe1c0a8428133da4c8f9c2fff9d06d9f8308e1ff",
+    "sourceHash": "f4b4b92f2040c452f1be18f5fe1c0a8428133da4c8f9c2fff9d06d9f8308e1ff",
+    "sourceFile": "PrimeNova Trading LLC DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-06",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "300",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa71aeb26af3a76eea959",
+    "name": "Royal T Kare, LLC",
+    "proofHash": "5205755e160b33151419d7444ad0b87c1925b0d6588e436b8d7ec60a0a776a94",
+    "sourceHash": "5205755e160b33151419d7444ad0b87c1925b0d6588e436b8d7ec60a0a776a94",
+    "sourceFile": "Royal T Kare LLC DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-09-29",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "310",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6ae61e7c6e2e439e177e2890",
+    "name": "Tru Six Mobility, LLC",
+    "proofHash": "9f96138c3c45ce2f41a61bfe48f9537eb02c2db91dfbb650a4cc16cacf836303",
+    "sourceHash": "9f96138c3c45ce2f41a61bfe48f9537eb02c2db91dfbb650a4cc16cacf836303",
+    "sourceFile": "Tru Six Mobility LLC DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-24",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "301",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "315",
+          "days": [
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "operator",
+    "ownerId": "6ae8e3db3b1451a2a6f6c4b8",
+    "name": "Ellen Westra Mireles",
+    "proofHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3",
+    "sourceHash": "4b487fd9a14556a77980f784550b04e77abe2905169200c1565b084c2a4de94b",
+    "sourceFile": "Ellen Westra Mireles DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-30",
+    "core": {
+      "weeklyHours": 57.5,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "311",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  },
+  {
+    "ownerType": "provider",
+    "ownerId": "6abfa718eb26af3a76eea951",
+    "name": "MELINIO TRANSIT",
+    "proofHash": "5958bfcc533c9859a80e6dd4d13e254e85a8090f247c7b4425bb65550da0a05d",
+    "sourceHash": "240a9ba27589f4317f6345d8ca0d3b11462e4d68e656c72d9fbf0b40ad30fb79",
+    "sourceFile": "MELINIO TRANSIT (Austin) DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "effectiveFrom": "2026-10-01",
+    "core": {
+      "weeklyHours": 275,
+      "timezone": "America/Chicago",
+      "routes": [
+        {
+          "route": "304",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "305",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "306",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "307",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        },
+        {
+          "route": "308",
+          "days": [
+            "MON",
+            "TUE",
+            "WED",
+            "THU",
+            "FRI"
+          ],
+          "start": "06:00",
+          "end": "18:00"
+        }
+      ]
+    }
+  }
+]

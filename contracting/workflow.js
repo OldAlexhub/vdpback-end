@@ -1,0 +1,193 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { parseTemplate } from './templateParser.js';
+import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
+import { buildPdf } from './signedPdf.js';
+import { createAgreement, createEngine, calculationEngineView } from '../domain/calculation-engine.js';
+import { createCalculationRevision, RevisionError, validateTermsDate } from '../domain/calculation-revisions.js';
+import { currentCalendarDate } from '../domain/pay-cycles.js';
+import catalog from '../domain/calculation-catalog.json' with { type: 'json' };
+import contractFiles from './bundled-documents.json' with { type: 'json' };
+import { effectiveIntroVideo, confirmIntroVideo } from './intro-video.js';
+
+export const fail = (message, status = 400) => { throw new RevisionError(message, status); };
+const text = (value, label, max = 160, required = true) => { if (typeof value !== 'string' || value.length > max || (required && !value.trim())) fail(`Enter ${label} (up to ${max} characters).`); return value.trim(); };
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+export const availableTemplate = (row, division) => !row.divisionCodes?.length || row.divisionCodes.includes(division.code);
+export const templateView = ({ file, text: ignoredText, ...row }) => row;
+export const latestTemplates = (rows, division = null) => {
+  const available = division ? rows.filter((row)=>availableTemplate(row,division)) : rows;
+  return available.filter((row) => !available.some((next) => next.family === row.family && next.version > row.version));
+};
+export const scope = (payee) => ({ providerId: payee.type === 'provider' ? payee.id : null, operatorId: payee.type === 'operator' ? payee.id : null });
+
+export async function bundledTemplates(division, existing) {
+  const rows = [...catalog.agreements.map((row) => ({ ...row, branch: 'serviceagreement' })), ...catalog.schedules.filter((row) => row.divisionCodes.includes(division.code)).map((row) => ({ ...row, branch: 'schedulea' }))];
+  const added = [];
+  for (const row of rows) {
+    if (existing.some((item) => item.family === `bundled-${row.id}`)) continue;
+    const source = contractFiles.find((item) => item.financeId === row.id);
+    const bytes = await readFile(fileURLToPath(new URL(`../../Documents/Contracting/${source.file}`, import.meta.url)));
+    if (hash(bytes) !== source.sha256) fail('A reference PDF has changed and needs review.', 409);
+    const parsed = await parseTemplate(bytes, row.source.filename, row.branch);
+    added.push({ ...parsed, id: randomUUID(), family: `bundled-${row.id}`, version: 1, name: row.name, filename: row.source.filename, branch: row.branch,
+      divisionCodes: row.divisionCodes || [], tuiMode: row.tuiMode, agreementType: row.tuiMode === 'tui' ? 'TUI' : 'STANDARD', financeId: row.id,
+      status: parsed.warnings.length ? 'needs_review' : 'ready', sha256: hash(bytes), file: bytes.toString('base64') });
+  }
+  return added;
+}
+
+export async function uploadTemplate(state, division, input, bytes, actor, now) {
+  if (!['schedulea', 'serviceagreement'].includes(input.branch) || !['tui', 'non_tui'].includes(input.tuiMode)) fail('Choose the document type and TUI arrangement.');
+  const filename = text(input.filename, 'a PDF filename', 180);
+  if (!/\.pdf$/i.test(filename) || /[\\/<>:"|?*\x00-\x1f]/.test(filename) || !Buffer.isBuffer(bytes) || bytes.length > 10 * 1024 * 1024 || !bytes.subarray(0,1024).includes(Buffer.from('%PDF-'))) fail('Choose a PDF up to 10 MB.');
+  const old = latestTemplates(state.templates,division).find((row) => row.filename === filename && row.branch === input.branch);
+  if (old?.sha256 === hash(bytes) && old.tuiMode === input.tuiMode) return templateView(old);
+  const parsed = await parseTemplate(bytes, filename, input.branch);
+  const name = input.name?.trim() || filename.replace(/\.pdf$/i, '');
+  const creation = { name, tuiMode: input.tuiMode, model: 'review', effectiveFrom: currentCalendarDate(now) };
+  const sameMode = old?.tuiMode === input.tuiMode;
+  const finance = sameMode ? null : input.branch === 'schedulea' ? createEngine({ library: state.library, division, input: creation, actor, now }) : createAgreement({ library: state.library, division, input: creation, actor, now });
+  if (finance) state.library[input.branch === 'schedulea' ? 'schedules' : 'agreements'].push(finance);
+  const version = old ? Math.max(...state.templates.filter((row)=>row.family===old.family).map((row)=>row.version))+1 : 1;
+  const row = { ...parsed, id: randomUUID(), family: old?.family || randomUUID(), version, name, filename, branch: input.branch, divisionCodes: [division.code],
+    tuiMode: input.tuiMode, agreementType: input.tuiMode === 'tui' ? 'TUI' : 'STANDARD', financeId: finance?.id || old.financeId, status: 'needs_review', sha256: hash(bytes), file: bytes.toString('base64'), createdAt: now.toISOString(), createdBy: actor.id };
+  state.templates.push(row);
+  return templateView(row);
+}
+
+export function reviewTemplate(state, division, id, input, now) {
+  const old = state.templates.find((row) => row.id === id && availableTemplate(row, division));
+  if (!old) fail('Template not found.', 404);
+  if (!latestTemplates(state.templates,division).some((row) => row.id === id)) fail('This template has a newer version. Refresh before saving.', 409);
+  if (!Array.isArray(input.fields) || input.fields.length > 400) fail('Include up to 400 document fields.');
+  const ids = new Set();
+  const fields = input.fields.map((row) => {
+    if (!/^f\d{1,4}$/.test(row.id) || ids.has(row.id)) fail('Each field needs a unique field ID.');
+    ids.add(row.id);
+    if (!/^[a-z0-9_]+(\.[a-z0-9_]+){0,2}$/.test(row.key) || row.key.split('.').some((part) => ['__proto__','constructor','prototype'].includes(part))) fail('Use a safe field data name.');
+    if (!['text','number','money','date','time','days','signature','initials'].includes(row.type) || !['staff','contractor','countersigner'].includes(row.fillBy)) fail('Choose a valid field type and person.');
+    if (!Number.isInteger(row.page) || row.page < 1 || row.page > old.pageCount || ![row.x,row.y,row.w,row.h].every((n) => Number.isFinite(n) && n >= 0 && n <= 1) || row.x + row.w > 1.001 || row.y + row.h > 1.001) fail('Keep each field inside its PDF page.');
+    const sources = ['contract.effectiveDate','contractor.company','contractor.signerName','contractor.title','contractor.date','countersigner.name','countersigner.title','countersigner.date'];
+    if (row.source && !sources.includes(row.source)) fail('Choose a supported automatic field.');
+    if (row.slots && (!Array.isArray(row.slots) || row.slots.length > 7 || row.slots.some((slot)=>![slot.x,slot.w].every((n)=>Number.isFinite(n)&&n>=0&&n<=1)))) fail('Keep weekday slots inside the page.');
+    return { id:row.id,key:row.key,label:text(row.label,'a field label'),type:row.type,fillBy:row.fillBy,required:!!row.required,page:row.page,x:row.x,y:row.y,w:row.w,h:row.h,
+      source:row.source || null,...(row.slots?{slots:row.slots.map(({x,w})=>({x,w}))}:{}),...(typeof row.unit==='string'?{unit:row.unit.slice(0,80)}:{}) };
+  });
+  if (!fields.some((row) => row.type === 'signature' && row.fillBy === 'contractor' && row.required)) fail('Include a required contractor signature field.');
+  const next = { ...old, id: randomUUID(), version: Math.max(...state.templates.filter((row)=>row.family===old.family).map((row)=>row.version))+1, divisionCodes:[division.code], fields, status: 'ready', warnings: [], createdAt: now.toISOString() };
+  state.templates.push(next); return templateView(next);
+}
+
+const mutableDoc = (doc) => ({ ...doc, markModified() {} });
+export function log(contract, actor, type, now) { contract.events.push({ at: now.toISOString(), actor, type }); contract.updatedAt = now.toISOString(); contract.version++; }
+export function refreshStatus(contract) { if (contract.status !== 'voided') contract.status = contract.documents.every((row) => row.status === 'completed') ? 'completed' : contract.documents.some((row) => row.status === 'awaiting_contractor') ? 'awaiting_contractor' : 'awaiting_countersign'; }
+export const locked = (contract, doc, party) => doc.branch === 'schedulea' && contract.documents.some((row) => row.branch === 'serviceagreement' && (party === 'contractor' ? !row.contractor?.signedAt : row.status !== 'completed'));
+export function checkVersion(contract, input) { if (input.expectedVersion !== contract.version) fail('The contract changed. Refresh it before continuing.', 409); if (contract.status === 'voided') fail('This contract was withdrawn.', 410); }
+
+export function createContract(state, division, payee, input, actor, now, introVideoPolicy) {
+  const effectiveDate = validateTermsDate(input.effectiveDate);
+  if (effectiveDate < currentCalendarDate(now)) fail('Choose today or a future effective date.');
+  const person = input.contractor || {};
+  const contractor = { company: text(person.company, 'the legal name'), signerName: text(person.signerName, 'the signer name'), email: text(person.email || '', 'an email', 160, false), title: text(person.title || '', 'a title', 80, false), phone: text(person.phone || '', 'a phone', 40, false) };
+  if (contractor.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contractor.email)) fail('Enter a valid email.');
+  const contract = { id: randomUUID(), number: `CF-${currentCalendarDate(now).slice(0,4)}-${String(state.contracts.length + 1).padStart(5,'0')}`, token: randomBytes(32).toString('base64url'), division: { id: division.id, code: division.code, name: division.name, serviceType: division.serviceType }, payee: { type: payee.type, id: payee.id, name: payee.name }, contractor, effectiveDate, version: 1, status: 'awaiting_contractor', documents: [], events: [], createdAt: now.toISOString(), updatedAt: now.toISOString() };
+  contract.introVideo = effectiveIntroVideo(contract, introVideoPolicy);
+  const chosen = input.documents;
+  if (!Array.isArray(chosen) || !chosen.length || chosen.length > 2 || new Set(chosen.map((row) => row.branch)).size !== chosen.length) fail('Choose a service agreement, a Schedule A, or both.');
+  const view = calculationEngineView(state.library, division, { revisions: state.revisions, on: effectiveDate, today: currentCalendarDate(now), ...scope(payee) });
+  for (const selected of [...chosen].sort((a,b) => a.branch === b.branch ? 0 : a.branch === 'serviceagreement' ? -1 : 1)) {
+    const template = state.templates.find((row) => row.id === selected.templateId && row.branch === selected.branch && availableTemplate(row,division));
+    if (!template || template.status !== 'ready') fail('Choose a reviewed template from this division.');
+    const finance = (template.branch === 'schedulea' ? view.schedules : view.agreements).find((row) => row.id === template.financeId);
+    if (!finance) fail('This template is not available at the selected effective date.');
+    const doc = mutableDoc({ ...templateView(template), id: randomUUID(), templateId: template.id, templateVersion: template.version, sourceSha256: template.sha256, values: {}, status: 'awaiting_contractor', finance: { documentId: finance.id, expectedRevisionId: finance.latestRevisionId, terms: { ...finance, notes: (finance.notes || []).join('\n'), rates: finance.rates?.map((rate) => ({ label: rate.label, unit: rate.unit, role: rate.role, amount: rate.amountCents === null ? '' : (rate.amountCents / 100).toFixed(2) })) } } });
+    // Only amounts may vary here; the selected engine owns the structure.
+    if (template.branch === 'schedulea' && selected.amounts !== undefined) {
+      if (!Array.isArray(selected.amounts) || selected.amounts.length !== doc.finance.terms.rates.length) fail('Fill the rates for this Schedule A style.');
+      doc.finance.terms.rates.forEach((rate,i) => { rate.amount = selected.amounts[i]; });
+    }
+    autofill(doc, contract, 'staff'); applyAnswers(doc, 'staff', selected.values || {}); requireComplete(doc,'staff');
+    doc.data = shapeData(doc); delete doc.markModified;
+    const entered = doc.fields.filter((row) => !isMark(row) && row.fillBy === 'staff' && !row.source && doc.values[row.id] != null).map((row) => `${row.label}: ${Array.isArray(doc.values[row.id]) ? doc.values[row.id].join(', ') : doc.values[row.id]}`);
+    doc.finance.terms.notes = [doc.finance.terms.notes,...entered].filter(Boolean).join('\n');
+    contract.documents.push(doc);
+  }
+  const agreement = contract.documents.find((row) => row.branch === 'serviceagreement');
+  const schedule = contract.documents.find((row) => row.branch === 'schedulea');
+  if (agreement && schedule) {
+    if (agreement.tuiMode !== schedule.tuiMode) fail('The service agreement and Schedule A must use the same TUI arrangement.');
+    schedule.finance.terms.agreementId = agreement.finance.documentId;
+  }
+  for (const doc of contract.documents) {
+    // Validate before issuing the signing link, without activating any rates.
+    const validation = createCalculationRevision({ library: state.library, revisions: state.revisions, division, documentId: doc.finance.documentId, actor, now, input: { ...scope(payee), expectedRevisionId: doc.finance.expectedRevisionId, effectiveFrom: effectiveDate, reason: `Contract ${contract.number}`, terms: doc.finance.terms } });
+    doc.finance.terms = { ...validation.terms, notes: validation.terms.notes.join('\n'), ...(validation.terms.rates ? { rates: validation.terms.rates.map((rate) => ({ ...rate, amount: rate.amountCents === null ? '' : (rate.amountCents / 100).toFixed(2) })) } : {}) };
+  }
+  log(contract, actor.displayName || actor.username, 'prepared', now); state.contracts.push(contract); return staffView(contract);
+}
+
+export function publicView(contract, introVideoPolicy) {
+  return { number: contract.number, status: contract.status, effectiveDate: contract.effectiveDate, version: contract.version, contractor: contract.contractor,
+    introVideo: effectiveIntroVideo(contract, introVideoPolicy),
+    documents: contract.documents.map((doc) => ({ id: doc.id, branch: doc.branch, name: doc.name, status: doc.status, fields: doc.fields, values: doc.values, locked: locked(contract,doc,'contractor'), contractor: doc.contractor && { name: doc.contractor.name, signedAt: doc.contractor.signedAt }, countersigner: doc.countersigner && { name: doc.countersigner.name, signedAt: doc.countersigner.signedAt } })) };
+}
+export function staffView(contract) { const { documents, ...rest } = contract; return { ...rest, documents: documents.map(({ executedPdf, file, ...doc }) => doc) }; }
+export function findContract(state, divisionId, id) { const contract = state.contracts.find((row) => row.id === id && row.division.id === divisionId); if (!contract) fail('Contract not found.',404); return contract; }
+export function findToken(state, token) { if (!/^[A-Za-z0-9_-]{43}$/.test(token)) fail('Invalid signing link.',404); const contract = state.contracts.find((row) => row.token === token); if (!contract) fail('Invalid signing link.',404); if (contract.status === 'voided') fail('This contract was withdrawn.',410); return contract; }
+
+export async function signDocument(state, contract, docId, party, input, actor, now, request, introVideoPolicy) {
+  checkVersion(contract,input);
+  const original = contract.documents.find((row) => row.id === docId), doc = original && mutableDoc(original);
+  if (!doc || doc.status !== (party === 'contractor' ? 'awaiting_contractor' : 'awaiting_countersign')) fail('This document is not awaiting this signature.');
+  if (locked(contract,doc,party)) fail('Complete the service agreement first.');
+  if (input.consent !== true) fail('Confirm your electronic signature to continue.');
+  const video = party === 'contractor' ? confirmIntroVideo(contract, introVideoPolicy, input.introVideo, now) : null;
+  const name = text(input.name, 'your full name');
+  if (party === 'contractor' && name !== contract.contractor.signerName) fail('Use the signer name shown on the contract.');
+  const title = text(input.title || '', 'a title', 80, false);
+  if (party === 'contractor') {
+    if (contract.documents.some((row)=>row.contractor?.signedAt) && title !== contract.contractor.title) fail('The signer title is fixed after the first signature.');
+    contract.contractor.title = title;
+  }
+  applyAnswers(doc,party,input.values || {}); autofill(doc,contract,party,{name,title,date:currentCalendarDate(now)});
+  const signature = cleanMark(input.signature,'signature'), initials = cleanMark(input.initials,'initials');
+  const marks = doc.fields.filter((row) => row.fillBy === party && isMark(row) && (row.required || (Array.isArray(input.placed) && input.placed.includes(row.id))));
+  for (const field of marks) doc.values[field.id] = now.toISOString();
+  requireComplete(doc,party);
+  doc[party] = { name, title, ...(marks.some((row)=>row.type==='signature')?{signature}:{}), ...(marks.some((row)=>row.type==='initials')?{initials}:{}), signedAt: now.toISOString(), ip: request.ip, userAgent: (request.get('user-agent') || '').slice(0,300) };
+  if (party === 'contractor') { contract.consentAt ||= now.toISOString(); doc.status = 'awaiting_countersign'; }
+  else { doc.status = 'completed'; doc.completedAt = now.toISOString(); }
+  doc.data = shapeData(doc); delete doc.markModified; Object.assign(original,doc);
+  const pdf = await documentPdf(state,contract,original);
+  if (video && !contract.introVideo?.completedAt) contract.introVideo = video;
+  if (party === 'countersigner') { original.executedPdf = pdf.toString('base64'); original.executedSha256 = hash(pdf); }
+  refreshStatus(contract); log(contract,name,party === 'contractor' ? 'signed' : 'countersigned',now);
+  if (contract.status === 'completed') applyToProfile(state,contract,actor,now);
+  return party === 'contractor' ? publicView(contract, introVideoPolicy) : staffView(contract);
+}
+
+export function applyToProfile(state, contract, actor, now) {
+  if (contract.profileSync?.status === 'applied') return;
+  const revisions = [...state.revisions], effectiveFrom = [contract.effectiveDate, currentCalendarDate(now)].sort().at(-1);
+  try {
+    const added = [];
+    for (const doc of contract.documents) {
+      const terms = { ...doc.finance.terms, contractReference: contract.number };
+      const version = createCalculationRevision({ library: state.library, revisions, division: contract.division, documentId: doc.finance.documentId, actor, now, input: { ...scope(contract.payee), expectedRevisionId: doc.finance.expectedRevisionId, effectiveFrom, reason: `Completed contract ${contract.number}`, terms } });
+      revisions.push(version); added.push(version.id);
+    }
+    state.revisions = revisions;
+    contract.profileSync = { status: 'applied', effectiveFrom, revisionIds: added, at: now.toISOString() };
+  } catch (error) { if (!(error instanceof RevisionError)) throw error; contract.profileSync = { status: 'needs_review', message: error.status === 409 ? 'Profile terms changed while this contract was being signed. Review the completed contract against the current profile terms.' : error.message }; }
+}
+
+export async function documentPdf(state, contract, doc) {
+  if (doc.executedPdf) return Buffer.from(doc.executedPdf,'base64');
+  const template = state.templates.find((row) => row.id === doc.templateId);
+  if (!template) fail('The pinned PDF is unavailable.',404);
+  return (await buildPdf(Buffer.from(template.file,'base64'),doc,contract,{record:!!doc.contractor?.signedAt})).bytes;
+}
+
+export const requestError = (error) => ({ status: error instanceof RevisionError || error instanceof BadRequest ? error.status : 503, message: error instanceof RevisionError || error instanceof BadRequest ? error.message : 'Contracting is temporarily unavailable. Existing records were retained.' });
