@@ -7,7 +7,7 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node --max-old-space-size=160 --max-semi-space-size=4 server.js",
+    "start": "node --max-old-space-size=128 --max-semi-space-size=4 server.js",
     "dev": "node --watch server.js",
     "migrate:project": "node scripts/import-project.js",
     "test": "node --test"

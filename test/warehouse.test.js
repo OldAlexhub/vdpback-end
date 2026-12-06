@@ -32,6 +32,18 @@ test('reporting history defaults to Oct 1 for standard divisions and Sep 28 for 
   assert.deepEqual(reportingPeriod({ from: '2026-09-28', to: '2026-09-30' }, now, 'uber'), { from: '2026-09-28', to: '2026-09-30' });
 });
 
+test('confirmed trip matching indexes submission/source/date without repeatedly scanning unrelated duties', () => {
+  const raw = rawFixture(); let submissionLookups = 0;
+  raw.entries = Array.from({ length: 500 }, (_, index) => ({ ...raw.entries[0], _id: `entry-${index}`,
+    components: [{ ...baseComponent(), completedTrips: 0, sourceRecordKey: `row-${index}`, sourceDutyId: `duty-${index}` }] }));
+  raw.tripActivity = [{ _id: { toString() { submissionLookups++; return ids.submission; } }, division: ids.division, source: 'pivit', status: 'confirmed',
+    rows: Array.from({ length: 500 }, (_, index) => ({ date: period.from, operator: ids.operator, sourceDutyId: `duty-${index}`, runCutDay: ids.duty, tripRecords: [{ sourceRow: index }] })) }];
+  const snapshot = buildWarehouseSnapshot(raw, period);
+  assert.equal(snapshot.facts.length, 500);
+  assert.ok(snapshot.facts.every(fact => fact.hasTripData));
+  assert.equal(submissionLookups, 1);
+});
+
 test('full history retains its start beyond 93 days and across years', () => {
   const now = new Date('2027-02-01T15:00:00Z');
   for (const [type, start] of [['standard', '2026-10-01'], ['uber', '2026-09-28']]) {
@@ -39,6 +51,20 @@ test('full history retains its start beyond 93 days and across years', () => {
     assert.deepEqual(reportingPeriod({}, now, type), history);
     assert.deepEqual(reportingPeriod(history, now, type), history);
   }
+});
+
+test('provider connections count current and historical operators once without repeated ID conversion', () => {
+  const raw = rawFixture(); let providerLookups = 0;
+  raw.providers[0]._id = { toString() { providerLookups++; return ids.provider; } };
+  raw.operators[0].provider = ids.provider2;
+  raw.operators[1].division = ids.division;
+  raw.entries[0].components = Array.from({ length: 100 }, (_, index) => ({ ...baseComponent(), sourceRecordKey: `duty-${index}` }));
+  raw.entries[0].components.push({ ...baseComponent(), sourceRecordKey: 'unlinked', matchedOperator: 'unknown' });
+  const snapshot = buildWarehouseSnapshot(raw, period);
+  assert.equal(snapshot.providers.find(row => row.id === ids.provider).operatorCount, 1);
+  assert.equal(snapshot.providers.find(row => row.id === ids.provider2).operatorCount, 2);
+  assert.equal(snapshot.unassignedRecords, 1);
+  assert.ok(providerLookups < 20, 'provider IDs must not be converted per operator/trip pair');
 });
 
 test('division membership, published source keys and issue flags prevent cross-division leakage and double counting', () => {

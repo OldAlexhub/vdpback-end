@@ -11,8 +11,10 @@ export function createWarehouseCompute({ idleMs = 5000, jobsPerWorker = 20 } = {
     if (previous) await previous.terminate();
   }
   function start() {
+    // Node CLI heap flags also apply to workers; keep this budget aligned
+    // with npm start instead of claiming a lower limit that Node overrides.
     const instance = new Worker(new URL('./warehouse-compute-worker.js', import.meta.url), {
-      execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8, stackSizeMb: 4 },
+      execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 8, stackSizeMb: 4 },
     });
     worker = instance;
     instance.on('message', ({ id, bytes, error }) => {

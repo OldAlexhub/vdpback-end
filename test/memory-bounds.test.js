@@ -57,7 +57,7 @@ test('workers recycle after their job budget and close without leaving queued ca
 });
 
 test('the production module graph handles repeated multi-division calculations within the memory budget', async () => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['--max-old-space-size=160', '--max-semi-space-size=4', 'scripts/memory-smoke.js'], {
+  const { stdout } = await promisify(execFile)(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=4', 'scripts/memory-smoke.js'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)), timeout: 60000,
   });
   const result = JSON.parse(stdout.trim());

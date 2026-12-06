@@ -107,6 +107,9 @@ export function buildWarehouseSnapshot(raw, period) {
   for (const entry of [...(raw.division.type === 'uber' ? [] : raw.entries)].sort((a, b) => +new Date(a.updatedAt || 0) - +new Date(b.updatedAt || 0))) {
     if (id(entry.division) !== divisionId || !inPeriod(entry.date, period)) continue;
     const components = entry.components?.length ? entry.components : [entry.metrics || {}];
+    // Entry-wide attribution is identical for every component.
+    const assignments = new Set(components.map(part => resolveOperator(assignmentFor(entry, part).operator)).filter(Boolean));
+    const duties = new Set(components.map(part => id(part.actualOperations?.runCutDay || part.assignment?.runCutDay || entry.deployment?.runCutDay) || part.sourceDutyId).filter(Boolean));
     components.forEach((component, index) => {
       const assignment = assignmentFor(entry, component);
       const operations = component.actualOperations || entry.actualOperations || {};
@@ -144,8 +147,6 @@ export function buildWarehouseSnapshot(raw, period) {
         submissionId: id(operations.submission), provisional: false,
       };
       // Route-level late totals belong to a person only when attribution is unique.
-      const assignments = new Set(components.map((part) => resolveOperator(assignmentFor(entry, part).operator)).filter(Boolean));
-      const duties = new Set(components.map((part) => id(part.actualOperations?.runCutDay || part.assignment?.runCutDay || entry.deployment?.runCutDay) || part.sourceDutyId).filter(Boolean));
       if (assignments.size === 1 && duties.size <= 1) {
         fact.lateToFirst ||= number(entry.deployment?.lateToFirst) > 0;
         fact.lateDeploy ||= number(entry.deployment?.lateDeploy) > 0;
@@ -167,16 +168,24 @@ export function buildWarehouseSnapshot(raw, period) {
     });
   }
   const facts = [...factsByKey.values()];
+  const submissionFacts = new Map();
+  for (const fact of facts) {
+    if (!fact.submissionId) continue;
+    const key = JSON.stringify([fact.submissionId, fact.source, fact.date]);
+    if (!submissionFacts.has(key)) submissionFacts.set(key, []);
+    submissionFacts.get(key).push(fact);
+  }
   // A confirmed trip record is history even if it was cancelled or its summary
   // total is unavailable. Merely having a duty, roster row or issue is not.
   for (const submission of raw.tripActivity || []) {
     if (id(submission.division) !== divisionId || submission.status !== 'confirmed' || submission.removedAt) continue;
+    const submissionId = id(submission);
     for (const row of submission.rows || []) {
       if (!row.tripRecords?.length || row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus) || !inPeriod(row.date, period)) continue;
-      for (const fact of facts) {
-        if (fact.submissionId !== id(submission) || fact.source !== submission.source || fact.date !== row.date
-          || (!fact.assignmentOverridden && fact.operatorId !== resolveOperator(row.operator))
-          || !(fact.sourceDutyId ? fact.sourceDutyId === row.sourceDutyId : fact.dutyId && fact.dutyId === id(row.runCutDay))) continue;
+      const operatorId = resolveOperator(row.operator), dutyId = id(row.runCutDay);
+      for (const fact of submissionFacts.get(JSON.stringify([submissionId, submission.source, row.date])) || []) {
+        if ((!fact.assignmentOverridden && fact.operatorId !== operatorId)
+          || !(fact.sourceDutyId ? fact.sourceDutyId === row.sourceDutyId : fact.dutyId && fact.dutyId === dutyId)) continue;
         fact.hasTripData = true;
         if (row.vehicle) fact.vehicleIds = [...new Set([...(fact.vehicleIds || []), resolveVehicle(row.vehicle)])];
       }
@@ -232,18 +241,31 @@ export function buildWarehouseSnapshot(raw, period) {
   })).sort(natural);
   if (raw.division.type === 'uber') vehicles = connectReportedVehicles(vehicles, facts, operators, raw.providers);
   const providerIds = new Set([...operators.map((operator) => operator.providerId), ...vehicles.flatMap((vehicle) => [vehicle.providerId, ...(vehicle.providerIds || [])]), ...facts.map((fact) => fact.providerId)]);
-  const providers = raw.providers.filter((record) => providerIds.has(id(record)) || record.uberRegistrations?.some((registration) => id(registration.division) === divisionId)).map((record) => ({
-    id: id(record), name: record.name || 'Unnamed provider', manager: typeof record.manager === 'string' ? record.manager : '', active: record.active !== false,
-    hasTripData: activeProviders.has(id(record)),
-    operatorCount: operators.filter((operator) => operator.providerId === id(record) || facts.some((fact) => fact.providerId === id(record) && fact.operatorId === operator.id)).length,
-    vehicleCount: vehicles.filter((vehicle) => vehicleBelongsToProvider(vehicle, id(record))).length,
-    summary: summarizePerformance(facts.filter((fact) => fact.providerId === id(record)), events.filter((event) => event.providerId === id(record))),
-  })).sort(natural);
+  // Count current and historical connections once. Scanning every fact for
+  // every operator/provider pair makes a normal roster need millions of IDs.
+  const knownOperators = new Set(operators.map(operator => operator.id));
+  const providerOperators = new Map();
+  const linkOperator = (providerId, operatorId) => {
+    if (!knownOperators.has(operatorId)) return;
+    if (!providerOperators.has(providerId)) providerOperators.set(providerId, new Set());
+    providerOperators.get(providerId).add(operatorId);
+  };
+  for (const operator of operators) linkOperator(operator.providerId, operator.id);
+  for (const fact of facts) linkOperator(fact.providerId, fact.operatorId);
+  const providers = raw.providers.filter((record) => providerIds.has(id(record)) || record.uberRegistrations?.some((registration) => id(registration.division) === divisionId)).map((record) => {
+    const providerId = id(record);
+    return {
+      id: providerId, name: record.name || 'Unnamed provider', manager: typeof record.manager === 'string' ? record.manager : '', active: record.active !== false,
+      hasTripData: activeProviders.has(providerId), operatorCount: providerOperators.get(providerId)?.size || 0,
+      vehicleCount: vehicles.filter((vehicle) => vehicleBelongsToProvider(vehicle, providerId)).length,
+      summary: summarizePerformance(facts.filter((fact) => fact.providerId === providerId), events.filter((event) => event.providerId === providerId)),
+    };
+  }).sort(natural);
   return { division: raw.division, period, providers, operators, vehicles, facts, events, resolveOperator,
     scheduledDuties: publishedSchedules(raw, resolveOperator), routes: raw.routes,
     operatorAliases: Object.fromEntries(raw.operators.map((record) => [id(record), resolveOperator(record)])),
     vehicleAliases: Object.fromEntries(raw.vehicles.map((record) => [id(record), resolveVehicle(record)])),
-    unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length,
+    unassignedRecords: facts.filter((fact) => !knownOperators.has(fact.operatorId)).length,
     refreshedAt: new Date().toISOString(),
   };
 }
