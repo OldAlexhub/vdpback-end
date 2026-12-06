@@ -54,3 +54,11 @@ Sync runs hourly while the API is running and catches up at startup. `GET /api/s
 Account mutations use scoped project transactions so they do not load PDFs or statement bodies. A single worker handles CPU-heavy snapshots and calculations; the HTTP loop remains available for account requests. Settings > Users > Edit account supports adding/removing division access, with immediate session revocation.
 
 Render must remain running for uninterrupted hourly sync and background statements. Free instances may sleep; use an always-on service plan when continuous scheduling is required.
+
+## Memory budget
+
+Keep the deployed bookkeeping API lightweight. The source cache retains at most 2 MiB of encoded small reads (128 KiB per result); larger results stay in project MongoDB. Derived reporting keeps at most three histories / 4 MiB of encoded results, with bounded trip/adjustment detail. Encoded size is an eviction budget, not a claim about actual heap usage. Source reads and snapshot/statement jobs have bounded concurrency.
+
+The calculation worker uses transferable BSON buffers, has a 96 MiB old-generation heap budget and is retired when idle or after 20 jobs. It does not import Mongoose or database clients. `npm start` gives the main isolate a 160 MiB old-generation budget and 4 MiB semi-spaces, leaving room for the worker, buffers and native libraries within a 512 MiB service. These heap settings are not total RSS limits; verify sustained live usage after deployment.
+
+`node --max-old-space-size=160 --max-semi-space-size=4 scripts/memory-smoke.js` exercises 36 full histories / 43,200 synthetic rows using the production module graph without connecting to databases. It is also run by the test suite. Stored source records, historical statements and calculations remain complete; eviction only removes disposable RAM copies.

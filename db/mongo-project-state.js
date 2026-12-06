@@ -78,7 +78,7 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
       ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray()));
     // Verify transaction support at startup (Atlas / replica set required).
     stage = 'transaction read';
-    await read();
+    await read(['users']);
     return {
       mode: 'mongodb', read,
       sourceSyncStore: () => createMongoSourceSyncStore(db),

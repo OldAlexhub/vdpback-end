@@ -1,13 +1,6 @@
 import { createHash } from 'node:crypto';
-import mongoose from 'mongoose';
-
-const { EJSON } = mongoose.mongo.BSON;
-const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
-  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
-const serializable = value => Array.isArray(value) ? value.map(serializable) : value && Object.getPrototypeOf(value) === Object.prototype
-  ? Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && typeof item !== 'function').map(([key, item]) => [key, serializable(item)])) : value;
-export const encodeSourceValue = value => JSON.stringify(sorted(EJSON.serialize(serializable(value), { relaxed: false })));
-export const decodeSourceValue = value => EJSON.deserialize(JSON.parse(value), { relaxed: true });
+import { encodeSourceValue, decodeSourceValue } from './source-codec.js';
+export { encodeSourceValue, decodeSourceValue } from './source-codec.js';
 export const sourceHash = value => createHash('sha256').update(value).digest('hex');
 
 // Immutable record versions are shared by feeds. A complete feed pointer is

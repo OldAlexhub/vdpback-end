@@ -1,42 +1,61 @@
 import { Worker } from 'node:worker_threads';
-import { encodeSourceValue, decodeSourceValue } from '../db/source-sync-store.js';
+import { workerMessage, readWorkerMessage } from './worker-message.js';
 import { id as sourceId } from './warehouse-performance.js';
+import { createWorkGate } from './work-gate.js';
 
-// CPU-heavy reporting runs off the HTTP event loop. One worker bounds memory
-// and CPU competition; account requests never wait behind calculation loops.
-export function createWarehouseCompute() {
-  let worker, sequence = 0, closed = false;
-  const pending = new Map();
-  const rejectAll = () => { for (const request of pending.values()) request.reject(new Error('Warehouse calculation unavailable.')); pending.clear(); worker = null; };
+export function createWarehouseCompute({ idleMs = 5000, jobsPerWorker = 20 } = {}) {
+  let worker, sequence = 0, closed = false, idleTimer, jobs = 0, active;
+  const work = createWorkGate({ maxQueued: 8 });
+  async function retire() {
+    const previous = worker; worker = null; jobs = 0;
+    if (previous) await previous.terminate();
+  }
   function start() {
-    worker = new Worker(new URL('./warehouse-compute-worker.js', import.meta.url), { execArgv: [] });
-    const active = worker;
-    active.on('message', ({ id, json, error }) => {
-      const request = pending.get(id); if (!request) return;
-      pending.delete(id);
-      if (error) request.reject(new Error(error));
-      else try {
-        const result = decodeSourceValue(json);
+    const instance = new Worker(new URL('./warehouse-compute-worker.js', import.meta.url), {
+      execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8, stackSizeMb: 4 },
+    });
+    worker = instance;
+    instance.on('message', ({ id, bytes, error }) => {
+      if (!active || active.id !== id || worker !== instance) return;
+      const request = active; active = null;
+      if (error) return request.reject(new Error(error));
+      try {
+        const result = readWorkerMessage(bytes);
         if (request.kind === 'snapshot') result.resolveOperator = value => {
           const key = sourceId(value); return Object.hasOwn(result.operatorAliases, key) ? result.operatorAliases[key] : key;
         };
         request.resolve(result);
       } catch { request.reject(new Error('Warehouse calculation unavailable.')); }
     });
-    const failed = () => { if (worker === active) rejectAll(); };
-    active.on('error', failed); active.on('exit', failed);
+    const failed = () => {
+      if (worker !== instance) return;
+      worker = null; jobs = 0;
+      active?.reject(new Error('Warehouse calculation unavailable. Previously saved statements are retained.')); active = null;
+    };
+    instance.on('error', failed); instance.on('exit', failed);
   }
   return {
-    compute(kind, input) {
-      if (closed) return Promise.reject(new Error('Warehouse calculation service is closed.'));
+    compute: (kind, input) => work(async () => {
+      if (closed) throw new Error('Warehouse calculation service is closed.');
+      clearTimeout(idleTimer);
+      if (jobs >= jobsPerWorker) await retire();
       if (!worker) start();
-      const id = ++sequence;
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, kind });
-        try { worker.postMessage({ id, kind, json: encodeSourceValue(input) }); }
-        catch (error) { pending.delete(id); reject(error); }
-      });
+      const bytes = workerMessage(input); input = null;
+      try {
+        return await new Promise((resolve, reject) => {
+          active = { id: ++sequence, kind, resolve, reject };
+          try { worker.postMessage({ id: active.id, kind, bytes }, [bytes.buffer]); }
+          catch (error) { active = null; reject(error); }
+        });
+      } finally {
+        jobs++;
+        idleTimer = setTimeout(() => { void retire(); }, idleMs); idleTimer.unref?.();
+      }
+    }),
+    async close() {
+      closed = true; clearTimeout(idleTimer);
+      active?.reject(new Error('Warehouse calculation service is closed.')); active = null;
+      await retire();
     },
-    async close() { closed = true; if (worker) await worker.terminate(); rejectAll(); },
   };
 }

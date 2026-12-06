@@ -1,17 +1,20 @@
 import { encodeSourceValue, decodeSourceValue, sourceHash, packSourceResult, unpackSourceResult, sourceRecordIds } from '../db/source-sync-store.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createWorkGate } from './work-gate.js';
 
 export const SOURCE_SYNC_INTERVAL_MS = 60 * 60 * 1000;
 export function createSourceSync({ store, clock = Date.now, onChanged = () => {} }) {
   const loaders = new Map(), pending = new Map(), cache = new Map();
   const freshReads = new AsyncLocalStorage();
+  const readWork = createWorkGate({ concurrency: 2, maxQueued: 64 });
   let running = null, stopped = false, timer, epoch = 0, cacheBytes = 0;
   const forget = id => { const old = cache.get(id); if (old) { cacheBytes -= old.bytes; cache.delete(id); } };
   const remember = (id, value, bytes) => {
     forget(id);
-    if (bytes <= 24 * 1024 * 1024) {
+    // Large results live in MongoDB. RAM holds only small frequently used reads.
+    if (bytes <= 128 * 1024) {
       cache.set(id, { value, bytes }); cacheBytes += bytes;
-      while (cacheBytes > 32 * 1024 * 1024 || cache.size > 100) forget(cache.keys().next().value);
+      while (cacheBytes > 2 * 1024 * 1024 || cache.size > 32) forget(cache.keys().next().value);
     }
     return value;
   };
@@ -32,20 +35,21 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     return async query => {
       const id = sourceHash(`${namespace}:${encodeSourceValue(query)}`);
       const fresh = freshReads.getStore();
-      if (fresh) {
+      if (fresh && !fresh.checked.has(id)) {
         if (!fresh.reads.has(id)) fresh.reads.set(id, (async () => {
           try {
-            const next = await fetchFeed(namespace, query, id, await store.getFeed(id));
-            fresh.changed ||= next.changed; return next.result;
+            const next = await readWork(async () => fetchFeed(namespace, query, id, await store.getFeed(id)));
+            fresh.changed ||= next.changed; fresh.checked.add(id); return next.result;
           } catch (error) { await store.failure(id); throw error; }
+          finally { fresh.reads.delete(id); }
         })());
         return fresh.reads.get(id);
       }
       if (cache.has(id)) return cache.get(id).value;
-      if (!pending.has(id)) pending.set(id, (async () => {
+      if (!pending.has(id)) pending.set(id, readWork(async () => {
         const saved = await store.getFeed(id);
         return saved ? loadSaved(saved) : (await fetchFeed(namespace, query, id, null)).result;
-      })().finally(() => pending.delete(id)));
+      }).finally(() => pending.delete(id)));
       return pending.get(id);
     };
   }
@@ -67,7 +71,7 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
           if (!loaders.has(feed.namespace)) continue;
           try {
             if (pending.has(feed._id)) await pending.get(feed._id);
-            const next = await fetchFeed(feed.namespace, decodeSourceValue(feed.query), feed._id, await store.getFeed(feed._id));
+            const next = await readWork(async () => fetchFeed(feed.namespace, decodeSourceValue(feed.query), feed._id, await store.getFeed(feed._id)));
             status.changed += Number(next.changed); status.newVersions += next.inserted;
           } catch { status.failed++; await store.failure(feed._id); }
           status.checked++;
@@ -89,7 +93,7 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     reader, wrap, run, version: () => epoch,
     async fresh(action) {
       if (freshReads.getStore()) return action();
-      const scope = { reads: new Map(), changed: false };
+      const scope = { reads: new Map(), checked: new Set(), changed: false };
       try { return await freshReads.run(scope, action); }
       finally { if (scope.changed) { epoch++; onChanged(); } }
     },

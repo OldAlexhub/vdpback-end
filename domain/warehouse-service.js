@@ -5,19 +5,43 @@ import { calculateStatement } from './statement-calculation.js';
 import { fuelSettings } from './fuel-rules.js';
 import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
+import { createWorkGate } from './work-gate.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
   const cache = new Map();
+  const snapshots = createWorkGate(), statements = createWorkGate();
+  function trim() {
+    let bytes = [...cache.values()].reduce((sum, entry) => sum + (entry.bytes || 0), 0);
+    for (const [key, entry] of cache) {
+      if (cache.size <= 3 && bytes <= 4 * 1024 * 1024) break;
+      if (entry.completedAt !== null) { cache.delete(key); bytes -= entry.bytes || 0; }
+    }
+  }
+  function detail(map, key, loader) {
+    if (!map.has(key)) {
+      const promise = loader().then(result => {
+        if (Buffer.byteLength(JSON.stringify(result)) > 128 * 1024) map.delete(key);
+        while (map.size > 4) map.delete(map.keys().next().value);
+        return result;
+      }).catch(error => { map.delete(key); throw error; });
+      map.set(key, promise);
+    }
+    return map.get(key);
+  }
   async function snapshot(divisionId, period, historyPeriod = period) {
     const key = `${divisionId}:${historyPeriod.from}:${historyPeriod.to}`;
     let entry = cache.get(key);
     if (!entry || entry.completedAt !== null && (clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
       entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), trips: new Map(), adjustments: new Map() };
-      entry.promise = source.loadSnapshot(divisionId, historyPeriod).then(async raw => raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null)
-        .then(result => { entry.completedAt = clock(); return result; }).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
+      entry.promise = snapshots(async () => {
+        const raw = await source.loadSnapshot(divisionId, historyPeriod);
+        return raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null;
+      }).then(result => {
+        entry.completedAt = clock(); entry.bytes = Buffer.byteLength(JSON.stringify(result)); trim(); return result;
+      }).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
       cache.set(key, entry);
-      if (cache.size > 20) cache.delete(cache.keys().next().value);
     }
+    else { cache.delete(key); cache.set(key, entry); }
     const history = await entry.promise;
     if (!history || period.from === historyPeriod.from && period.to === historyPeriod.to) return { data: history, entry, history };
     const facts = history.facts.filter((fact) => fact.date >= period.from && fact.date <= period.to);
@@ -29,7 +53,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     return { data: { ...history, period, facts, events, providers, operators,
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
-  return {
+  const service = {
     refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },
     async providerIdentity(divisionId, providerId, period) {
       const { data } = await snapshot(divisionId, period);
@@ -99,7 +123,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       if (!data?.operators.some((record) => record.id === operatorId)) return null;
       if (!financeSource) throw new Error('Orion financial records are not configured.');
       const key = `${operatorId}:${period.from}:${period.to}`;
-      if (!entry.adjustments.has(key)) entry.adjustments.set(key, (async () => {
+      return detail(entry.adjustments, key, async () => {
         const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data, operatorId));
         const raw = await financeSource.load({
           operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator').map((link) => link.sourceId))],
@@ -108,8 +132,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
           divisionCode: data.division.type === 'uber' ? data.division.code : null,
         });
         return buildOperatorAdjustments(data, operatorId, identities, raw, history);
-      })().catch((error) => { entry.adjustments.delete(key); throw error; }));
-      return entry.adjustments.get(key);
+      });
     },
     async directory(divisionId, period, historyPeriod = period) {
       const { data } = await snapshot(divisionId, period, historyPeriod);
@@ -134,8 +157,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const operator = data?.operators.find((record) => record.id === operatorId);
       if (!operator) return null;
       const tripKey = `${operatorId}:${period.from}:${period.to}`;
-      if (!entry.trips.has(tripKey)) entry.trips.set(tripKey, source.loadTrips(data, operatorId).then((raw) => operatorTrips(data, operatorId, raw)).catch((error) => { entry.trips.delete(tripKey); throw error; }));
-      const trips = await entry.trips.get(tripKey);
+      const trips = await detail(entry.trips, tripKey, () => source.loadTrips(data, operatorId).then(raw => operatorTrips(data, operatorId, raw)));
       const facts = data.facts.filter((fact) => fact.operatorId === operatorId);
       const events = data.events.filter((event) => event.operatorId === operatorId);
       const dates = [...new Set([...facts.map((fact) => fact.date), ...events.map((event) => event.date)])].sort().reverse();
@@ -150,4 +172,5 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       };
     },
   };
+  return { ...service, statement: (...args) => statements(() => service.statement(...args)) };
 }
