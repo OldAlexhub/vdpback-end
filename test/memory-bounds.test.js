@@ -39,11 +39,15 @@ test('work gate limits concurrent allocations, rejects excess backlog, preserves
 const raw = (division, padding = '') => ({ division: { _id: division, code: 'DIV_13', type: 'standard' }, operators: [], vehicles: [], providers: [], entries: [], uberDays: [], issues: [], routes: [{ _id: 'route', code: padding }] });
 test('division cache evicts by size and count without truncating returned reporting data', async () => {
   const calls = [], period = { from: '2026-10-01', to: '2026-12-06' };
-  const warehouse = createWarehouseService({ source: { async loadSnapshot(id) { calls.push(id); return raw(id, id === 'large' ? 'x'.repeat(5 * 1024 * 1024) : ''); } } });
+  const warehouse = createWarehouseService({ source: { async loadSnapshot(id) { calls.push(id); return raw(id, id === 'large' ? 'x'.repeat(9 * 1024 * 1024) : id === 'normal' ? 'x'.repeat(5 * 1024 * 1024) : ''); } } });
   for (const id of ['a', 'b', 'c', 'd', 'a']) await warehouse.directory(id, period);
   assert.equal(calls.filter(id => id === 'a').length, 2);
   await warehouse.directory('large', period); await warehouse.directory('large', period);
   assert.equal(calls.filter(id => id === 'large').length, 2);
+  await warehouse.directory('a', period);
+  assert.equal(calls.filter(id => id === 'a').length, 2, 'oversized reports must retain useful small histories');
+  await warehouse.directory('normal', period); await warehouse.directory('normal', period);
+  assert.equal(calls.filter(id => id === 'normal').length, 1, 'normal division histories should fit without repeated reloads');
 });
 
 test('workers recycle after their job budget and close without leaving queued calculations unresolved', async () => {

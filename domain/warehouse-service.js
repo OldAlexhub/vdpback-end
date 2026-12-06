@@ -9,11 +9,12 @@ import { createWorkGate } from './work-gate.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
   const cache = new Map();
+  const snapshotBudget = 8 * 1024 * 1024;
   const snapshots = createWorkGate(), statements = createWorkGate();
   function trim() {
     let bytes = [...cache.values()].reduce((sum, entry) => sum + (entry.bytes || 0), 0);
     for (const [key, entry] of cache) {
-      if (cache.size <= 3 && bytes <= 4 * 1024 * 1024) break;
+      if (cache.size <= 3 && bytes <= snapshotBudget) break;
       if (entry.completedAt !== null) { cache.delete(key); bytes -= entry.bytes || 0; }
     }
   }
@@ -37,7 +38,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         const raw = await source.loadSnapshot(divisionId, historyPeriod);
         return raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null;
       }).then(result => {
-        entry.completedAt = clock(); entry.bytes = Buffer.byteLength(JSON.stringify(result)); trim(); return result;
+        entry.completedAt = clock(); entry.bytes = Buffer.byteLength(JSON.stringify(result));
+        // An uncacheable report must not evict every smaller cached division.
+        if (entry.bytes > snapshotBudget && cache.get(key) === entry) cache.delete(key);
+        trim(); return result;
       }).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
       cache.set(key, entry);
     }

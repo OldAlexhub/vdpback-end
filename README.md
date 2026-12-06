@@ -57,7 +57,7 @@ Render must remain running for uninterrupted hourly sync and background statemen
 
 ## Memory budget
 
-Keep the deployed bookkeeping API lightweight. The source cache retains at most 2 MiB of encoded small reads (128 KiB per result); larger results stay in project MongoDB. Derived reporting keeps at most three histories / 4 MiB of encoded results, with bounded trip/adjustment detail. Encoded size is an eviction budget, not a claim about actual heap usage. Source reads and snapshot/statement jobs have bounded concurrency.
+Keep the deployed bookkeeping API lightweight. The source cache retains at most 2 MiB of encoded small reads (128 KiB per result); larger results stay in project MongoDB. Derived reporting keeps at most three histories / 8 MiB of encoded results, enough for the measured 4.7 MiB Division 3 history without reloading it per payee. Oversized results bypass the cache without evicting smaller histories. Trip/adjustment detail is bounded. Encoded size is an eviction budget, not a claim about actual heap usage. Source reads and snapshot/statement jobs have bounded concurrency.
 
 The calculation worker uses transferable BSON buffers, has a 128 MiB old-generation heap budget and is retired when idle or after 20 jobs. It does not import Mongoose or database clients. `npm start` gives the main isolate a 128 MiB old-generation budget and 4 MiB semi-spaces, leaving room for the worker, buffers and native libraries within a 512 MiB service. These heap settings are not total RSS limits; verify sustained live usage after deployment.
 
