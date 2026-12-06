@@ -20,7 +20,7 @@ import { openMongoProjectState } from './mongo-project-state.js';
 const defaultDataDirectory = fileURLToPath(new URL('../data/', import.meta.url));
 
 // Both adapters share the existing domain rules. Only project-owned state is
-// persisted; the warehouse adapters remain strictly read-only.
+// persisted here; the separate source-sync store also uses this project adapter.
 export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory, ...config }) {
   const storage = uri === 'demo://compass-finance' ? await openLocalProjectState(dataDirectory) : await openMongoProjectState({ uri, ...config });
   return createProjectDatabase(storage);
@@ -28,16 +28,19 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
 
 export function createProjectDatabase(storage) {
   const read = keys => storage.read(keys);
-  const updateData = mutator => storage.update(mutator);
+  const updateData = (mutator, keys) => storage.update(mutator, keys);
   return {
     mode: storage.mode,
     close: () => storage.close(),
     sessionStore: storage.sessionStore,
-    ...accountStore(() => read(['users']), updateData),
-    ...statementWorkflow(() => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions']), updateData),
+    sourceSyncStore: storage.sourceSyncStore,
+    ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
+    ...statementWorkflow(() => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions']),
+      mutator => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions']),
+      () => read(['statementReleases', 'statementApprovals'])),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
-      await updateData((current) => current.settings ? current : { ...current, settings: { version: 1, introVideo: { enabled: !!introVideo?.videoId || !!introVideo?.required, videoId: introVideo?.videoId || null, required: !!introVideo?.required } } });
+      await updateData((current) => current.settings ? current : { ...current, settings: { version: 1, introVideo: { enabled: !!introVideo?.videoId || !!introVideo?.required, videoId: introVideo?.videoId || null, required: !!introVideo?.required } } }, ['settings']);
     },
     async saveSettings(settings, expectedVersion, actor, now) {
       let saved;
@@ -45,7 +48,7 @@ export function createProjectDatabase(storage) {
         if ((current.settings?.version || 1) !== expectedVersion) throw new RevisionError('Settings changed. Refresh and try again.', 409);
         saved = { ...settings, version: (current.settings?.version || 1) + 1, updatedAt: now.toISOString(), updatedBy: actor.id };
         return { ...current, settings: saved };
-      }); return structuredClone(saved);
+      }, ['settings']); return structuredClone(saved);
     },
     async getContractingState() {
       const data = await read(['contractTemplates', 'contracts', 'calculationLibrary', 'calculationRevisions']);
@@ -57,7 +60,7 @@ export function createProjectDatabase(storage) {
         const revisions = current.calculationRevisions || [];
         const additions = providerHandoverRevisions({ library, revisions, division, handovers, now });
         return additions.length ? { ...current, calculationLibrary: library, calculationRevisions: [...revisions, ...additions] } : current;
-      });
+      }, ['calculationLibrary', 'calculationRevisions']);
     },
     async updateContracting(mutator) {
       let result;
@@ -66,7 +69,7 @@ export function createProjectDatabase(storage) {
         result = await mutator(state);
         validateCalculationLibrary(state.library);
         return { ...current, contractTemplates: state.templates, contracts: state.contracts, calculationLibrary: state.library, calculationRevisions: state.revisions };
-      });
+      }, ['contractTemplates', 'contracts', 'calculationLibrary', 'calculationRevisions']);
       return structuredClone(result);
     },
     async initializeFuelBenchmark(division, now = new Date()) {
@@ -89,7 +92,7 @@ export function createProjectDatabase(storage) {
                 fuel: { ...fuelSettings(document), benchmark: 'EMM_EPMR_PTE_SCA_DPG' } } } }));
         }
         return { ...current, calculationLibrary: library, calculationRevisions: revisions, fuelBenchmarkSetup: [...(current.fuelBenchmarkSetup || []), division.id] };
-      });
+      }, ['calculationLibrary', 'calculationRevisions', 'fuelBenchmarkSetup']);
     },
     async initializeReviewedContractCore(division, now = new Date()) {
       let count = 0;
@@ -99,7 +102,7 @@ export function createProjectDatabase(storage) {
         const additions = reviewedCoreAdditions(library, revisions, division, now);
         count = additions.length;
         return count ? { ...current, calculationRevisions: [...revisions, ...additions] } : current;
-      });
+      }, ['calculationLibrary', 'calculationRevisions']);
       return count;
     },
     async listStatements(divisionId) {
@@ -125,7 +128,7 @@ export function createProjectDatabase(storage) {
         if (existing && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
         return { ...current, statements: existing ? statements : [...statements, saved],
           statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      });
+      }, ['statements', 'statementHeads']);
       return structuredClone(saved);
     },
     async getCalculationRevisions() {
@@ -142,7 +145,7 @@ export function createProjectDatabase(storage) {
         if (!Array.isArray(revisions)) throw new Error('Invalid revision history.');
         saved = createCalculationRevision({ library, revisions, division, documentId, input, actor, now });
         return { ...current, calculationLibrary: library, calculationRevisions: [...revisions, saved] };
-      });
+      }, ['calculationLibrary', 'calculationRevisions']);
       return structuredClone(saved);
     },
     async createEngine({ division, input, actor, now }) {
@@ -153,7 +156,7 @@ export function createProjectDatabase(storage) {
         const next = { ...library, schedules: [...library.schedules, engine] };
         validateCalculationLibrary(next);
         return { ...current, calculationLibrary: next };
-      });
+      }, ['calculationLibrary']);
       return structuredClone(engine);
     },
     async getCalculationLibrary() {
@@ -169,7 +172,7 @@ export function createProjectDatabase(storage) {
           return library === current.calculationLibrary ? current : { ...current, calculationLibrary: library };
         }
         return { ...current, calculationLibrary: initialCalculationLibrary() };
-      });
+      }, ['calculationLibrary']);
       return structuredClone((await read(['calculationLibrary'])).calculationLibrary);
     },
     async findUser(username, role) {
@@ -195,10 +198,13 @@ export function createProjectDatabase(storage) {
           createdAt: new Date().toISOString(),
         };
         return { ...current, users: [...current.users, user] };
-      });
+      }, ['users']);
     },
     async getPayCycleSchedule(year) {
       const generated = generatePayCycles(year);
+      const existing = await read(['payCyclePolicy', 'payCycles']);
+      const byId = new Map((existing.payCycles || []).map(cycle => [cycle.id, cycle]));
+      if (isDeepStrictEqual(existing.payCyclePolicy, PAY_CYCLE_POLICY) && byId.size === existing.payCycles?.length && generated.every(cycle => isDeepStrictEqual(byId.get(cycle.id), cycle))) return { year, policy: { ...PAY_CYCLE_POLICY }, cycles: generated };
       await updateData((current) => {
         if (current.payCyclePolicy && !isDeepStrictEqual(current.payCyclePolicy, PAY_CYCLE_POLICY)) {
           throw new Error('The stored payment calendar rule differs from the shared rule. Review it before changing payment dates.');
@@ -223,7 +229,7 @@ export function createProjectDatabase(storage) {
           payCyclePolicy: { ...PAY_CYCLE_POLICY },
           payCycles: [...saved, ...additions].sort((left, right) => left.startDate.localeCompare(right.startDate)),
         };
-      });
+      }, ['payCycles', 'payCyclePolicy']);
       // One global set of stable cycle IDs serves every division. No copies or
       // per-division overrides are created when a new division appears.
       return { year, policy: { ...PAY_CYCLE_POLICY }, cycles: generated };

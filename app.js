@@ -13,6 +13,7 @@ import { contractStatus, profileOwners, profileStatus } from './domain/profile-c
 import { registerContractingRoutes } from './contracting/routes.js';
 import { publicUser, can, divisionAllowed, staffPermission } from './auth/access.js';
 import { registerAccountRoutes } from './auth/account-routes.js';
+import { registerSourceSyncRoutes } from './source-sync-routes.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { originPolicy, untrustedCrossSite } from './auth/request-origin.js';
 import { loginThrottle } from './auth/login-throttle.js';
@@ -28,7 +29,7 @@ function requireStaff(request, response, next) {
   next();
 }
 
-export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, now = () => new Date() }) {
+export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, sourceSync, now = () => new Date() }) {
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   }
@@ -92,6 +93,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
     await sessionAction(request, 'regenerate'); request.session.user = user; await sessionAction(request, 'save');
   };
   registerAccountRoutes(app, { database, divisionDirectory, warehouse, now, refreshSession });
+  registerSourceSyncRoutes(app, sourceSync);
 
   app.get('/api/health', (request, response) => {
     response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode });
@@ -331,7 +333,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   app.get('/api/staff/divisions/:divisionId/operators/:recordId', requireStaff, warehouseRead('operator'));
   app.get('/api/staff/divisions/:divisionId/operators/:recordId/adjustments', requireStaff, warehouseRead('adjustments'));
 
-  registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now });
+  registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, now });
   registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo });
   app.use('/api', (request, response) => response.status(404).json({ message: 'API route not found.' }));
   app.use((error, request, response, next) => {

@@ -1,4 +1,4 @@
-// Runs inside the existing API process. No second warehouse sync or source copy.
+// Runs inside the API process and consumes the shared project-owned source sync.
 export function startStatementAutomation({ automation, database, now = () => new Date(), intervalMs = 5 * 60 * 1000 }) {
   let stopped = false, running = null, approving = null;
   const tick = () => {

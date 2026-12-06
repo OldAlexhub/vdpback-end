@@ -20,17 +20,19 @@ const tripFields = 'sourceTripId sourceRow sequence tripStatus scheduledPickupAt
 
 // Native driver reads only. No models, commands, indexes, writes, or raw client
 // escape hatch. Every operational query includes the selected division.
-export function createWarehouseSource({ uri, databaseName, createClient = (connectionString, options) => new mongoose.mongo.MongoClient(connectionString, options) }) {
+export function createWarehouseSource({ uri, databaseName, sourceSync, createClient = (connectionString, options) => new mongoose.mongo.MongoClient(connectionString, options) }) {
   let client;
   const objectId = (value) => new mongoose.mongo.ObjectId(value);
   const objectIds = (values) => [...new Set(values.filter(Boolean).map(id))].filter((value) => /^[a-f\d]{24}$/i.test(value)).map(objectId);
-  async function read(collection, filter, projection, limit = 25000) {
+  async function readNative({ collection, filter, projection, limit }) {
     if (!uri || !databaseName) throw new Error('Warehouse not configured.');
     client ||= createClient(uri, { appName: 'CompassFinance-read-only-profiles', retryWrites: false, readPreference: 'primary', maxPoolSize: 4, serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000, socketTimeoutMS: 15000 });
     const records = await client.db(databaseName).collection(collection).find(filter, { projection, maxTimeMS: 10000 }).limit(limit + 1).toArray();
     if (records.length > limit) throw new Error('Reporting range exceeds the read limit.');
     return records;
   }
+  const syncedRead = sourceSync?.reader('mongo-warehouse-v1', readNative);
+  const read = (collection, filter, projection, limit = 25000) => (syncedRead || readNative)({ collection, filter, projection, limit });
   async function relatedRoster(collection, base, references, projection) {
     const records = new Map(base.map((record) => [id(record), record]));
     let wanted = [...references, ...base.map((record) => record.mergedInto)];

@@ -15,7 +15,7 @@ Endpoints:
 - `POST /api/auth/login` — username, password, and `staff` or `provider` role.
 - `POST /api/auth/logout` — destroys the session.
 - `GET /api/portal/:role` — requires a signed-in account with that role.
-- `GET /api/staff/divisions` — staff-only, uncached projected reads of all source divisions, naturally sorted by code. Returns a refresh timestamp. Source failures produce a generic 503 without driver details or credentials.
+- `GET /api/staff/divisions` — staff-only, projected source divisions reused from the project-owned hourly sync, naturally sorted by code. Returns a refresh timestamp. Source failures produce a generic 503 without driver details or credentials.
 - `GET /api/staff/pay-cycles?year=2026` — staff-only shared calendar; automatically generates and persists missing cycles in the project database. Omitting the year uses the current America/New_York calendar year. All divisions use the same records.
 - `GET /api/staff/pay-cycles/source` — staff-only access to the original 2026 source PDF.
 
@@ -44,3 +44,13 @@ New accounts and administrative password resets use hashed `12345678` with a man
 Statements read projected Orion bronze lease history through the read-only SQL facade. Provider lift-lease totals and independent-operator lease amounts are separate weekly charges. Exact source IDs, canonical division membership and source operating locations resolve ownership. Full covered weeks are deducted automatically; missing/conflicting records, multi-service allocations and partial weeks have specific review reasons. No vehicle-count multiplier or duplicate group/individual deduction is applied. Saved statements retain their original evidence and totals.
 
 Standard statement targets read published scheduled revenue hours and dated deployment baselines from the existing warehouse, including assigned duties without trip uploads. Exact dated Orion operator assignments fill provider attribution where needed. Independent operators receive their own duty targets. Duplicates, extra/off duties and current-roster substitutions are excluded; genuine gaps identify the affected date and duty. TUI remains clipped to scheduled login/logout windows, and Uber continues to use its separate weekly supply commitments. Saved statement versions retain their original calculations.
+
+## Source sync and responsiveness
+
+Production saves consumed Mongo/Orion projected source records in `MONGO_URL_PROJECT_DATABASE` only. The source credentials remain read-only. Query manifests reference immutable content-addressed record versions: unchanged records are reused; changed/new records append versions; a complete manifest is published atomically. Failures retain the last complete feed. No source connection can create collections, indexes or records.
+
+Sync runs hourly while the API is running and catches up at startup. `GET /api/staff/source-sync` reports status; `POST` starts a coalesced refresh and immediately returns 202. Both require `settings.manage`. Settings shows last success, failures and Sync now. Queries populate on first use, then read the saved copy. Explicit statement refresh/review/release rechecks source inputs and persists changes before calculation. Historical statements retain their original values.
+
+Account mutations use scoped project transactions so they do not load PDFs or statement bodies. A single worker handles CPU-heavy snapshots and calculations; the HTTP loop remains available for account requests. Settings > Users > Edit account supports adding/removing division access, with immediate session revocation.
+
+Render must remain running for uninterrupted hourly sync and background statements. Free instances may sleep; use an always-on service plan when continuous scheduling is required.

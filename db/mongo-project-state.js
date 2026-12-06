@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { projectMongoStartupError } from './mongo-startup-error.js';
+import { createMongoSourceSyncStore } from './source-sync-store.js';
 
 const META = '__compass_finance_state__';
 const empty = () => ({ version: 1, users: [] });
@@ -80,13 +81,16 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
     await read();
     return {
       mode: 'mongodb', read,
-      update: mutator => transaction(async session => {
+      sourceSyncStore: () => createMongoSourceSyncStore(db),
+      update: (mutator, keys) => transaction(async session => {
         // Acquire the project write lock before reading. Mongo retries a write
         // conflict against the latest state, preserving cross-instance writes.
         await collection.updateOne({ _id: META }, { $inc: { revision: 1 } }, { session });
-        const previous = await collection.find({ _id: { $ne: META } }, { session }).toArray();
+        const previous = await collection.find({ _id: { $ne: META },
+          ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray();
         const current = decodeProjectState(previous), next = await mutator(current);
         if (next === current) return;
+        if (keys && Object.keys(next).some(key => !['version', 'users', ...keys].includes(key))) throw new Error('Project update exceeded its declared scope.');
         const encoded = encodeProjectState(next), old = new Map(previous.map(row => [row._id, row]));
         const changes = [];
         for (const [id, row] of encoded) {

@@ -15,7 +15,7 @@ const secret = 'production-fixture-session-secret-32-characters';
 // Transactional fake, isolated from all source and project databases. A failed
 // callback rolls back its changes; separate client objects share committed data.
 function fakeMongo() {
-  const tables = new Map(), calls = []; let queue = Promise.resolve();
+  const tables = new Map(), calls = [], reads = []; let queue = Promise.resolve();
   const table = (name, session) => { const scope = session?.tables || tables; if (!scope.has(name)) scope.set(name, new Map()); return scope.get(name); };
   const collection = name => ({
     async updateOne(filter, update, opts = {}) {
@@ -26,7 +26,7 @@ function fakeMongo() {
       for (const [key, value] of Object.entries(update.$inc || {})) row[key] = (row[key] || 0) + value;
       rows.set(row._id, structuredClone(row)); return { matchedCount: 1 };
     },
-    find(filter, opts = {}) { return { toArray: async () => [...table(name, opts.session).values()].filter(row => row._id !== filter._id?.$ne && (!filter.key || filter.key.$in.includes(row.key))).map(row => structuredClone(row)) }; },
+    find(filter, opts = {}) { reads.push({ name, filter }); return { toArray: async () => [...table(name, opts.session).values()].filter(row => row._id !== filter._id?.$ne && (!filter.key || filter.key.$in.includes(row.key))).map(row => structuredClone(row)) }; },
     async findOne(filter) { const row = table(name).get(filter._id); return row && (!filter.expiresAt || row.expiresAt > filter.expiresAt.$gt) ? structuredClone(row) : null; },
     async deleteOne(filter) { table(name).delete(filter._id); },
     async createIndex() {},
@@ -46,8 +46,24 @@ function fakeMongo() {
       }); queue = operation.catch(() => {}); return operation;
     }, async endSession() {} }; },
   });
-  return { createClient, tables, calls, collection };
+  return { createClient, tables, calls, reads, collection };
 }
+
+test('account writes read only their scoped records and preserve statement and template history', async () => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  await importProjectState(storage, { version: 1, users: [], statements: [{ id: 'historic', amountCents: 456 }], contractTemplates: [{ id: 'pdf', bytes: 'original' }] });
+  await database.seedStaff({ username: 'accounting', password: 'fixture-password' });
+  const actor = await database.findUser('accounting', 'staff'); fake.reads.length = 0;
+  await database.createStaffAccount({ username: 'reviewer', displayName: 'Reviewer', permissions: ['assets.view'], divisionIds: null, active: true }, actor, new Date());
+  assert.ok(fake.reads.length > 0);
+  assert.ok(fake.reads.every(({ filter }) => filter.key && filter.key.$in.every(key => ['version', 'users', 'accountEvents'].includes(key))));
+  const state = await storage.read();
+  assert.deepEqual(state.statements, [{ id: 'historic', amountCents: 456 }]);
+  assert.deepEqual(state.contractTemplates, [{ id: 'pdf', bytes: 'original' }]);
+  await assert.rejects(storage.update(data => ({ ...data, statements: [] }), ['users']), /declared scope/);
+  assert.deepEqual((await storage.read()).statements, state.statements);
+  await storage.close();
+});
 
 test('production configuration binds Render PORT, requires persistent storage and validates exact HTTPS origins', () => {
   const env = { NODE_ENV: 'production', PORT: '10000', MONGO_URL_PROJECT_DATABASE: config.uri, SESSION_SECRET: secret, RENDER_EXTERNAL_URL: 'https://backend.example.com', ALLOWED_ORIGINS: 'https://finance.example.com' };

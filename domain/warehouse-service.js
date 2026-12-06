@@ -6,14 +6,15 @@ import { fuelSettings } from './fuel-rules.js';
 import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
 
-export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now }) {
+export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
   const cache = new Map();
   async function snapshot(divisionId, period, historyPeriod = period) {
     const key = `${divisionId}:${historyPeriod.from}:${historyPeriod.to}`;
     let entry = cache.get(key);
-    if (!entry || clock() - entry.createdAt > 30000) {
-      entry = { createdAt: clock(), trips: new Map(), adjustments: new Map() };
-      entry.promise = source.loadSnapshot(divisionId, historyPeriod).then((raw) => raw ? payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
+    if (!entry || entry.completedAt !== null && (clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
+      entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), trips: new Map(), adjustments: new Map() };
+      entry.promise = source.loadSnapshot(divisionId, historyPeriod).then(async raw => raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null)
+        .then(result => { entry.completedAt = clock(); return result; }).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
       cache.set(key, entry);
       if (cache.size > 20) cache.delete(cache.keys().next().value);
     }
@@ -90,7 +91,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await fuelPrices?.load(benchmark, period.from, period.to); } catch { return null; }
       }));
-      return calculateStatement({ ...providerStatementData(data, providerId, financial, payee), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput);
+      const args = [{ ...providerStatementData(data, providerId, financial, payee), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
+      return compute ? compute('statement', args) : calculateStatement(...args);
     },
     async adjustments(divisionId, operatorId, period, historyPeriod = period) {
       const { data, entry, history } = await snapshot(divisionId, period, historyPeriod);

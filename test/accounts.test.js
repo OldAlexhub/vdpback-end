@@ -79,6 +79,25 @@ test('access edits invalidate existing sessions, duplicate usernames are atomic,
   assert.equal((await admin.call(`/staff/users/${owner.id}`, { ...staff(), active: false, expectedVersion: owner.version }, 'PATCH')).status, 400);
 });
 
+test('the primary administrator can gradually grant and remove division access on an existing account', async t => {
+  const { admin, client } = await setup(t);
+  const created = await admin.call('/staff/users', staff());
+  const employee = client(); await employee.login('reviewer', '12345678');
+  await employee.call('/auth/change-password', { password: 'reviewer-private-password' });
+  let version = 2;
+  for (const scope of [[id(1), id(2)], [id(2)]]) {
+    const updated = await admin.call(`/staff/users/${created.data.id}`, { ...staff(), divisionIds: scope, expectedVersion: version }, 'PATCH');
+    assert.equal(updated.status, 200); version = updated.data.version;
+    assert.equal((await employee.call('/staff/divisions')).status, 401);
+    await employee.login('reviewer', 'reviewer-private-password');
+    assert.deepEqual((await employee.call('/staff/divisions')).data.divisions.map(row => row.id), scope);
+  }
+  assert.equal((await employee.call(`/staff/divisions/${id(1)}/directory`)).status, 403);
+  assert.equal((await employee.call(`/staff/divisions/${id(2)}/directory`)).status, 200);
+  assert.equal((await employee.call('/staff/source-sync')).status, 403);
+  assert.equal((await employee.call('/staff/source-sync', {})).status, 403);
+});
+
 test('provider accounts use the resolved Orion ID, remain scoped, and share an existing account without resetting its password', async (t) => {
   const { admin, client } = await setup(t);
   const base = `/staff/divisions/${id(1)}/providers/${providerId}/account`;

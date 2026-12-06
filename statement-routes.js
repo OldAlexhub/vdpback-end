@@ -9,8 +9,9 @@ import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
 
-export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now }) {
+export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, now }) {
   const runs = new Map();
+  const freshReads = action => sourceSync ? sourceSync.fresh(action) : action();
   const base = '/api/staff/divisions/:divisionId';
   const handle = (action, resolveDivision = true) => async (request, response) => {
     try {
@@ -56,9 +57,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (!force && previous?.completedAt && +now() - Date.parse(previous.completedAt) < 60000) return;
     const run = { running: true, startedAt: now().toISOString(), completedAt: null, errors: [], total: 0, processed: 0 };
     runs.set(key, run);
-    // Only clear Finance's memory cache. Refresh never writes to the warehouse.
+    // Explicit recalculation reads the latest source and updates only Finance's copy.
     if (force) warehouse.refresh?.(division.id);
-    run.promise = (async () => {
+    const calculate = async () => {
       try {
         const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
@@ -73,7 +74,8 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         }
       } catch { run.errors.push({ message: 'The warehouse is unavailable. Previously calculated VDPs are retained.' }); }
       finally { run.running = false; run.completedAt = now().toISOString(); }
-    })();
+    };
+    run.promise = force ? freshReads(calculate) : calculate();
     if (runs.size > 100) for (const [oldKey, old] of runs) if (!old.running && oldKey !== key) { runs.delete(oldKey); break; }
     return run.promise;
   }
@@ -115,12 +117,12 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   }, false));
   app.post(base + '/statement-reviews', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send the reviewed VDP as JSON.');
-    await freshStatement(division, request.body?.statementId);
+    await freshReads(() => freshStatement(division, request.body?.statementId));
     response.status(201).json(await database.reviewStatement(division.id, request.body, request.session.user, now()));
   }));
   app.post(base + '/statement-releases', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json') || !Array.isArray(request.body?.entries) || !request.body.entries.length || request.body.entries.length > 500 || request.body.entries.some(entry => !entry || typeof entry.statementId !== 'string' || typeof entry.reviewId !== 'string' || Object.keys(entry).some(key => !['statementId', 'reviewId'].includes(key)))) throw new StatementError('Choose reviewed VDPs to push. Release does not accept manual amounts or corrections.');
-    for (const entry of request.body.entries) await freshStatement(division, entry.statementId);
+    await freshReads(async () => { for (const entry of request.body.entries) await freshStatement(division, entry.statementId); });
     response.status(201).json({ releases: await database.releaseStatements(division.id, request.body.entries, request.session.user, now()) });
   }));
   app.get(base + '/statement-questions', requireStaff, handle(async (request, response, division) => response.json({ questions: await database.statementQuestions({ divisionId: division.id }) }), false));

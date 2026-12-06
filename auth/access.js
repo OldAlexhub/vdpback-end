@@ -33,6 +33,7 @@ export function staffPermission(request) {
   const path = request.originalUrl.split('?')[0], write = !['GET', 'HEAD'].includes(request.method);
   if (/^\/api\/staff\/users(?:\/|$)/.test(path)) return ['users.manage'];
   if (/^\/api\/staff\/settings(?:\/|$)/.test(path)) return ['settings.manage'];
+  if (/^\/api\/staff\/source-sync(?:\/|$)/.test(path)) return ['settings.manage'];
   if (/\/providers\/[^/]+\/account$/.test(path)) return ['users.manage'];
   if (path === '/api/staff/divisions') return [];
   if (path.includes('/pay-cycles')) return ['statements.view'];

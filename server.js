@@ -13,11 +13,13 @@ import { loadIntroVideoConfig } from './contracting/intro-video.js';
 import { currentCalendarDate, FIRST_SCHEDULE_YEAR, LAST_SCHEDULE_YEAR } from './domain/pay-cycles.js';
 import { startStatementAutomation } from './domain/statement-automation.js';
 import { runtimeConfig } from './runtime-config.js';
+import { createSourceSync } from './domain/source-sync.js';
+import { createWarehouseCompute } from './domain/warehouse-compute.js';
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)), quiet: true });
 const resources = [];
 let closing;
-const closeResources = () => closing ||= Promise.allSettled(resources.map(resource => resource.close()));
+const closeResources = () => closing ||= (async () => { for (const resource of [...resources].reverse()) { try { await resource.close(); } catch {} } })();
 
 async function start() {
   const runtime = runtimeConfig();
@@ -31,21 +33,29 @@ async function start() {
   const currentYear = Math.max(FIRST_SCHEDULE_YEAR, Number(currentCalendarDate().slice(0, 4)));
   await database.getPayCycleSchedule(currentYear);
   if (currentYear < LAST_SCHEDULE_YEAR) await database.getPayCycleSchedule(currentYear + 1);
-  const divisionDirectory = createDivisionDirectory({
+  const sourceSync = database.sourceSyncStore ? createSourceSync({ store: await database.sourceSyncStore() }) : null;
+  const sourceDirectory = createDivisionDirectory({
     uri: process.env.MONGO_URL_READ_ONLY,
     databaseName: process.env.MONGO_READ_ONLY_DATABASE,
   });
-  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE });
+  const divisionDirectory = sourceSync ? sourceSync.wrap('mongo-divisions-v1', sourceDirectory, ['listDivisions']) : sourceDirectory;
+  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync });
   resources.push(divisionDirectory, warehouseSource);
   const fuelPrices = createFuelPriceSource();
-  const orionContracts = createOrionContractsSource({ env: process.env });
-  const warehouse = createWarehouseService({ source: warehouseSource, financeSource: createOrionFinanceSource({ env: process.env }), identitySource: orionContracts, fuelPrices });
+  const rawContracts = createOrionContractsSource({ env: process.env });
+  const rawFinance = createOrionFinanceSource({ env: process.env });
+  const orionContracts = sourceSync ? sourceSync.wrap('orion-contracts-v1', rawContracts, ['loadProviderRegistrations', 'loadContractHours']) : rawContracts;
+  const financeSource = sourceSync ? sourceSync.wrap('orion-finance-v1', rawFinance, ['load']) : rawFinance;
+  const computation = createWarehouseCompute(); resources.push(computation);
+  if (sourceSync) resources.push(sourceSync);
+  const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,
+    compute: computation.compute, ...(sourceSync ? { sourceVersion: sourceSync.version, cacheMs: 60 * 60 * 1000 } : {}) });
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });
   // Import the old public .env values once. Settings in the project database
   // control the video after that; changes take effect without a restart.
   if (!await database.getSettings()) await database.initializeSettings(await loadIntroVideoConfig());
   const sessionStore = database.sessionStore ? await database.sessionStore() : undefined;
-  const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices });
+  const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync });
   try {
     const divisions = await divisionDirectory.listDivisions();
     const coreDivision = divisions.find(row => row.code === 'DIV_13');
@@ -57,6 +67,7 @@ async function start() {
   let stopAutomation = async () => {};
   const server = app.listen(port, host, () => {
     console.log(`Compass Finance API listening on ${host}:${port} (${database.mode}).`);
+    sourceSync?.start();
     stopAutomation = startStatementAutomation({ automation: app.locals.statementAutomation, database });
     server.once('close', () => { void stopAutomation(); });
   });

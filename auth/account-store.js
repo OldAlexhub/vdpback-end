@@ -14,10 +14,10 @@ export function accountStore(read, update) {
     async createStaffAccount(input, actor, now) {
       const username = typeof input.username === 'string' ? input.username.trim().toLowerCase() : '';
       if (!/^[a-z0-9][a-z0-9._-]{2,99}$/.test(username)) fail('Use 3–100 letters, numbers, dots, underscores or hyphens for the username.');
-      const settings = validateStaff(input); let saved;
+      const settings = validateStaff(input), passwordHash = await hashPassword(TEMPORARY_PASSWORD); let saved;
       await update(async (data) => {
         if (data.users.some((user) => user.role === 'staff' && user.username === username)) fail('This staff username already exists.', 409);
-        saved = { id: randomUUID(), username, role: 'staff', ...settings, passwordHash: await hashPassword(TEMPORARY_PASSWORD), mustChangePassword: true, authVersion: 1, version: 1, createdAt: now.toISOString() };
+        saved = { id: randomUUID(), username, role: 'staff', ...settings, passwordHash, mustChangePassword: true, authVersion: 1, version: 1, createdAt: now.toISOString() };
         return { ...data, users: [...data.users, saved], accountEvents: audit(data, actor, 'staff_created', saved.id, now) };
       }); return accountView(saved);
     },

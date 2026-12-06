@@ -35,9 +35,13 @@ const autoApprovals = (data, now) => {
 const cleanText = (value, max, label) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : fail(`Enter ${label} up to ${max} characters.`);
 export const STATEMENT_ASPECTS = ['Service', 'TUI / incentives', 'Fuel', 'Leases', 'Adjustments / tolls', 'Other'];
 
-export function statementWorkflow(read, update) {
+export function statementWorkflow(read, update, readApprovalState = read) {
   return {
-    async autoApproveStatements(now = new Date()) { await update(data => autoApprovals(data, now)); },
+    async autoApproveStatements(now = new Date()) {
+      const state = await readApprovalState();
+      if (!(state.statementReleases || []).some(release => !approvalFor(state, release.id) && releaseFor(state, release.stream)?.id === release.id)) return;
+      await update(data => autoApprovals(data, now));
+    },
     async statementQueue(divisionId, cycleId) {
       const data = await read();
       return currentStatements(data, divisionId, cycleId).map(statement => {
