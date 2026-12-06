@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
+import { projectMongoStartupError } from './mongo-startup-error.js';
 
 const META = '__compass_finance_state__';
 const empty = () => ({ version: 1, users: [] });
@@ -53,14 +54,18 @@ export function decodeProjectState(rows) {
 
 export async function openMongoProjectState(config, { createClient = (uri, opts) => new mongoose.mongo.MongoClient(uri, opts), initialize = true } = {}) {
   const { uri, databaseName } = projectMongoConfig(config);
-  const client = createClient(uri, { appName: 'CompassFinance-project', maxPoolSize: 10, serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000 });
+  let client, stage = 'connection configuration';
   try {
+    client = createClient(uri, { appName: 'CompassFinance-project', maxPoolSize: 10, serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000 });
+    stage = 'connection';
     await client.connect();
     const db = client.db(databaseName), collection = db.collection('compass_finance_state');
     // Initialization is confined to the dedicated project database.
     if (initialize) {
+      stage = 'project initialization';
       try { await collection.updateOne({ _id: META }, { $setOnInsert: { revision: 0 } }, { upsert: true }); }
       catch (error) { if (error.code !== 11000) throw error; }
+      stage = 'project index';
       await collection.createIndex({ key: 1 });
     }
     async function transaction(action) {
@@ -71,6 +76,7 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
     const read = keys => transaction(async session => decodeProjectState(await collection.find({ _id: { $ne: META },
       ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray()));
     // Verify transaction support at startup (Atlas / replica set required).
+    stage = 'transaction read';
     await read();
     return {
       mode: 'mongodb', read,
@@ -92,13 +98,14 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
       }),
       async sessionStore() {
         const sessions = db.collection('compass_finance_sessions');
-        await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+        try { await sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); }
+        catch (error) { throw projectMongoStartupError(error, 'session index'); }
         return new MongoSessionStore(sessions);
       },
       close: () => client.close(),
     };
-  } catch {
-    await client.close().catch(() => {});
-    throw new Error('Cannot open the project MongoDB database. Check project credentials, network access and replica-set/Atlas transaction support. No source database is used as a fallback.');
+  } catch (error) {
+    await client?.close().catch(() => {});
+    throw projectMongoStartupError(error, stage);
   }
 }
