@@ -16,6 +16,17 @@ const secret = 'production-fixture-session-secret-32-characters';
 // callback rolls back its changes; separate client objects share committed data.
 function fakeMongo() {
   const tables = new Map(), calls = [], reads = []; let queue = Promise.resolve();
+  const valueAt = (row, field) => field.split('.').reduce((value, key) => value?.[key], row);
+  const condition = (value, expected) => !expected || typeof expected !== 'object' ? value === expected : Object.entries(expected).every(([key, operand]) => {
+    if (key === '$ne') return value !== operand;
+    if (key === '$in') return operand.includes(value);
+    if (key === '$exists') return (value !== undefined) === operand;
+    if (key === '$regex') return typeof value === 'string' && new RegExp(operand).test(value);
+    if (key === '$not') return !condition(value, operand);
+    throw new Error(`Unsupported fixture condition ${key}`);
+  });
+  const matches = (row, filter) => Object.entries(filter).every(([key, expected]) => key === '$or' ? expected.some(item => matches(row, item))
+    : key === '$and' ? expected.every(item => matches(row, item)) : condition(valueAt(row, key), expected));
   const table = (name, session) => { const scope = session?.tables || tables; if (!scope.has(name)) scope.set(name, new Map()); return scope.get(name); };
   const collection = name => ({
     async updateOne(filter, update, opts = {}) {
@@ -26,12 +37,25 @@ function fakeMongo() {
       for (const [key, value] of Object.entries(update.$inc || {})) row[key] = (row[key] || 0) + value;
       rows.set(row._id, structuredClone(row)); return { matchedCount: 1 };
     },
-    find(filter, opts = {}) { reads.push({ name, filter }); return { toArray: async () => [...table(name, opts.session).values()].filter(row => row._id !== filter._id?.$ne && (!filter.key || filter.key.$in.includes(row.key))).map(row => structuredClone(row)) }; },
+    find(filter, opts = {}) {
+      const read = { name, filter, options: opts }; reads.push(read); let ordering, limit;
+      return { sort(value) { ordering = value; return this; }, limit(value) { limit = value; return this; }, async toArray() {
+        let rows = [...table(name, opts.session).values()].filter(row => matches(row, filter));
+        if (ordering) { const [field, direction] = Object.entries(ordering)[0]; rows.sort((a, b) => (a[field] - b[field]) * direction); }
+        if (limit) rows = rows.slice(0, limit);
+        read.ids = rows.map(row => row._id);
+        rows = rows.map(row => opts.projection ? Object.fromEntries(Object.entries(opts.projection).map(([key, value]) => [key,
+          value === 1 ? row[key] : value.$cond ? !!row[value.$cond[0].slice(1)] : value.$ifNull.map(field => row[field.slice(1)]).find(value => value !== undefined && value !== null)])) : row);
+        read.bytes = Buffer.byteLength(JSON.stringify(rows));
+        return structuredClone(rows);
+      } };
+    },
     async findOne(filter) { const row = table(name).get(filter._id); return row && (!filter.expiresAt || row.expiresAt > filter.expiresAt.$gt) ? structuredClone(row) : null; },
     async deleteOne(filter) { table(name).delete(filter._id); },
     async createIndex() {},
     async bulkWrite(changes, opts) { for (const operation of changes) {
       if (operation.replaceOne) table(name, opts.session).set(operation.replaceOne.replacement._id, structuredClone(operation.replaceOne.replacement));
+      else if (operation.updateOne) { const change = operation.updateOne, rows = table(name, opts.session); rows.set(change.filter._id, { ...rows.get(change.filter._id), ...structuredClone(change.update.$set) }); }
       else table(name, opts.session).delete(operation.deleteOne.filter._id);
     } },
   });
@@ -62,6 +86,91 @@ test('account writes read only their scoped records and preserve statement and t
   assert.deepEqual(state.contractTemplates, [{ id: 'pdf', bytes: 'original' }]);
   await assert.rejects(storage.update(data => ({ ...data, statements: [] }), ['users']), /declared scope/);
   assert.deepEqual((await storage.read()).statements, state.statements);
+  await storage.close();
+});
+
+test('statement queues and saves read only selected history, retain legacy snapshots and append in global order', async () => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  const division = { id: 'division-13', code: 'DIV_13' }, provider = { id: 'same-id', name: 'Fixture Provider' };
+  const cycle = { id: 'VDP-2026-11-16', submissionCloseDate: '2026-12-10' };
+  const first = { id: 'first', version: 1, division, provider, cycle, createdAt: '2026-12-01', contentHash: 'first-hash',
+    calculation: { knownSubtotalCents: 12345, gaps: [{ code: 'trip_mileage', message: 'Trip T1 needs mileage.', tripId: 'T1' }] }, terms: [], report: 'detail'.repeat(10000) };
+  const second = { ...first, id: 'second', version: 2, contentHash: 'second-hash' };
+  const individual = { ...first, id: 'independent', payee: { id: provider.id, type: 'operator', name: 'Individual' } };
+  const unrelated = { ...first, id: 'other-division', division: { id: 'division-5', code: 'DIV_5' }, report: 'archive'.repeat(1000000) };
+  const oldCycle = { ...first, id: 'old-cycle', cycle: { ...cycle, id: 'VDP-2026-11-02' } };
+  await importProjectState(storage, { version: 1, users: [], statements: [first, unrelated, second, individual, oldCycle],
+    statementHeads: [{ stream: `${division.id}:provider:${provider.id}:${cycle.id}`, statementId: first.id }] });
+  const table = fake.tables.get('compass_finance_state');
+  // Exercise mixed legacy/modern storage, including an operator without a head.
+  for (const row of table.values()) if (row.key === 'statements' && row.kind === 'item' && ['first', 'second', 'independent'].includes(JSON.parse(row.json).id)) {
+    delete row.statementScope; delete row.summaryJson;
+  }
+  const originals = structuredClone(table); fake.reads.length = 0;
+  const readOnly = await openMongoProjectState(config, { createClient: fake.createClient, initialize: false });
+  await createProjectDatabase(readOnly).statementQueue(division.id, cycle.id);
+  assert.deepEqual(fake.tables.get('compass_finance_state'), originals, 'read-only diagnostics never populate metadata');
+  await readOnly.close(); fake.reads.length = 0;
+  const queue = await database.statementQueue(division.id, cycle.id);
+  assert.equal(queue.length, 2); assert.equal(queue.find(row => row.payee.type === 'provider').id, first.id);
+  assert.equal(queue[0].readiness.amountCents, 12345); assert.equal(queue[0].readiness.gaps[0].tripId, 'T1');
+  assert.ok(fake.reads.every(read => read.bytes < 250000), 'no unrelated archive may cross the wire');
+  assert.deepEqual(await database.getStatement(division.id, first.id), first);
+  assert.equal(await database.getStatement('foreign', first.id), null);
+  const actor = { id: 'staff', displayName: 'Accounting' };
+  const duplicate = await database.saveStatement(first, actor);
+  assert.equal(duplicate.id, first.id);
+  fake.reads.length = 0;
+  const compactQueue = await database.statementQueue(division.id, cycle.id);
+  assert.deepEqual(compactQueue, queue);
+  assert.ok(fake.reads.reduce((sum, read) => sum + read.bytes, 0) < 65000, 'normal saves backfill compact metadata without changing VDPs');
+  const third = await database.saveStatement({ ...first, id: undefined, contentHash: 'third-hash' }, actor);
+  assert.equal(third.version, 3);
+  const after = fake.tables.get('compass_finance_state');
+  for (const [id, row] of originals) if (row.key === 'statements') {
+    assert.equal(after.get(id).json, row.json); assert.equal(after.get(id).position, row.position);
+  }
+  const newRow = [...after.values()].find(row => row.key === 'statements' && row.kind === 'item' && JSON.parse(row.json).id === third.id);
+  assert.equal(newRow.position, 5);
+  assert.equal((await storage.read()).statements.length, 6);
+  const current = await database.statementQueue(division.id, cycle.id);
+  assert.equal(current.find(row => row.payee.type === 'provider').id, third.id);
+  assert.equal(current.find(row => row.payee.type === 'operator').id, individual.id);
+  const [fourth, secondIndividual] = await Promise.all([
+    database.saveStatement({ ...first, contentHash: 'fourth-hash' }, actor),
+    database.saveStatement({ ...individual, contentHash: 'individual-two' }, actor),
+  ]);
+  assert.equal(fourth.version, 4); assert.equal(secondIndividual.version, 2);
+  const persisted = await storage.read();
+  assert.equal(persisted.statements.length, 8);
+  assert.equal(new Set([...fake.tables.get('compass_finance_state').values()].filter(row => row.key === 'statements' && row.kind === 'item').map(row => row.position)).size, 8);
+  await storage.close();
+});
+
+test('Mongo scoped reviews, releases, approvals and questions preserve history and reject stale versions', async () => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  const division = { id: 'division-13', code: 'DIV_13' }, provider = { id: 'provider', name: 'Fixture Transit' };
+  const links = [{ divisionId: division.id, providerId: provider.id }], actor = { id: 'staff', role: 'staff', displayName: 'Accounting' };
+  await importProjectState(storage, { version: 1, users: [{ id: 'portal', role: 'provider', active: true, links }], statements: [] });
+  const draft = { division, provider, cycle: { id: 'VDP-2026-11-16', submissionCloseDate: '2026-12-10' }, contentHash: 'one',
+    calculation: { knownSubtotalCents: 100, gaps: [] }, terms: [] };
+  const now = new Date('2026-12-07T15:00:00Z'), first = await database.saveStatement(draft, actor, now);
+  const review = await database.reviewStatement(division.id, { statementId: first.id, contentHash: first.contentHash }, actor, now);
+  const [release] = await database.releaseStatements(division.id, [{ statementId: first.id, reviewId: review.id }], actor, now);
+  assert.equal((await database.releasedStatements(links)).length, 1);
+  assert.deepEqual(await database.releasedStatements([]), []);
+  assert.equal((await database.releasedStatement(release.id, links)).calculation.knownSubtotalCents, 100);
+  await assert.rejects(database.releasedStatement(release.id, []), /not available/);
+  const question = await database.askStatementQuestion(release.id, links, { aspect: 'Service', subject: 'Hours', message: 'Review these hours.' }, { id: 'portal', role: 'provider' }, now);
+  await database.replyStatementQuestion(question.id, { divisionId: division.id }, { expectedVersion: 1, message: 'Reviewed.', status: 'resolved' }, actor, now);
+  assert.equal((await database.statementQuestions({ divisionId: division.id }))[0].status, 'resolved');
+  await database.autoApproveStatements(new Date('2026-12-11T15:00:00Z'));
+  assert.equal((await database.releasedStatements(links))[0].approval.method, 'automatic');
+  const second = await database.saveStatement({ ...draft, contentHash: 'two' }, actor, now);
+  await assert.rejects(database.reviewStatement(division.id, { statementId: first.id, contentHash: first.contentHash }, actor, now), /newer calculation/);
+  assert.equal((await database.getStatement(division.id, first.id)).contentHash, 'one');
+  assert.equal((await database.statementQueue(division.id, draft.cycle.id))[0].id, second.id);
+  assert.equal((await storage.read()).statements.length, 2);
   await storage.close();
 });
 

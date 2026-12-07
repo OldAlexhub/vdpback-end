@@ -27,16 +27,16 @@ export async function openProjectDatabase({ uri, dataDirectory = defaultDataDire
 }
 
 export function createProjectDatabase(storage) {
-  const read = keys => storage.read(keys);
-  const updateData = (mutator, keys) => storage.update(mutator, keys);
+  const read = (keys, scope, options) => storage.read(keys, scope, options);
+  const updateData = (mutator, keys, scope) => storage.update(mutator, keys, scope);
   return {
     mode: storage.mode,
     close: () => storage.close(),
     sessionStore: storage.sessionStore,
     sourceSyncStore: storage.sourceSyncStore,
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow(() => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions']),
-      mutator => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions']),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions'], scope, options),
+      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
       () => read(['statementReleases', 'statementApprovals'])),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
@@ -106,14 +106,14 @@ export function createProjectDatabase(storage) {
       return count;
     },
     async listStatements(divisionId) {
-      const data = await read(['statements']);
+      const data = await read(['statements'], { divisionId }, { summary: true });
       return (data.statements || []).filter((row) => row.division.id === divisionId).map((row) => ({
         id: row.id, version: row.version, provider: structuredClone(row.provider), ...(row.payee ? { payee: structuredClone(row.payee) } : {}), cycle: structuredClone(row.cycle),
         status: row.status, createdAt: row.createdAt,
       })).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version);
     },
     async getStatement(divisionId, statementId) {
-      const data = await read(['statements']);
+      const data = await read(['statements'], { ids: [statementId] });
       return structuredClone((data.statements || []).find((row) => row.id === statementId && row.division.id === divisionId) || null);
     },
     async saveStatement(statement, actor, now = new Date()) {
@@ -128,7 +128,8 @@ export function createProjectDatabase(storage) {
         if (existing && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
         return { ...current, statements: existing ? statements : [...statements, saved],
           statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads']);
+      }, ['statements', 'statementHeads'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
+        payeeType: statement.payee?.type || 'provider', payeeId: statement.payee?.id || statement.provider.id });
       return structuredClone(saved);
     },
     async getCalculationRevisions() {

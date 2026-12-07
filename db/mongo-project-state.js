@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { projectMongoStartupError } from './mongo-startup-error.js';
 import { createMongoSourceSyncStore } from './source-sync-store.js';
+import { statementRecordFilter, statementRecordMetadata } from './project-statement-records.js';
 
 const META = '__compass_finance_state__';
 const empty = () => ({ version: 1, users: [] });
@@ -33,7 +34,8 @@ export function encodeProjectState(state) {
     add({ _id: `root:${key}`, key, kind: 'array' });
     value.forEach((item, position) => {
       const identity = typeof item?.id === 'string' ? `id:${item.id}` : `position:${position}`;
-      add({ _id: createHash('sha256').update(`${key}:${identity}`).digest('hex'), key, kind: 'item', position, json: JSON.stringify(item) });
+      add({ _id: createHash('sha256').update(`${key}:${identity}`).digest('hex'), key, kind: 'item', position, json: JSON.stringify(item),
+        ...(key === 'statements' ? statementRecordMetadata(item) : {}) });
     });
   }
   return rows;
@@ -74,28 +76,64 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
       try { return await session.withTransaction(() => action(session), options); }
       finally { await session.endSession(); }
     }
-    const read = keys => transaction(async session => decodeProjectState(await collection.find({ _id: { $ne: META },
-      ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray()));
+    async function rowsFor(keys, scope, session, summary = false) {
+      const filter = { _id: { $ne: META }, ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) };
+      if (!scope) return collection.find(filter, { session }).toArray();
+      const rows = await collection.find({ ...filter, $or: [{ key: { $ne: 'statements' } }, { kind: { $ne: 'item' } }] }, { session }).toArray();
+      const selected = typeof scope === 'function' ? scope(decodeProjectState(rows)) : scope;
+      const statements = await collection.find({ key: 'statements', kind: 'item', ...statementRecordFilter(selected) },
+        { session, ...(summary ? { projection: { _id: 1, key: 1, kind: 1, position: 1, hasSummary: { $cond: ['$summaryJson', true, false] }, json: { $ifNull: ['$summaryJson', '$json'] } } } : {}) }).toArray();
+      return [...rows, ...statements];
+    }
+    const read = (keys, scope, { summary = false } = {}) => transaction(async session => {
+      const rows = await rowsFor(keys, scope, session, summary);
+      // Populate disposable queue metadata once for legacy snapshots. The saved
+      // JSON, IDs, order and financial history are never changed. Preview-only
+      // connections (initialize:false) remain strictly read-only.
+      if (initialize && summary && scope) {
+        const changes = [];
+        for (const row of rows) if (row.key === 'statements' && row.kind === 'item' && !row.hasSummary) {
+          const metadata = statementRecordMetadata(JSON.parse(row.json));
+          if (metadata.summaryJson) changes.push({ updateOne: { filter: { _id: row._id }, update: { $set: metadata } } });
+        }
+        if (changes.length) await collection.bulkWrite(changes, { session, ordered: true });
+      }
+      return decodeProjectState(rows);
+    });
     // Verify transaction support at startup (Atlas / replica set required).
     stage = 'transaction read';
     await read(['users']);
     return {
       mode: 'mongodb', read,
       sourceSyncStore: () => createMongoSourceSyncStore(db),
-      update: (mutator, keys) => transaction(async session => {
+      update: (mutator, keys, scope) => transaction(async session => {
         // Acquire the project write lock before reading. Mongo retries a write
         // conflict against the latest state, preserving cross-instance writes.
         await collection.updateOne({ _id: META }, { $inc: { revision: 1 } }, { session });
-        const previous = await collection.find({ _id: { $ne: META },
-          ...(keys ? { key: { $in: [...new Set(['version', 'users', ...keys])] } } : {}) }, { session }).toArray();
+        const previous = await rowsFor(keys, scope, session);
         const current = decodeProjectState(previous), next = await mutator(current);
-        if (next === current) return;
+        if (next === current && !scope) return;
         if (keys && Object.keys(next).some(key => !['version', 'users', ...keys].includes(key))) throw new Error('Project update exceeded its declared scope.');
         const encoded = encodeProjectState(next), old = new Map(previous.map(row => [row._id, row]));
+        // A scoped save must retain global ordering and cannot replace or delete
+        // records belonging to another recipient. The project lock covers this
+        // position allocation and the immutable append in the same transaction.
+        if (scope) {
+          const additions = [...encoded.values()].filter(row => row.key === 'statements' && row.kind === 'item' && !old.has(row._id));
+          let position = 0;
+          if (additions.length) {
+            const last = await collection.find({ key: 'statements', kind: 'item' }, { session, projection: { position: 1 } }).sort({ position: -1 }).limit(1).toArray();
+            position = (last[0]?.position ?? -1) + 1;
+          }
+          for (const row of encoded.values()) if (row.key === 'statements' && row.kind === 'item') row.position = old.get(row._id)?.position ?? position++;
+        }
         const changes = [];
         for (const [id, row] of encoded) {
           const before = old.get(id);
           if (!before || before.kind !== row.kind || before.position !== row.position || before.json !== row.json) changes.push({ replaceOne: { filter: { _id: id }, replacement: row, upsert: true } });
+          else if (row.statementScope && (before.summaryJson !== row.summaryJson || JSON.stringify(before.statementScope) !== JSON.stringify(row.statementScope))) {
+            changes.push({ updateOne: { filter: { _id: id }, update: { $set: { statementScope: row.statementScope, ...(row.summaryJson ? { summaryJson: row.summaryJson } : {}) } } } });
+          }
         }
         for (const id of old.keys()) if (!encoded.has(id)) changes.push({ deleteOne: { filter: { _id: id } } });
         if (changes.length) await collection.bulkWrite(changes, { session, ordered: true });

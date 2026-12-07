@@ -16,10 +16,10 @@ export function statementReadiness(statement) {
 export const statementStream = statement => [statement.division.id, statement.payee?.type || 'provider', statement.payee?.id || statement.provider.id, statement.cycle.id].join(':');
 export const statementPayee = statement => statement.payee || { type: 'provider', ...statement.provider };
 export function currentStatements(data, divisionId, cycleId) {
-  const latest = new Map();
+  const latest = new Map(), byId = new Map((data.statements || []).map(row => [row.id, row]));
   for (const statement of data.statements || []) if ((!divisionId || statement.division.id === divisionId) && (!cycleId || statement.cycle.id === cycleId)) latest.set(statementStream(statement), statement);
   for (const head of data.statementHeads || []) {
-    const statement = (data.statements || []).find(row => row.id === head.statementId);
+    const statement = byId.get(head.statementId);
     if (statement && (!divisionId || statement.division.id === divisionId) && (!cycleId || statement.cycle.id === cycleId)) latest.set(statementStream(statement), statement);
   }
   return [...latest.values()];
