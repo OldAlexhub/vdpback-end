@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPivitRecollection } from '../domain/pivit-recollection.js';
+const division = { id: '000000000000000000000013', code: 'DIV_13' };
+const cycle = { startDate: '2026-11-16', endDate: '2026-11-29' };
+const env = { COMPASS_API_URL: 'https://compass.example/api', FINANCE_PIVIT_SYNC_KEY: 'fixture-shared-key-at-least-32-characters' };
+
+test('recollection uses the existing Compass importer for the selected cycle, waits for publication and never calls Pivit directly', async () => {
+  const calls = [], phases = [], waits = [];
+  const source = createPivitRecollection({ env, wait: async value => waits.push(value), fetchImpl: async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => calls.length === 1 ? { ticket: 'fixture' } : { status: calls.length === 2 ? 'pending' : 'complete' } };
+  } });
+  await source.refresh(division, cycle, phase => phases.push(phase));
+  assert.equal(calls.length, 3); assert.deepEqual(waits, [3000]); assert.deepEqual(phases, ['pivit']);
+  assert.equal(calls[0].url, 'https://compass.example/api/integrations/finance/pivit-sync');
+  const body = JSON.parse(calls[0].options.body);
+  assert.equal(body.divisionId, division.id); assert.equal(body.dates.length, 14);
+  assert.equal(body.dates[0], cycle.startDate); assert.equal(body.dates.at(-1), cycle.endDate);
+  assert.equal(calls[0].options.redirect, 'error'); assert.ok(calls[0].options.signal);
+  await source.refresh({ ...division, code: 'DIV_5' }, cycle); assert.equal(calls.length, 3);
+});
+
+test('missing configuration, incomplete publication, outages and long collection stay explicit without leaking credentials', async () => {
+  await assert.rejects(createPivitRecollection({ env: {} }).refresh(division, cycle), /not connected/);
+  let count = 0;
+  const source = createPivitRecollection({ env, timeoutMs: 6000, wait: async () => {}, fetchImpl: async () => ({ ok: true,
+    json: async () => ++count === 1 ? { ticket: 'fixture' } : { status: 'pending' } }) });
+  await assert.rejects(source.refresh(division, cycle), /still pending/);
+  const failed = createPivitRecollection({ env, fetchImpl: async () => { throw new Error(env.FINANCE_PIVIT_SYNC_KEY); } });
+  await assert.rejects(failed.refresh(division, cycle), error => !error.message.includes(env.FINANCE_PIVIT_SYNC_KEY) && /could not be reached/.test(error.message));
+  const blocked = createPivitRecollection({ env, fetchImpl: async url => ({ ok: true, json: async () => url.endsWith('/status')
+    ? { status: 'failed', days: [{ date: '2026-11-18', status: 'blocked' }] } : { ticket: 'fixture' } }) });
+  await assert.rejects(blocked.refresh(division, cycle), /could not publish.*2026-11-18/);
+});

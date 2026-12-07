@@ -29,7 +29,7 @@ function requireStaff(request, response, next) {
   next();
 }
 
-export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, sourceSync, now = () => new Date() }) {
+export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, sourceSync, pivitRecollection, now = () => new Date() }) {
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   }
@@ -335,7 +335,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   app.get('/api/staff/divisions/:divisionId/operators/:recordId', requireStaff, warehouseRead('operator'));
   app.get('/api/staff/divisions/:divisionId/operators/:recordId/adjustments', requireStaff, warehouseRead('adjustments'));
 
-  registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, now });
+  registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now });
   registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo });
   app.use('/api', (request, response) => response.status(404).json({ message: 'API route not found.' }));
   app.use((error, request, response, next) => {

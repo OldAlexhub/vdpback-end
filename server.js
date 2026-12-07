@@ -16,6 +16,7 @@ import { runtimeConfig } from './runtime-config.js';
 import { createSourceSync } from './domain/source-sync.js';
 import { createWarehouseCompute } from './domain/warehouse-compute.js';
 import { startupStep, startBackgroundServices } from './startup.js';
+import { createPivitRecollection } from './domain/pivit-recollection.js';
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)), quiet: true });
 const resources = [];
@@ -60,7 +61,8 @@ async function start() {
     if (!await database.getSettings()) await database.initializeSettings(await loadIntroVideoConfig());
   });
   const sessionStore = database.sessionStore ? await startupStep('login sessions', () => database.sessionStore()) : undefined;
-  const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync });
+  const pivitRecollection = createPivitRecollection();
+  const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync, pivitRecollection });
   const initializeDivisionDefaults = async () => {
     const divisions = await divisionDirectory.listDivisions();
     const coreDivision = divisions.find(row => row.code === 'DIV_13');

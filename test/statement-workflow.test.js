@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { once } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
 import { openProjectDatabase } from '../db/project-database.js';
@@ -134,6 +135,7 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
       ['/statement-reviews', 'statements.review', { statementId: 'missing' }],
       ['/statement-releases', 'statements.release', { entries: [{ statementId: 'missing', reviewId: 'missing' }] }],
       ['/statement-questions/missing/replies', 'statements.respond', { expectedVersion: 1, message: 'Fixture reply' }],
+      ['/statement-runs', 'statements.review', { cycleId: cycle.id, refresh: true, statementId: 'missing' }],
     ]) assert.equal((await post(base + route, body, employee)).status, scope === division.id && permissions.includes(permission) ? 404 : 403, username + route);
   }
   assert.equal((await post(base + '/statement-releases', { entries: [null] })).status, 400);
@@ -193,6 +195,83 @@ test('automatic drafts coalesce, retain unchanged versions, preserve releases an
   cents = 10000; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
   assert.equal((await database.listStatements(division.id)).length, 2);
+});
+
+test('manual VDP sync queues a fresh scoped calculation behind automation, coalesces clicks and retains saved versions on failure', async t => {
+  const { database } = await fixture(t);
+  const original = await database.saveStatement(statement(), actor, now);
+  const untouched = await database.saveStatement(statement(other), actor, now);
+  const scope = new AsyncLocalStorage();
+  let unblock, entered, freshCalls = 0, refreshCalls = 0, failSource = false, recollections = 0, pivitFailed = false;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const reads = [];
+  const warehouse = {
+    refresh() { refreshCalls++; },
+    directory: async () => ({ providers: [provider, other] }),
+    statement: async (divisionId, providerId, period) => {
+      const fresh = scope.getStore() === true;
+      reads.push({ divisionId, providerId, period, fresh });
+      if (!fresh) { entered(); await gate; }
+      if (fresh && failSource) throw new Error('private source details');
+      return data(providerId === provider.id ? provider : other, fresh ? 12000 : 10000);
+    },
+  };
+  const app = createApp({ database, warehouse, sourceSync: { fresh: action => { freshCalls++; assert.ok(recollections > freshCalls - 1); return scope.run(true, action); } },
+    pivitRecollection: { refresh: async (selectedDivision, selectedCycle, progress) => {
+      recollections++; assert.equal(selectedDivision.id, division.id); assert.equal(selectedCycle.id, cycle.id); progress('pivit');
+      if (pivitFailed) throw new Error('Pivit could not publish the refresh for 2026-11-18.');
+    } },
+    divisionDirectory: { listDivisions: async () => [division] }, sessionSecret: 'manual-sync-fixture-secret-very-long', now: () => now });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { unblock(); return new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`, base = `/api/staff/divisions/${division.id}`;
+  const login = await fetch(origin + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'accounting', password: 'fixture-password', role: 'staff' }) });
+  assert.equal(login.status, 200);
+  const headers = { Cookie: login.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
+  const post = body => fetch(origin + base + '/statement-runs', { method: 'POST', headers, body: JSON.stringify(body) });
+  const load = async () => (await fetch(origin + base + '/statement-queue?cycleId=' + cycle.id, { headers })).json();
+  async function finish(id) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const result = await load();
+      if (result.run.id === id && !result.run.running) return result;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('The sync did not complete.');
+  }
+  const automatic = app.locals.statementAutomation.tick(); await started;
+  const input = { cycleId: cycle.id, refresh: true, statementId: original.id };
+  const accepted = await post(input); assert.equal(accepted.status, 202);
+  const queued = (await accepted.json()).run;
+  assert.equal(queued.queued, true); assert.equal(queued.refreshing, true);
+  assert.equal((await (await post(input)).json()).run.id, queued.id);
+  assert.equal(freshCalls, 0);
+  unblock(); await automatic;
+  const completed = await finish(queued.id);
+  assert.equal(completed.run.total, 1); assert.equal(completed.run.changed, 1); assert.equal(completed.run.ready, 1);
+  assert.equal(freshCalls, 1); assert.equal(refreshCalls, 1);
+  assert.deepEqual(reads.filter(row => row.fresh), [{ divisionId: division.id, providerId: provider.id, period: { from: cycle.startDate, to: cycle.endDate }, fresh: true }]);
+  assert.equal(completed.rows.find(row => row.payee.id === other.id).readiness.amountCents, 10000);
+  assert.equal((await database.getStatement(division.id, untouched.id)).calculation.knownSubtotalCents, 10000);
+  assert.equal((await database.getStatement(division.id, original.id)).calculation.knownSubtotalCents, 10000);
+  const current = completed.rows.find(row => row.payee.id === provider.id);
+  assert.equal(current.readiness.amountCents, 12000);
+  const versionCount = (await database.listStatements(division.id)).length;
+  const unchangedRun = (await (await post(input)).json()).run;
+  const unchanged = await finish(unchangedRun.id);
+  assert.equal(unchanged.run.changed, 0); assert.equal(unchanged.run.unchanged, 1);
+  assert.equal((await database.listStatements(division.id)).length, versionCount);
+  failSource = true;
+  const failedRun = (await (await post(input)).json()).run;
+  const failed = await finish(failedRun.id);
+  assert.equal(failed.run.errors.length, 1); assert.ok(!JSON.stringify(failed.run).includes('private'));
+  assert.equal(failed.rows.find(row => row.payee.id === provider.id).id, current.id);
+  assert.equal((await post({ ...input, cycleId: 'VDP-2026-11-02' })).status, 404);
+  assert.equal((await post({ ...input, statementId: 'unknown' })).status, 404);
+  failSource = false; pivitFailed = true;
+  const pivitFailure = await finish((await (await post(input)).json()).run.id);
+  assert.match(pivitFailure.run.errors[0].message, /Pivit could not publish/);
+  assert.equal(pivitFailure.run.unchanged, 1, 'Published warehouse data still refreshes after an upstream collection failure.');
 });
 
 test('background worker starts immediately, coalesces slow jobs and drains before source shutdown', async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { untrustedCrossSite } from './auth/request-origin.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
@@ -9,7 +10,7 @@ import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
 
-export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, now }) {
+export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
   const runs = new Map();
   const freshReads = action => sourceSync ? sourceSync.fresh(action) : action();
   const base = '/api/staff/divisions/:divisionId';
@@ -50,40 +51,74 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
   }
   const runKey = (division, cycleId) => `${division.id}:${cycleId}`;
-  async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false) {
+  const savedSelection = saved => saved.selection || { providerId: saved.payee?.id || saved.provider.id, payeeType: saved.payee?.type || 'provider', cycleId: saved.cycle.id };
+  const sameSelection = (left, right) => !!left && !!right && left.providerId === right.providerId && left.payeeType === right.payeeType && (left.scheduleId || '') === (right.scheduleId || '');
+  const runSummary = run => run ? { id: run.id, running: run.running, queued: run.queued, refreshing: run.force, phase: run.phase, startedAt: run.startedAt, completedAt: run.completedAt,
+    total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, errors: run.errors } : null;
+  const runStatus = run => run ? { ...runSummary(run), completed: run.completed || [] } : null;
+  async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null) {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
     const key = runKey(division, cycleId), previous = runs.get(key);
-    if (previous?.running) return previous.promise;
-    if (!force && previous?.completedAt && +now() - Date.parse(previous.completedAt) < 60000) return;
-    const run = { running: true, startedAt: now().toISOString(), completedAt: null, errors: [], total: 0, processed: 0 };
+    if (previous?.running) {
+      if (!force) return previous;
+      // Coalesce fresh requests, but never let a cached calculation swallow a sync.
+      // At most one fresh run waits behind the active calculation for this cycle.
+      if (previous.force && previous.queued) {
+        if (!sameSelection(previous.selection, selection)) previous.selection = null;
+        return previous;
+      }
+      if (previous.force && (!previous.selection || sameSelection(previous.selection, selection))) return previous;
+    }
+    if (!force && previous?.completedAt && +now() - Date.parse(previous.completedAt) < 60000) return previous;
+    const run = { id: randomUUID(), running: true, queued: !!previous?.running, force, selection, startedAt: now().toISOString(), completedAt: null,
+      errors: [], total: 0, processed: 0, changed: 0, unchanged: 0, ready: 0, pending: 0, completed: previous?.completed || [] };
     runs.set(key, run);
-    // Explicit recalculation reads the latest source and updates only Finance's copy.
-    if (force) warehouse.refresh?.(division.id);
     const calculate = async () => {
       try {
+        // Explicit sync reads the latest source and updates only Finance's copy.
+        if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
-        const payees = directoryPayees(directory, division).filter(row => row.hasOperations);
+        const payees = directoryPayees(directory, division).filter(row => run.selection
+          ? row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider') : row.hasOperations);
+        if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
+        const before = await database.statementQueue(division.id, cycleId);
+        const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.id]));
         run.total = payees.length;
         for (const payee of payees) {
           try {
-            const statement = await preview({ providerId: payee.id, payeeType: payee.type, cycleId }, division);
-            await database.saveStatement(statement, actor, now());
+            const statement = await preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division);
+            const saved = await database.saveStatement(statement, actor, now());
+            if (heads.get(`${payee.type}:${payee.id}`) === saved.id) run.unchanged++; else run.changed++;
+            if (statementReadiness(saved).ready) run.ready++; else run.pending++;
           } catch (error) { run.errors.push({ payee: { id: payee.id, type: payee.type, name: payee.name }, message: error instanceof StatementError ? error.message : 'Source data could not be loaded. The previous VDP is retained.' }); }
           run.processed++;
         }
-      } catch { run.errors.push({ message: 'The warehouse is unavailable. Previously calculated VDPs are retained.' }); }
-      finally { run.running = false; run.completedAt = now().toISOString(); }
+      } catch (error) { run.errors.push({ message: error instanceof StatementError ? error.message : 'The warehouse is unavailable. Previously calculated VDPs are retained.' }); }
     };
-    run.promise = force ? freshReads(calculate) : calculate();
+    run.promise = (async () => {
+      if (previous?.running) await previous.promise;
+      if (previous) run.completed = [...(previous.completed || []), runSummary(previous)].slice(-4);
+      run.queued = false;
+      if (force && pivitRecollection && division.code === 'DIV_13') {
+        try {
+          const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
+          await pivitRecollection.refresh(division, cycle, phase => { run.phase = phase; });
+        } catch (error) { run.errors.push({ message: error.message }); }
+      }
+      run.phase = 'warehouse';
+      try { await (force ? freshReads(calculate) : calculate()); }
+      catch { run.errors.push({ message: 'Sync could not finish. Previously calculated VDPs are retained.' }); }
+      finally { run.running = false; run.completedAt = now().toISOString(); }
+    })();
     if (runs.size > 100) for (const [oldKey, old] of runs) if (!old.running && oldKey !== key) { runs.delete(oldKey); break; }
-    return run.promise;
+    return run;
   }
   async function freshStatement(division, statementId) {
     const saved = await database.getStatement(division.id, statementId);
     if (!saved) throw new StatementError('VDP not found.', 404);
     warehouse.refresh?.(division.id);
-    const selection = saved.selection || { providerId: saved.payee?.id || saved.provider.id, payeeType: saved.payee?.type || 'provider', cycleId: saved.cycle.id };
+    const selection = savedSelection(saved);
     const current = await preview(selection, division);
     await database.saveStatement(current, { id: 'statement-automation', displayName: 'Source verification' }, now());
     if (current.contentHash !== saved.contentHash) throw new StatementError('Source data or contract settings changed. A new draft is ready for accounting review.', 409);
@@ -96,7 +131,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       for (const division of divisions) {
         try {
           const cycles = await cyclesFor(division), latest = cycles.at(-1);
-          if (latest) await generate(division, latest.id);
+          if (latest) await (await generate(division, latest.id)).promise;
         } catch { /* A division outage must not prevent other divisions' drafts. */ }
       }
     },
@@ -105,15 +140,22 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (!request.is('application/json')) throw new StatementError('Send the selected cycle as JSON.');
     const cycleId = request.body?.cycleId;
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
-    void generate(division, cycleId, request.session.user, request.body.refresh === true).catch(() => {});
-    response.status(202).json({ accepted: true });
+    let selection = null;
+    if (request.body.statementId !== undefined) {
+      if (request.body.refresh !== true || typeof request.body.statementId !== 'string' || request.body.statementId.length > 150) throw new StatementError('Choose a saved VDP to sync.');
+      const saved = await database.getStatement(division.id, request.body.statementId);
+      if (!saved || saved.cycle.id !== cycleId) throw new StatementError('This VDP is not available in the selected division and cycle.', 404);
+      selection = savedSelection(saved);
+    }
+    const run = await generate(division, cycleId, request.session.user, request.body.refresh === true, selection);
+    response.status(202).json({ accepted: true, run: runStatus(run) });
   }));
   app.get(base + '/statement-queue', requireStaff, handle(async (request, response, division) => {
     const cycleId = request.query.cycleId;
     if (typeof cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(cycleId)) throw new StatementError('Choose a pay cycle.');
     await database.autoApproveStatements(now());
     const run = runs.get(runKey(division, cycleId));
-    response.json({ rows: await database.statementQueue(division.id, cycleId), run: run ? { running: run.running, completedAt: run.completedAt, total: run.total, processed: run.processed, errors: run.errors } : null });
+    response.json({ rows: await database.statementQueue(division.id, cycleId), run: runStatus(run) });
   }, false));
   app.post(base + '/statement-reviews', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send the reviewed VDP as JSON.');
