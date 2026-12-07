@@ -15,6 +15,7 @@ import { startStatementAutomation } from './domain/statement-automation.js';
 import { runtimeConfig } from './runtime-config.js';
 import { createSourceSync } from './domain/source-sync.js';
 import { createWarehouseCompute } from './domain/warehouse-compute.js';
+import { startupStep, startBackgroundServices } from './startup.js';
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)), quiet: true });
 const resources = [];
@@ -23,17 +24,19 @@ const closeResources = () => closing ||= (async () => { for (const resource of [
 
 async function start() {
   const runtime = runtimeConfig();
-  const database = await openProjectDatabase({ uri: process.env.MONGO_URL_PROJECT_DATABASE, databaseName: process.env.MONGO_PROJECT_DATABASE,
-    sourceUri: process.env.MONGO_URL_READ_ONLY, sourceDatabaseName: process.env.MONGO_READ_ONLY_DATABASE });
+  const database = await startupStep('Finance database', () => openProjectDatabase({ uri: process.env.MONGO_URL_PROJECT_DATABASE, databaseName: process.env.MONGO_PROJECT_DATABASE,
+    sourceUri: process.env.MONGO_URL_READ_ONLY, sourceDatabaseName: process.env.MONGO_READ_ONLY_DATABASE }));
   resources.push(database);
-  await database.seedStaff({
+  await startupStep('staff account', () => database.seedStaff({
     username: process.env.ADMIN_USERNAME || process.env.DEMO_STAFF_USERNAME,
     password: process.env.ADMIN_PASSWORD || process.env.DEMO_STAFF_PASSWORD,
-  });
+  }));
   const currentYear = Math.max(FIRST_SCHEDULE_YEAR, Number(currentCalendarDate().slice(0, 4)));
-  await database.getPayCycleSchedule(currentYear);
-  if (currentYear < LAST_SCHEDULE_YEAR) await database.getPayCycleSchedule(currentYear + 1);
-  const sourceSync = database.sourceSyncStore ? createSourceSync({ store: await database.sourceSyncStore() }) : null;
+  await startupStep('statement calendar', async () => {
+    await database.getPayCycleSchedule(currentYear);
+    if (currentYear < LAST_SCHEDULE_YEAR) await database.getPayCycleSchedule(currentYear + 1);
+  });
+  const sourceSync = database.sourceSyncStore ? createSourceSync({ store: await startupStep('project sync storage', () => database.sourceSyncStore()) }) : null;
   const sourceDirectory = createDivisionDirectory({
     uri: process.env.MONGO_URL_READ_ONLY,
     databaseName: process.env.MONGO_READ_ONLY_DATABASE,
@@ -53,22 +56,27 @@ async function start() {
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });
   // Import the old public .env values once. Settings in the project database
   // control the video after that; changes take effect without a restart.
-  if (!await database.getSettings()) await database.initializeSettings(await loadIntroVideoConfig());
-  const sessionStore = database.sessionStore ? await database.sessionStore() : undefined;
+  await startupStep('project settings', async () => {
+    if (!await database.getSettings()) await database.initializeSettings(await loadIntroVideoConfig());
+  });
+  const sessionStore = database.sessionStore ? await startupStep('login sessions', () => database.sessionStore()) : undefined;
   const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync });
-  try {
+  const initializeDivisionDefaults = async () => {
     const divisions = await divisionDirectory.listDivisions();
     const coreDivision = divisions.find(row => row.code === 'DIV_13');
     if (coreDivision) await database.initializeReviewedContractCore(coreDivision);
     const division = divisions.find((row) => row.code === 'DIV_5');
     if (division) await database.initializeFuelBenchmark(division);
-  } catch { console.warn('Reviewed contract/fuel setup is pending source availability. Existing settings are retained.'); }
+  };
   const { port, host } = runtime;
   let stopAutomation = async () => {};
   const server = app.listen(port, host, () => {
     console.log(`Compass Finance API listening on ${host}:${port} (${database.mode}).`);
-    sourceSync?.start();
-    stopAutomation = startStatementAutomation({ automation: app.locals.statementAutomation, database });
+    const background = startBackgroundServices({ initialize: initializeDivisionDefaults, start: () => {
+      sourceSync?.start();
+      return startStatementAutomation({ automation: app.locals.statementAutomation, database });
+    } });
+    stopAutomation = () => background.close();
     server.once('close', () => { void stopAutomation(); });
   });
   server.on('error', async () => {

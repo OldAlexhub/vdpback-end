@@ -66,7 +66,9 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
     // Initialization is confined to the dedicated project database.
     if (initialize) {
       stage = 'project initialization';
-      try { await collection.updateOne({ _id: META }, { $setOnInsert: { revision: 0 } }, { upsert: true }); }
+      // An already initialized deployment must not wait for another instance's
+      // project write lock merely to perform a no-op initialization update.
+      try { if (!await collection.findOne({ _id: META }, { projection: { _id: 1 } })) await collection.updateOne({ _id: META }, { $setOnInsert: { revision: 0 } }, { upsert: true }); }
       catch (error) { if (error.code !== 11000) throw error; }
       stage = 'project index';
       await collection.createIndex({ key: 1 });

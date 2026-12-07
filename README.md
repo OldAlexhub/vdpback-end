@@ -2,6 +2,8 @@
 
 Run `npm install`, then `npm run dev` from this directory. The local API listens on `http://127.0.0.1:4000`. Render production uses `0.0.0.0:$PORT`; see [Render deployment](../RENDER.md).
 
+Startup logs identify each required project-database, account, calendar, settings and session step, including a warning if a step takes more than 15 seconds. Existing project metadata and the initialized administrator are checked without taking the global write lock. The API opens its listener after those required checks; optional warehouse-dependent contract/fuel setup then runs before automatic statements. A slow warehouse cannot block sign-in or saved-statement access. Verify `/api/health` from an actual production-mode startup before describing a deployment fix as ready; build success and isolated query timings are insufficient.
+
 Configuration and local setup are documented in [the project README](../README.md). `server/.env.example` lists the supported settings. The fake project database is stored in `data/project-demo.json`; source divisions are read separately through `db/source-divisions.js`, using `MONGO_URL_READ_ONLY` and the explicit `MONGO_READ_ONLY_DATABASE` setting.
 
 Endpoints:

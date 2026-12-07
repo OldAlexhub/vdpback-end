@@ -89,6 +89,20 @@ test('account writes read only their scoped records and preserve statement and t
   await storage.close();
 });
 
+test('an initialized deployment starts without taking the busy project write lock or resetting the administrator', async () => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  await database.seedStaff({ username: 'accounting', password: 'fixture-password' });
+  const before = await storage.read(['users']), client = fake.createClient();
+  const guarded = { ...client, db(name) {
+    const db = client.db(name);
+    return { collection(name) { return { ...db.collection(name), async updateOne() { throw new Error('Another deployment holds the project write lock.'); } }; } };
+  } };
+  const replacement = await openMongoProjectState(config, { createClient: () => guarded });
+  await createProjectDatabase(replacement).seedStaff({ username: 'accounting', password: 'must-not-replace-password' });
+  assert.deepEqual(await replacement.read(['users']), before);
+  await replacement.close(); await storage.close();
+});
+
 test('statement queues and saves read only selected history, retain legacy snapshots and append in global order', async () => {
   const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
   const division = { id: 'division-13', code: 'DIV_13' }, provider = { id: 'same-id', name: 'Fixture Provider' };

@@ -186,6 +186,8 @@ export function createProjectDatabase(storage) {
       if (!normalizedUsername || !password) {
         throw new Error('Set ADMIN_USERNAME and ADMIN_PASSWORD (or the existing DEMO_STAFF settings) to initialize the staff account.');
       }
+      const initialized = (await read(['users'])).users.find(user => user.username === normalizedUsername && user.role === 'staff');
+      if (initialized?.owner) return;
       await updateData(async (current) => {
         const existing = current.users.find((user) => user.username === normalizedUsername && user.role === 'staff');
         if (existing) return existing.owner ? current : { ...current, users: current.users.map((user) => user.id === existing.id ? { ...user, owner: true, permissions: ALL_PERMISSIONS, divisionIds: null, active: true } : user) };
