@@ -1,5 +1,7 @@
 // Review never changes calculated money or resolves missing source evidence.
 // These destinations lead staff back to the existing settings/reporting tools.
+import { hasStatementData } from './statement-activity.js';
+
 export function statementReadiness(statement) {
   const gaps = (statement.calculation?.gaps || []).map(gap => ({ ...gap,
     destination: /^(contract_assignment|schedule_selection|dated_engine|core_rate|mileage_rate|contract_core|fuel_settings)/.test(gap.code) ? 'contracting'
@@ -10,7 +12,7 @@ export function statementReadiness(statement) {
   if (!statement.calculation) gaps.push({ code: 'legacy_calculation', message: 'Refresh this historical draft to calculate current source data.', category: 'Reported data', destination: 'statements' });
   const amountCents = statement.calculation?.knownSubtotalCents;
   if (!Number.isSafeInteger(amountCents)) gaps.push({ code: 'net_missing', message: 'A complete statement amount is not available.', category: 'Reported data', destination: 'assets' });
-  return { ready: gaps.length === 0, amountCents: Number.isSafeInteger(amountCents) ? amountCents : null, gaps };
+  return { ready: hasStatementData(statement) && gaps.length === 0, amountCents: Number.isSafeInteger(amountCents) ? amountCents : null, gaps };
 }
 
 export const statementStream = statement => [statement.division.id, statement.payee?.type || 'provider', statement.payee?.id || statement.provider.id, statement.cycle.id].join(':');

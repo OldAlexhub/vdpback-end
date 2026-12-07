@@ -17,6 +17,15 @@ const secret = 'production-fixture-session-secret-32-characters';
 function fakeMongo() {
   const tables = new Map(), calls = [], reads = []; let queue = Promise.resolve();
   const valueAt = (row, field) => field.split('.').reduce((value, key) => value?.[key], row);
+  const expression = (row, value) => {
+    if (typeof value === 'string' && value.startsWith('$')) return valueAt(row, value.slice(1));
+    if (!value || typeof value !== 'object') return value;
+    if (value.$and) return value.$and.every(item => !!expression(row, item));
+    if (value.$eq) return expression(row, value.$eq[0]) === expression(row, value.$eq[1]);
+    if (value.$cond) return expression(row, value.$cond[expression(row, value.$cond[0]) ? 1 : 2]);
+    if (value.$ifNull) return expression(row, value.$ifNull[0]) ?? expression(row, value.$ifNull[1]);
+    throw new Error('Unsupported fixture projection');
+  };
   const condition = (value, expected) => !expected || typeof expected !== 'object' ? value === expected : Object.entries(expected).every(([key, operand]) => {
     if (key === '$ne') return value !== operand;
     if (key === '$in') return operand.includes(value);
@@ -45,7 +54,7 @@ function fakeMongo() {
         if (limit) rows = rows.slice(0, limit);
         read.ids = rows.map(row => row._id);
         rows = rows.map(row => opts.projection ? Object.fromEntries(Object.entries(opts.projection).map(([key, value]) => [key,
-          value === 1 ? row[key] : value.$cond ? !!row[value.$cond[0].slice(1)] : value.$ifNull.map(field => row[field.slice(1)]).find(value => value !== undefined && value !== null)])) : row);
+          value === 1 ? row[key] : expression(row, value)])) : row);
         read.bytes = Buffer.byteLength(JSON.stringify(rows));
         return structuredClone(rows);
       } };
@@ -185,6 +194,32 @@ test('Mongo scoped reviews, releases, approvals and questions preserve history a
   assert.equal((await database.getStatement(division.id, first.id)).contentHash, 'one');
   assert.equal((await database.statementQueue(division.id, draft.cycle.id))[0].id, second.id);
   assert.equal((await storage.read()).statements.length, 2);
+  await storage.close();
+});
+
+test('empty-cycle drafts leave the actionable queue while real financial records and all saved history remain', async () => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  const division = { id: 'division-13', code: 'DIV_13' }, cycle = { id: 'VDP-2026-11-16' };
+  const empty = { id: 'empty', version: 1, createdAt: '2026-12-01', division, cycle, provider: { id: 'idle', name: 'Previously active' },
+    summary: { completedTrips: null }, operators: [], adjustments: [], calculation: { knownSubtotalCents: null, gaps: [{ code: 'no_activity', message: 'No activity.' }] } };
+  const working = { ...empty, id: 'working', provider: { id: 'working', name: 'Working' }, summary: { completedTrips: 1 },
+    calculation: { knownSubtotalCents: 2100, gaps: [{ code: 'tui_attendance', message: 'Pullin missing.', records: [{ dutyId: 'worked-duty', operatorId: 'operator' }] }] } };
+  const credit = { ...empty, id: 'credit', provider: { id: 'credit', name: 'Adjustment recipient' }, activity: { serviceRecords: 0 },
+    adjustments: [{ id: 'actual-bonus', amountCents: 5000, treatment: 'credit' }], calculation: { knownSubtotalCents: 5000, gaps: [] } };
+  await importProjectState(storage, { version: 1, users: [], statements: [empty, working, credit] });
+  const before = await storage.read(['statements']);
+  for (const row of fake.tables.get('compass_finance_state').values()) if (row.key === 'statements' && row.kind === 'item') {
+    row.summaryVersion = 1;
+    const summary = JSON.parse(row.summaryJson); delete summary.hasStatementData; row.summaryJson = JSON.stringify(summary);
+  }
+  const queue = await database.statementQueue(division.id, cycle.id);
+  assert.deepEqual(queue.map(row => row.id).sort(), ['credit', 'working']);
+  assert.equal(queue.find(row => row.id === 'working').readiness.gaps[0].records[0].dutyId, 'worked-duty');
+  assert.equal(queue.find(row => row.id === 'credit').readiness.amountCents, 5000);
+  assert.equal((await database.listStatements(division.id)).length, 3);
+  assert.deepEqual(await database.getStatement(division.id, empty.id), empty);
+  await assert.rejects(database.reviewStatement(division.id, { statementId: empty.id }, { id: 'staff' }), /no reported activity or financial record/);
+  assert.deepEqual(await storage.read(['statements']), before);
   await storage.close();
 });
 

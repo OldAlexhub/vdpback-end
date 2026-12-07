@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { hasStatementData } from '../domain/statement-activity.js';
+
+export const STATEMENT_SUMMARY_VERSION = 2;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -9,11 +12,11 @@ const objectId = (field, id) => `"${field}":\\{[^}]*"id":${escaped(id)}[,}]`;
 export function statementRecordMetadata(statement) {
   if (!statement?.division?.id || !statement?.cycle?.id) return {};
   const { id, version, status, createdAt, contentHash, division, provider, payee, cycle, calculation } = statement;
-  const summaryJson = JSON.stringify({ id, version, status, createdAt, contentHash, division, provider, payee, cycle,
+  const summaryJson = JSON.stringify({ id, version, status, createdAt, contentHash, division, provider, payee, cycle, hasStatementData: hasStatementData(statement),
     ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {
     statementScope: { divisionId: division.id, cycleId: cycle.id, payeeType: payee?.type || 'provider', payeeId: payee?.id || provider?.id },
-    ...(Buffer.byteLength(summaryJson) <= 64 * 1024 ? { summaryJson } : {}),
+    ...(Buffer.byteLength(summaryJson) <= 64 * 1024 ? { summaryJson, summaryVersion: STATEMENT_SUMMARY_VERSION } : {}),
   };
 }
 

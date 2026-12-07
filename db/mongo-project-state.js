@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { projectMongoStartupError } from './mongo-startup-error.js';
 import { createMongoSourceSyncStore } from './source-sync-store.js';
-import { statementRecordFilter, statementRecordMetadata } from './project-statement-records.js';
+import { statementRecordFilter, statementRecordMetadata, STATEMENT_SUMMARY_VERSION } from './project-statement-records.js';
 
 const META = '__compass_finance_state__';
 const empty = () => ({ version: 1, users: [] });
@@ -83,8 +83,9 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
       if (!scope) return collection.find(filter, { session }).toArray();
       const rows = await collection.find({ ...filter, $or: [{ key: { $ne: 'statements' } }, { kind: { $ne: 'item' } }] }, { session }).toArray();
       const selected = typeof scope === 'function' ? scope(decodeProjectState(rows)) : scope;
+      const hasSummary = { $and: [{ $eq: ['$summaryVersion', STATEMENT_SUMMARY_VERSION] }, { $ifNull: ['$summaryJson', false] }] };
       const statements = await collection.find({ key: 'statements', kind: 'item', ...statementRecordFilter(selected) },
-        { session, ...(summary ? { projection: { _id: 1, key: 1, kind: 1, position: 1, hasSummary: { $cond: ['$summaryJson', true, false] }, json: { $ifNull: ['$summaryJson', '$json'] } } } : {}) }).toArray();
+        { session, ...(summary ? { projection: { _id: 1, key: 1, kind: 1, position: 1, hasSummary, json: { $cond: [hasSummary, '$summaryJson', '$json'] } } } : {}) }).toArray();
       return [...rows, ...statements];
     }
     const read = (keys, scope, { summary = false } = {}) => transaction(async session => {
@@ -133,8 +134,8 @@ export async function openMongoProjectState(config, { createClient = (uri, opts)
         for (const [id, row] of encoded) {
           const before = old.get(id);
           if (!before || before.kind !== row.kind || before.position !== row.position || before.json !== row.json) changes.push({ replaceOne: { filter: { _id: id }, replacement: row, upsert: true } });
-          else if (row.statementScope && (before.summaryJson !== row.summaryJson || JSON.stringify(before.statementScope) !== JSON.stringify(row.statementScope))) {
-            changes.push({ updateOne: { filter: { _id: id }, update: { $set: { statementScope: row.statementScope, ...(row.summaryJson ? { summaryJson: row.summaryJson } : {}) } } } });
+          else if (row.statementScope && (before.summaryJson !== row.summaryJson || before.summaryVersion !== row.summaryVersion || JSON.stringify(before.statementScope) !== JSON.stringify(row.statementScope))) {
+            changes.push({ updateOne: { filter: { _id: id }, update: { $set: { statementScope: row.statementScope, ...(row.summaryJson ? { summaryJson: row.summaryJson, summaryVersion: row.summaryVersion } : {}) } } } });
           }
         }
         for (const id of old.keys()) if (!encoded.has(id)) changes.push({ deleteOne: { filter: { _id: id } } });

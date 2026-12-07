@@ -1,4 +1,5 @@
 import { payeeOwnsFact } from './payees.js';
+import { hasReportedService } from './statement-activity.js';
 
 const id = value => value == null ? null : String(value._id || value);
 const known = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -39,8 +40,8 @@ export function datedOrionOwner(snapshot, input, operatorId, on) {
     reports: [...new Set(rows.map(row => `${day(row.request_date)} / ${new Date(row.ingestion_date).toISOString()}`))] } };
 }
 
-// Keep the published schedule independently of trip facts: a zero-trip duty or
-// a sibling assignment without a performance component still has an obligation.
+// Keep published schedules as reference even when no service was reported.
+// Only a conflict affecting recorded work can become a VDP issue.
 export function publishedSchedules(raw, resolveOperator) {
   if (raw.division.type === 'uber') return [];
   const rows = new Map();
@@ -91,7 +92,10 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
   const resolveOperator = value => snapshot.operatorAliases?.[id(value)] || id(value);
   const all = snapshot.scheduledDuties || [];
   const rows = all.filter(inWeek).map(row => ({ ...row }));
-  const facts = snapshot.facts.filter(inWeek);
+  const facts = snapshot.facts.filter(row => inWeek(row) && hasReportedService(row));
+  const reported = facts.filter(row => payeeOwnsFact(payee, row));
+  const matchesReportedDuty = row => reported.some(fact => fact.date === row.date && (fact.dutyId && row.dutyId ? fact.dutyId === row.dutyId
+    : fact.runCutId && row.runCutId ? fact.runCutId === row.runCutId && fact.operatorId === row.operatorId : fact.operatorId === row.operatorId && fact.routeId === row.routeId));
   const relevant = row => payeeOwnsFact(payee, row) || (row.conflict && (payee.type === 'operator'
     ? row.operatorIds.includes(payee.id) && row.providerIds.some(provider => payee.sourceProviderIds.includes(provider))
     : row.providerIds.includes(payee.id)));
@@ -136,21 +140,20 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
     operatorId: row.operatorId, operatorName: snapshot.operators.find(operator => operator.id === row.operatorId)?.name || 'Unassigned operator', reason });
   for (const row of selected) {
     row.operatorName = snapshot.operators.find(operator => operator.id === row.operatorId)?.name || 'Unassigned operator';
-    if (row.reason) issue(row, row.reason);
-    else if (!known(row.hours)) issue(row, 'Scheduled revenue hours are missing from this duty.', false);
+    if (matchesReportedDuty(row)) {
+      if (row.reason) issue(row, row.reason);
+      else if (!known(row.hours)) issue(row, 'Scheduled revenue hours are missing from this duty.', false);
+    }
   }
   for (const fact of facts.filter(fact => payeeOwnsFact(payee, fact) && (includeAdditionalService || !fact.attendance?.isExtra) && fact.attendance?.status !== 'off')) {
     const matching = selected.filter(row => row.date === fact.date && (fact.dutyId && row.dutyId ? row.dutyId === fact.dutyId
       : fact.runCutId && row.runCutId ? fact.runCutId === row.runCutId && fact.operatorId === row.operatorId : row.operatorId === fact.operatorId && row.routeId === fact.routeId));
-    if (!matching.length) issue(fact, 'This operation has no matching published scheduled-hours record.');
-    else if (matching.some(row => row.providerId !== fact.providerId || row.operatorId !== fact.operatorId)) issue(fact, 'The operation and scheduled duty have different operator/provider assignments.');
+    if (matching.some(row => row.providerId !== fact.providerId || row.operatorId !== fact.operatorId)) issue(fact, 'The operation and scheduled duty have different operator/provider assignments.');
   }
-  if (!Array.isArray(inputs?.scheduledDays)) issue({ date: from }, 'The dated deployment feed is unavailable; unreported scheduled duties cannot be checked.');
-  if (!selected.length && !issues.length) issue({ date: from }, 'No dated scheduled duties are recorded for this payee and week.');
   const usable = selected.filter(row => !row.reason && known(row.hours));
   const missingAttendance = selected.filter(row => !row.reason).filter(row => !facts.some(fact => fact.date === row.date && fact.operatorId === row.operatorId
     && (fact.dutyId && row.dutyId ? fact.dutyId === row.dutyId : fact.runCutId && row.runCutId ? fact.runCutId === row.runCutId : fact.routeId === row.routeId)));
   return { hours: usable.length ? Math.round(usable.reduce((sum, row) => sum + row.hours, 0) * 1e6) / 1e6 : null,
-    historical: selected.length > 0 && !issues.length, attendanceComplete: selected.length > 0 && !issues.some(row => row.blocksAttendance), basis: 'Dated operations scheduled revenue hours', source: 'operations',
+    historical: selected.length > 0 && selected.every(row => !row.reason && known(row.hours)) && !issues.length, attendanceComplete: !issues.some(row => row.blocksAttendance), basis: 'Dated operations scheduled revenue hours', source: 'operations',
     rows: selected, issues, missingAttendance };
 }

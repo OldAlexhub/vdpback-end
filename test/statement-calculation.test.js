@@ -16,6 +16,36 @@ function calculate(facts, terms, inputs = null, type = 'standard', finance = nul
   return calculateStatement(providerStatementData(snapshot, providerId, financial), snapshot, inputs, terms);
 }
 
+test('no reported service does not create missing-data errors or payable operator rows', () => {
+  for (const facts of [[], [fact({ completedTrips: 0, revenueHours: 0, serviceHours: 0, hasTripData: true })]]) {
+    const result = calculate(facts, [term('div13-provider')], null, 'standard', null, 'DIV_13');
+    assert.equal(result.calculation.status, 'no_activity');
+    assert.deepEqual(result.calculation.gaps, []);
+    assert.deepEqual(result.calculation.lines, []);
+    assert.deepEqual(result.operators, []);
+    assert.deepEqual(result.daily, []);
+    assert.equal(result.activity.serviceRecords, 0);
+  }
+  const normal = calculate([fact()], [term('div3-provider')]);
+  const withIdle = calculate([fact(), fact({ id: 'idle', date: '2026-11-23', operatorId: 'idle', completedTrips: 0, revenueHours: 0, serviceHours: 0 })], [term('div3-provider')]);
+  assert.equal(withIdle.calculation.knownSubtotalCents, normal.calculation.knownSubtotalCents);
+  assert.deepEqual(withIdle.calculation.gaps, normal.calculation.gaps);
+});
+
+test('actual financial records remain reportable without trips, but unused roster identities do not create financial gaps', () => {
+  const empty = { status: 'available', operators: [{ operatorId: 'idle', identityLinked: false, review: {}, rows: [] }] };
+  const normal = calculate([fact()], [term('div3-provider')], null, 'standard', empty);
+  assert.equal(normal.financial.missingIdentity, 0); assert.equal(normal.financial.sourceReview, 0);
+  assert.ok(!normal.calculation.gaps.some(row => row.code === 'financial_review'));
+  const financial = { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [
+    { id: 'bonus-1', source: 'Orion', reference: 'bonus-1', date: period.from, amountCents: 5000, treatment: 'credit', category: 'bonuses' },
+  ] }] };
+  const result = calculate([], [], null, 'standard', financial, 'DIV_13');
+  assert.equal(result.calculation.estimatedCoreCents, 0);
+  assert.ok(!result.calculation.gaps.some(row => /contract|schedule|no_activity|tui/.test(row.code)));
+  assert.equal(result.calculation.gaps.find(row => row.code === 'financial_ownership').records[0].reference, 'bonus-1');
+});
+
 test('dated hourly estimates reconcile operator/day/week and do not assume incentives or final payment', () => {
   const before = term('div3-provider'), after = term('div3-provider');
   before.through = '2026-11-22'; after.from = '2026-11-23'; after.schedule.revisionId = 'new';

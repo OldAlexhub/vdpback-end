@@ -9,6 +9,7 @@ import { payeeOwnsFact } from './payees.js';
 import { calculateLeases } from './lease-calculation.js';
 import { operationsCommitment } from './operations-commitment.js';
 import { coreSettings, weeklyContractCore } from './contract-core.js';
+import { hasReportedService, hasStatementData } from './statement-activity.js';
 
 export function multiplyCents(rate, quantity) {
   if (!Number.isSafeInteger(rate) || rate < 0 || !known(quantity) || !Number.isSafeInteger(Math.round(quantity * 1e6))) return null;
@@ -29,18 +30,14 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const providerId = data.provider.id, uber = snapshot.division.type === 'uber';
   const payee = data.payee || { type: 'provider', id: providerId };
   const includeAdditionalService = snapshot.division.code === 'DIV_13';
-  const facts = snapshot.facts.filter((row) => payeeOwnsFact(payee, row));
+  const facts = snapshot.facts.filter((row) => payeeOwnsFact(payee, row) && hasReportedService(row));
+  const activeTerms = terms.filter(segment => facts.some(fact => segment.from <= fact.date && segment.through >= fact.date));
   const tuiApplicable = terms.some((segment) => tuiActive(segment.schedule));
   const commitments = data.weekly.map(week => !uber && Array.isArray(snapshot.scheduledDuties)
     ? operationsCommitment(snapshot, inputs, payee, week.from, week.to, leaseInput)
     : payee.type === 'operator' ? { hours: null, historical: false, basis: 'Individual contracted hours not established; group targets are not allocated to operators' }
       : weeklyCommitment(inputs, providerId, week.from));
-  const unreportedDuties = commitments.flatMap(commitment => commitment.missingAttendance || []).map(row => ({
-    id: `schedule:${row.key}`, date: row.date, dutyId: row.dutyId, operatorId: row.operatorId, providerId: row.providerId,
-    route: row.route, routeType: row.routeType, source: 'deployment', completedTrips: row.closed ? 0 : null,
-    attendance: { scheduledStartTime: row.startTime, scheduledEndTime: row.endTime, isExtra: row.isExtra, status: row.status, serviceHoursBasis: row.closed ? 'cancelled' : null },
-  }));
-  const tuiRows = buildTuiRows([...facts, ...unreportedDuties].filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
+  const tuiRows = buildTuiRows(facts.filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
     .map(fact => uber ? fact : { ...fact, includeAdditionalService, contractCore: coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule),
       contractRoute: snapshot.routes?.find(route => String(route._id || route.id) === fact.routeId)?.code || fact.route }), snapshot.division.timezone);
   const mileageFor = createMileageReader(inputs, snapshot);
@@ -55,9 +52,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     gaps.set(code, { code, message, action, count: (previous?.count || 0) + count,
       records: [...new Map([...(previous?.records || []), ...details].map(row => [JSON.stringify(row), row])).values()] });
   };
-  if (!inputs && terms.some(({ schedule }) => ['distance', 'online hour'].includes(engineFields(schedule).rules.model) || tuiActive(schedule))) gap('calculation_source', 'Additional calculation inputs could not be loaded.', 'Restore the warehouse calculation feed. Existing service activity remains available.');
-  if (!terms.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
-  else for (const term of terms) {
+  if (!terms.length && facts.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
+  else for (const term of activeTerms) {
     const missing = [term.schedule.scope !== payee.type ? 'Schedule A rates' : null,
       term.agreement?.scope !== payee.type || term.agreement?.revisionId === 'original' ? 'service agreement terms' : null].filter(Boolean);
     if (missing.length) gap('contract_assignment', 'Payee terms are incomplete for these dates.', 'Open profile setup and complete the specified terms for the affected dates.', 1,
@@ -65,14 +61,13 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   }
   const uncovered = facts.filter((fact) => !terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date));
   if (terms.length && uncovered.length) gap('dated_engine', 'Some activity predates the available engine settings.', 'Choose the correct earlier engine. A later rate version is never applied retroactively.', uncovered.length, uncovered.map(row => record(row, { reason: 'No dated rate version covers this service date.' })));
-  if (!facts.length) gap('no_activity', 'No provider-attributed activity is reported for this cycle.', 'Check the selected cycle and dated activity assignments. Missing activity is not a zero-dollar statement.');
   if (data.unassignedActivity) gap('operator_assignment', 'Some provider activity has no matched operator.', 'Resolve dated operator identity in the warehouse; provider-attributed totals remain included.', data.unassignedActivity, facts.filter(fact => !snapshot.operators.some(op => op.id === fact.operatorId)).map(row => record(row, { reason: 'The dated duty has no resolved operator identity.' })));
   const weekly = data.weekly.map((week, index) => {
     const hours = observedHours(facts.filter((row) => row.date >= week.from && row.date <= week.to), uber);
     const { missingAttendance, ...operationsSchedule } = commitments[index];
     const tui = summarizeTui(tuiRows.filter((row) => row.date >= week.from && row.date <= week.to));
     const weekTerms = terms.filter((segment) => segment.from <= week.to && segment.through >= week.from);
-    const weekTui = weekTerms.some((segment) => tuiActive(segment.schedule));
+    const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
     const contractCore = !uber && weekTui ? weeklyContractCore(terms, week.from, week.to) : null;
     const commitment = contractCore || operationsSchedule;
     if (contractCore?.reason) gap('contract_core', contractCore.reason, 'Fill the contracted weekly core hours and route incentive windows in the profile Schedule A. Operations revenue hours cannot replace the contract target.', 1, [record(week, { field: 'Weekly core hours / incentive windows', reason: contractCore.reason })]);
@@ -189,7 +184,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       fuelPotentialCents: rateFor(schedule, 'fuel', 'completed trip') !== null && ['trip', 'distance'].includes(unit) ? multiplyCents(rateFor(schedule, 'fuel', 'completed trip'), quantity) : null,
       basis: unit === 'distance' ? 'Completed trips with available mileage bands' : unit === 'trip' ? 'Reported completed trips' : hours.basis });
   }
-  for (const { schedule } of terms) {
+  for (const { schedule } of activeTerms) {
     if (tuiActive(schedule) && (uber || engineFields(schedule).tui.method !== 'distance_bands')) gap('incentive_eligibility', 'This incentive method still needs structured eligibility rules and the required reported inputs.', 'Configure the applicable contract thresholds and source evidence before this incentive can be calculated. Accounting cannot override the amount.');
     if (uber) gap('uber_qualification', 'Online hours alone do not establish the contract’s service window, area or authorization conditions.', 'Validate the division-specific Uber requirements before converting the hourly estimate into guaranteed pay.');
     else if (engineFields(schedule).rules.model === 'hour') gap('hour_qualification', 'The hourly estimate uses reported revenue hours.', 'Reconcile contract-available hours, pauses / breaks and authorized excess or bonus work.');
@@ -207,7 +202,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   if (earnings?.totals.some((row) => row.provisional)) gap('uber_earnings_provisional', 'Some reported Uber earnings come from provisional batches.', 'Refresh after the source reports are complete. These earnings remain reference amounts outside the subtotal.');
   if (earnings?.totals.some((row) => row.currency === 'Unreported')) gap('uber_currency', 'Uber earnings reports do not identify a currency.', 'Confirm the report currency. These amounts are shown separately and excluded from USD totals.');
   if (earnings?.unresolved) gap('uber_earnings_identity', 'Some Uber earnings have conflicting or incomplete transaction evidence.', 'Resolve excluded source earnings records.', earnings.unresolved);
-  const estimatedCoreCents = sumKnown(lines, 'amountCents');
+  const estimatedCoreCents = facts.length ? sumKnown(lines, 'amountCents') : 0;
   const fuel = calculateFuel({ facts, terms, prices: fuelPrices, adjustments: data.adjustments, financialAvailable: data.financial.status === 'available', gap });
   const earnedIncentiveCents = sumKnown(lines, 'earnedIncentiveCents');
   if (earnedIncentiveCents === null && lines.some(line => Number.isSafeInteger(line.earnedIncentiveCents))) gap('amount_overflow', 'The incentive total exceeds supported monetary precision.', 'Review the reported quantities and dated tier rates.');
@@ -215,8 +210,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const summarize = (selected) => ({ estimatedCoreCents: sumKnown(selected, 'amountCents'), earnedIncentiveCents: sumKnown(selected, 'earnedIncentiveCents'),
     incentiveComplete: selected.length > 0 && selected.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
     maximumTopUpCents: sumKnown(selected, 'maximumTopUpCents'), missingMiles: selected.reduce((sum, row) => sum + row.missingMiles, 0) });
-  const operators = data.operators.map((row) => ({ ...row, calculation: summarize(lines.filter((line) => line.operatorId === row.id)), hours: observedHours(facts.filter((fact) => fact.operatorId === row.id), uber), tui: summarizeTui(tuiRows.filter((fact) => fact.operatorId === row.id)) }));
-  const daily = data.daily.map((row) => ({ ...row, calculation: summarize(lines.filter((line) => line.date === row.date)), hours: observedHours(facts.filter((fact) => fact.date === row.date), uber), tui: summarizeTui(tuiRows.filter((fact) => fact.date === row.date)) }));
+  const operators = data.operators.filter(row => facts.some(fact => fact.operatorId === row.id) || data.adjustments.some(item => item.operatorId === row.id)).map((row) => ({ ...row, calculation: summarize(lines.filter((line) => line.operatorId === row.id)), hours: observedHours(facts.filter((fact) => fact.operatorId === row.id), uber), tui: summarizeTui(tuiRows.filter((fact) => fact.operatorId === row.id)) }));
+  const daily = data.daily.filter(row => facts.some(fact => fact.date === row.date)).map((row) => ({ ...row, calculation: summarize(lines.filter((line) => line.date === row.date)), hours: observedHours(facts.filter((fact) => fact.date === row.date), uber), tui: summarizeTui(tuiRows.filter((fact) => fact.date === row.date)) }));
   const enrichedWeekly = weekly.map((week) => {
     const selected = lines.filter(line => line.date >= week.from && line.date <= week.to);
     const tiers = [...new Set(selected.filter(line => line.earnedIncentiveCents !== null).map(line => line.attainedTier).filter(value => value !== null))];
@@ -230,10 +225,10 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (!current) grouped.set(key, { ...line });
     else { current.quantity += line.quantity; current.amountCents += line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
-  return { ...data, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
+  const result = { ...data, activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: 10, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1' } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: 11, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1' } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,
@@ -241,4 +236,6 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       tui: tuiApplicable ? { ...summarizeTui(tuiRows), rows: tuiRows.map(({ intervals, loggedIntervals, outsideIntervals, breakIntervals, ...row }) => ({ ...row, operatorName: snapshot.operators.find((operator) => operator.id === row.operatorId)?.name || 'Unmatched operator' })) } : null,
       basis: 'Draft calculation from reported activity, selected dated rates and supported Orion lease deductions. Estimates exclude unverified incentives, unresolved lease charges, expense treatment and other identified gaps.' },
   };
+  if (!hasStatementData(result)) result.calculation = { ...result.calculation, status: 'no_activity', gaps: [] };
+  return result;
 }

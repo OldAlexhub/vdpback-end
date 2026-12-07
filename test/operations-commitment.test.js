@@ -96,7 +96,8 @@ test('confirmed dated cancellations retain their target and exact dated Orion ow
   const unavailable = commitment(snap, inputs([scheduled()]));
   assert.equal(unavailable.hours, 8);
   assert.equal(unavailable.historical, false);
-  assert.match(unavailable.issues[0].reason, /provider assignment is missing/);
+  assert.match(unavailable.rows[1].reason, /provider assignment is missing/);
+  assert.equal(unavailable.issues.length, 0, 'an unworked planned duty is not a VDP error');
 });
 
 test('Orion history respects effective report days, newest imports, provider moves, division and identity conflicts', () => {
@@ -115,13 +116,14 @@ test('Orion history respects effective report days, newest imports, provider mov
   assert.equal(commitment(snap, days, payee, ambiguous).historical, false);
 });
 
-test('actual-reconciled deployment hours never replace a missing planned baseline; missing feed stays explicit', () => {
+test('unreported schedules retain unknown baseline values without creating VDP errors', () => {
   const snap = snapshot([entry()]);
   const result = commitment(snap, inputs([scheduled({ revenueHours: 20, actualReconciliation: { provider: 'provider', operator: 'operator' } })]));
   assert.equal(result.hours, 8);
   assert.equal(result.historical, false);
-  assert.match(result.issues[0].reason, /Scheduled revenue hours/);
-  assert.match(commitment(snap, null).issues[0].reason, /deployment feed is unavailable/);
+  assert.equal(result.rows[1].hours, null);
+  assert.equal(result.issues.length, 0);
+  assert.equal(commitment(snap, null).issues.length, 0);
 });
 
 test('a published master duty matches operations even if only operations retained the dated duty ID', () => {
@@ -145,8 +147,15 @@ test('statement attainment uses dated schedule and clipped attendance; cancellat
   assert.equal(result.calculation.tui.outsideHours, 1);
   assert.ok(!result.calculation.gaps.some(row => ['contract_hours', 'historical_commitment'].includes(row.code)));
   const missing = calculateStatement(data, snap, inputs([scheduled({ disposition: null })]), terms, [], ownership());
-  assert.equal(missing.weekly[0].attainment, null);
-  assert.equal(missing.calculation.tui.missingRecords, 1);
+  assert.equal(missing.weekly[0].attainment, .5);
+  assert.equal(missing.calculation.tui.missingRecords, 0);
+  assert.equal(missing.calculation.tui.rows.some(row => row.factId.startsWith('schedule:')), false);
+  // Missing clocks on an actual performed duty still block its TUI calculation.
+  snap.facts[0].attendance.actualEndAt = null;
+  const incomplete = calculateStatement(data, snap, inputs([]), terms, [], ownership());
+  assert.equal(incomplete.weekly[0].attainment, null);
+  assert.equal(incomplete.calculation.tui.missingRecords, 1);
+  assert.ok(incomplete.calculation.gaps.some(row => row.code === 'tui_attendance' && row.records[0].dutyId === 'duty'));
 });
 
 test('TUI uses the signed weekly core target once, never the revenue-hour factor or number of operators', () => {

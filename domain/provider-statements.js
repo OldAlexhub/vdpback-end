@@ -3,6 +3,7 @@ import { summarizePerformance } from './warehouse-performance.js';
 import { calculationEngineView } from './calculation-engine.js';
 import { payeeOwnsFact } from './payees.js';
 import { datedOrionOwner } from './operations-commitment.js';
+import { hasReportedService } from './statement-activity.js';
 
 export class StatementError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -110,11 +111,11 @@ export function providerStatementData(data, providerId, financial = { status: 'u
       ...(payee.type === 'operator' ? { sourceProviderIds: [...new Set([...(payee.sourceProviderIds || []), ...facts.map((row) => row.providerId)])].sort() } : {}) } } : {}), summary: summarizePerformance(facts, events), operators, daily, weekly, adjustments,
     financial: { status: financial.status, ownershipReview, sourceReview, ownershipRecords, reviewRecords: [...reviewRecords.values()],
       uberTollSourceAvailable: financial.operators.some((row) => row.uberTollSourceAvailable),
-      missingIdentity: financial.operators.filter((row) => !row.identityLinked).length },
+      missingIdentity: financial.operators.filter((row) => !row.identityLinked && (row.rows?.length || row.reviewRecords?.length)).length },
     totals: { grossCents: null, creditsCents: sum((row) => row.treatment === 'credit'),
       deductionsCents: sum((row) => row.treatment === 'deduction'), tollExpensesCents: sum((row) => row.category === 'tolls' && row.treatment === 'expense'),
       otherExpensesCents: sum((row) => row.category !== 'tolls' && row.treatment === 'expense'), leaseCents: null, netCents: null },
-    unassignedActivity: facts.filter((row) => !operators.some((operator) => operator.id === row.operatorId)).length,
+    unassignedActivity: facts.filter((row) => hasReportedService(row) && !operators.some((operator) => operator.id === row.operatorId)).length,
   };
 }
 

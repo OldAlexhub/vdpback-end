@@ -4,6 +4,7 @@ import { retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
 import { isIndependentGroup } from '../domain/payees.js';
+import { hasStatementData } from '../domain/statement-activity.js';
 
 const fail = (message, status = 400) => { throw new StatementError(message, status); };
 const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
@@ -60,7 +61,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     },
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
-      return currentStatements(data, divisionId, cycleId).map(statement => {
+      return currentStatements(data, divisionId, cycleId).filter(statement => hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement))).map(statement => {
         const stream = statementStream(statement), review = reviewFor(data, statement.id), release = releaseFor(data, stream);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
@@ -78,6 +79,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
         if (Object.keys(input || {}).some(key => !['statementId', 'contentHash'].includes(key))) fail('Accounting review does not accept manual amounts or corrections.');
         const statement = getStatement(data, divisionId, input?.statementId);
         assertCurrent(data, statement);
+        if (!hasStatementData(statement)) fail('There is no reported activity or financial record to include in a VDP for this cycle.', 409);
         if (statement.contentHash !== input.contentHash) fail('This calculation changed. Refresh before reviewing.', 409);
         const readiness = statementReadiness(statement);
         if (!readiness.ready) fail('Resolve the reported calculation gaps and refresh before marking this VDP reviewed.', 409);
