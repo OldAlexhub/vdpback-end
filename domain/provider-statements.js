@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { summarizePerformance } from './warehouse-performance.js';
 import { calculationEngineView } from './calculation-engine.js';
 import { payeeOwnsFact } from './payees.js';
+import { datedOrionOwner } from './operations-commitment.js';
 
 export class StatementError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -17,12 +18,12 @@ export function financialRecordsForOperator(raw, data, history, identities, oper
   const usedVehicles = new Set(data.facts.filter((fact) => fact.operatorId === operatorId).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
   const vehicleSources = new Set(identities.filter((link) => link.kind === 'vehicle' && link.profiles.some((profile) => usedVehicles.has(profile.entityId))).map((link) => key(link.sourceId)));
   const orionIds = new Set((raw.orion || []).filter((row) => operatorSources.has(key(row.referenceOperatorId)) || operatorSources.has(key(row.operatorId))).map((row) => key(row.id)));
-  const transactions = new Set((raw.tolls || []).filter((row) => vehicleSources.has(key(row.fleet_id))).map((row) => key(row.transaction_number)));
+  const transactions = new Set((raw.tolls || []).filter((row) => vehicleSources.has(key(row.fleet_id)) || row.candidate_vehicle_ids?.some(id => usedVehicles.has(id))).map((row) => key(row.transaction_number)));
   const driverIds = new Set(history.facts.filter((fact) => fact.operatorId === operatorId && fact.uberDriverUuid).map((fact) => key(fact.uberDriverUuid)));
   return { ...raw,
     orion: (raw.orion || []).filter((row) => orionIds.has(key(row.id))),
     tolls: (raw.tolls || []).filter((row) => transactions.has(key(row.transaction_number))),
-    fastrak: (raw.fastrak || []).filter((row) => vehicleSources.has(key(row.fleet_id))),
+    fastrak: (raw.fastrak || []).filter((row) => vehicleSources.has(key(row.fleet_id)) || row.candidate_vehicle_ids?.some(id=>usedVehicles.has(id))),
     uberTolls: (raw.uberTolls || []).filter((row) => driverIds.has(key(row.driver_uuid))),
   };
 }
@@ -35,7 +36,7 @@ export function financialProvider(facts, operatorId, row) {
   return owners.size === 1 && !owners.has(null) && !owners.has(undefined) && !owners.has('') ? [...owners][0] : null;
 }
 
-export function providerStatementData(data, providerId, financial = { status: 'unavailable', operators: [] }, selectedPayee = null) {
+export function providerStatementData(data, providerId, financial = { status: 'unavailable', operators: [] }, selectedPayee = null, ownershipInput = null) {
   const provider = selectedPayee || data.providers.find((row) => row.id === providerId);
   if (!provider) return null;
   const payee = selectedPayee || { type: 'provider', id: providerId, name: provider.name };
@@ -52,21 +53,40 @@ export function providerStatementData(data, providerId, financial = { status: 'u
     return { from, to, summary: summaryFor(from, to), contractedHours: null, qualifyingHours: null, attainment: null, tier: null };
   });
   let ownershipReview = 0, sourceReview = 0;
-  const candidates = [];
+  const candidates = [], ownershipRecords = [], reviewRecords = new Map();
   for (const result of financial.operators) {
     sourceReview += Object.values(result.review || {}).reduce((total, count) => total + (Number.isInteger(count) ? count : 0), 0);
+    const operatorName = data.operators.find(item => item.id === result.operatorId)?.name || 'Operator';
+    for (const row of result.reviewRecords || []) {
+      if (row.candidateVehicleIds?.length) {
+        const possibleActivity = data.facts.filter(fact => fact.date === row.date && [fact.vehicleId,...(fact.vehicleIds || [])].some(id => row.candidateVehicleIds.includes(id)));
+        if (possibleActivity.length && !possibleActivity.some(fact => payeeOwnsFact(payee,fact))) { sourceReview--; continue; }
+      }
+      if (reviewRecords.has(row.id)) sourceReview--;
+      else reviewRecords.set(row.id, { ...row, operatorId: result.operatorId, operatorName });
+    }
     for (const row of result.rows) {
-      const owner = financialProvider(data.facts, result.operatorId, row);
+      const dated = data.facts.filter(fact => fact.operatorId === result.operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
+      // Posting dates may fall on a non-working day. Only a point-date Orion
+      // entry can use its dated operator history; never infer from today's
+      // roster, override conflicting duty ownership, or split period credits.
+      const historical = payee.type === 'provider' && !dated.length && row.source === 'Orion' && !row.periodStart && !row.periodEnd
+        ? datedOrionOwner(data, ownershipInput, result.operatorId, row.date) : null;
+      const owner = financialProvider(data.facts, result.operatorId, row) || (data.providers.some(provider => provider.id === historical?.providerId) ? historical.providerId : null);
+      const unresolved = () => {
+        ownershipReview++;
+        ownershipRecords.push({ ...row, operatorId: result.operatorId, operatorName,
+          reason: dated.length ? 'Conflicting provider assignments cover this adjustment date or report period.' : 'No dated provider assignment could be confirmed for this adjustment date.' });
+      };
       if (payee.type === 'operator') {
         if (result.operatorId !== payee.id) continue;
-        const dated = data.facts.filter((fact) => fact.operatorId === result.operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
-        if (!dated.length || !dated.every((fact) => payeeOwnsFact(payee, fact))) { ownershipReview++; continue; }
+        if (!dated.length || !dated.every((fact) => payeeOwnsFact(payee, fact))) { unresolved(); continue; }
       } else {
-        if (!owner) { ownershipReview++; continue; }
+        if (!owner) { unresolved(); continue; }
         if (owner !== providerId) continue;
       }
-      const operator = data.operators.find((item) => item.id === result.operatorId);
-      candidates.push({ ...row, operatorId: result.operatorId, operatorName: operator?.name || 'Operator' });
+      candidates.push({ ...row, operatorId: result.operatorId, operatorName,
+        ...(historical ? { ownershipEvidence: historical.ownershipEvidence } : {}) });
     }
   }
   const grouped = new Map();
@@ -88,7 +108,7 @@ export function providerStatementData(data, providerId, financial = { status: 'u
   return {
     provider: { id: provider.id, name: provider.name }, ...(selectedPayee ? { payee: { type: payee.type, id: payee.id, name: payee.name,
       ...(payee.type === 'operator' ? { sourceProviderIds: [...new Set([...(payee.sourceProviderIds || []), ...facts.map((row) => row.providerId)])].sort() } : {}) } } : {}), summary: summarizePerformance(facts, events), operators, daily, weekly, adjustments,
-    financial: { status: financial.status, ownershipReview, sourceReview,
+    financial: { status: financial.status, ownershipReview, sourceReview, ownershipRecords, reviewRecords: [...reviewRecords.values()],
       uberTollSourceAvailable: financial.operators.some((row) => row.uberTollSourceAvailable),
       missingIdentity: financial.operators.filter((row) => !row.identityLinked).length },
     totals: { grossCents: null, creditsCents: sum((row) => row.treatment === 'credit'),

@@ -11,7 +11,7 @@ const regionCodes = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 8: 'OH', 10: 
 
 // Unworked deployment duties need dated ownership too. Reuse the existing
 // projected Orion histories and exact source links, never today's roster owner.
-function orionOwner(snapshot, input, operatorId, on) {
+export function datedOrionOwner(snapshot, input, operatorId, on) {
   if (!input?.available || !input.linksAvailable) return null;
   const divisionId = id(snapshot.division), divisionNumber = Number(snapshot.division.code?.match(/\d+/)?.[0]);
   const sources = (input.operatorLinks || []).filter(link => {
@@ -85,6 +85,8 @@ export function publishedSchedules(raw, resolveOperator) {
 // Published duty snapshots already contain the date's schedule and thresholds.
 // Never rebuild them from today's master or reject them for a later audit start.
 export function operationsCommitment(snapshot, inputs, payee, from, to, ownershipInput = null) {
+  const includeAdditionalService = snapshot.division.code === 'DIV_13';
+  const excludedHere = row => excluded({ ...row, isExtra: includeAdditionalService ? false : row.isExtra });
   const inWeek = row => row.date >= from && row.date <= to;
   const resolveOperator = value => snapshot.operatorAliases?.[id(value)] || id(value);
   const all = snapshot.scheduledDuties || [];
@@ -111,7 +113,7 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
     if (rows.some(row => row.date === date && (row.dutyId === id(duty)
       || row.runCutId && row.runCutId === id(duty.runCut) && row.operatorId === operatorId))) continue;
     const datedProviders = [...new Set(facts.filter(fact => fact.date === date && fact.operatorId === operatorId).map(fact => fact.providerId).filter(Boolean))];
-    const ownership = orionOwner(snapshot, ownershipInput, operatorId, date);
+    const ownership = datedOrionOwner(snapshot, ownershipInput, operatorId, date);
     const reconciledProvider = !actual?.operator || resolveOperator(actual.operator) === operatorId ? id(actual?.provider) : null;
     const providerId = reconciledProvider || (datedProviders.length === 1 ? datedProviders[0] : ownership?.providerId || null);
     // Unused/unassigned slots do not become an individual payee's obligation.
@@ -128,7 +130,7 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
         && !actual?.actualStartAt && !actual?.actualEndAt && !(actual?.actualServiceHours > 0) && !(actual?.actualRevenueHours > 0) };
     if (potentialOwner(row)) rows.push(row);
   }
-  const selected = rows.filter(row => (!excluded(row) || row.conflict) && (relevant(row) || potentialOwner(row)));
+  const selected = rows.filter(row => (!excludedHere(row) || row.conflict) && (relevant(row) || potentialOwner(row)));
   const issues = [];
   const issue = (row, reason, blocksAttendance = true) => issues.push({ date: row.date, dutyId: row.dutyId, route: row.route, blocksAttendance,
     operatorId: row.operatorId, operatorName: snapshot.operators.find(operator => operator.id === row.operatorId)?.name || 'Unassigned operator', reason });
@@ -137,7 +139,7 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
     if (row.reason) issue(row, row.reason);
     else if (!known(row.hours)) issue(row, 'Scheduled revenue hours are missing from this duty.', false);
   }
-  for (const fact of facts.filter(fact => payeeOwnsFact(payee, fact) && !fact.attendance?.isExtra && fact.attendance?.status !== 'off')) {
+  for (const fact of facts.filter(fact => payeeOwnsFact(payee, fact) && (includeAdditionalService || !fact.attendance?.isExtra) && fact.attendance?.status !== 'off')) {
     const matching = selected.filter(row => row.date === fact.date && (fact.dutyId && row.dutyId ? row.dutyId === fact.dutyId
       : fact.runCutId && row.runCutId ? fact.runCutId === row.runCutId && fact.operatorId === row.operatorId : row.operatorId === fact.operatorId && row.routeId === fact.routeId));
     if (!matching.length) issue(fact, 'This operation has no matching published scheduled-hours record.');

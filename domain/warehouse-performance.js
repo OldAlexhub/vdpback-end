@@ -49,9 +49,17 @@ function uploadedDriver(source, component) {
 function assignmentFor(entry, component) {
   if (entry.assignmentOverride) return entry.assignmentOverride;
   if (component.assignmentOverride) return component.assignmentOverride;
-  if (uploadedDriver(entry.source, component)) return {
-    operator: component.matchedOperator, provider: component.matchedProvider, vehicle: component.matchedVehicle,
-  };
+  if (uploadedDriver(entry.source, component)) {
+    const matched = { operator: component.matchedOperator, provider: component.matchedProvider, vehicle: component.matchedVehicle };
+    const dated = component.assignment;
+    // The published component's own dated assignment can fill an absent link
+    // only when every supplied identity agrees. Never use today's roster.
+    const explicitlyUnmatched = Object.hasOwn(component, 'matchedOperator') && !matched.operator
+      || Object.hasOwn(component, 'matchedProvider') && !matched.provider;
+    const compatible = dated && !explicitlyUnmatched && (!matched.operator || id(matched.operator) === id(dated.operator))
+      && (!matched.provider || id(matched.provider) === id(dated.provider));
+    return compatible ? { operator: matched.operator || dated.operator, provider: matched.provider || dated.provider, vehicle: matched.vehicle || dated.vehicle } : matched;
+  }
   return component.assignment?.operator ? component.assignment : entry.deployment || {};
 }
 
@@ -126,6 +134,7 @@ export function buildWarehouseSnapshot(raw, period) {
         operatorId: resolveOperator(assignment.operator), providerId: id(assignment.provider), vehicleId: resolveVehicle(assignment.vehicle || component.matchedVehicle),
         assignmentOverridden: Boolean(entry.assignmentOverride || component.assignmentOverride),
         routeId: id(entry.route), route: component.sourceRoute || entry.deployment?.canonicalRoute || entry.sourceRouteCodes?.join(', ') || 'Unreported route',
+        routeType: entry.deployment?.routeType || null,
         dutyId, runCutId: id(schedule.runCut), sourceDutyId: component.sourceDutyId || null,
         completedTrips: number(component.completedTrips), otp: otpContribution(component),
         serviceHours: number(component.actualOperations?.actualServiceHours) ?? number(component.reportedServiceHours) ?? (components.length === 1 ? number(entry.actualOperations?.actualServiceHours) ?? number(entry.metrics?.reportedServiceHours) : null),
@@ -224,10 +233,16 @@ export function buildWarehouseSnapshot(raw, period) {
   const operatorIds = new Set([...raw.operators.filter((record) => id(record.division) === divisionId).map((record) => resolveOperator(record)), ...facts.map((fact) => fact.operatorId), ...events.map((event) => event.operatorId)]);
   const operatorRecords = new Map(raw.operators.map((record) => [id(record), record]));
   const providerNames = new Map(raw.providers.map((record) => [id(record), record.name]));
+  const rosterState = (kind, entityId) => {
+    const rows = (raw.rosterStates || []).filter(row => row.kind === kind && id(row.division) === divisionId && row.reconciliation === 'linked'
+      && (kind === 'operator' ? resolveOperator(row.entityId) : id(row.entityId)) === entityId);
+    const statuses = [...new Set(rows.map(row => String(row.status || '').trim().toUpperCase()).filter(Boolean))];
+    return rows.length ? { linked: true, status: statuses.length === 1 ? statuses[0] : 'CONFLICT', observedAt: rows.map(row => row.lastSyncedAt).filter(Boolean).sort().at(-1) || null } : null;
+  };
   const operators = [...operatorIds].filter((key) => key && operatorRecords.has(key)).map((key) => {
     const record = operatorRecords.get(key);
     return { id: key, name: record.name || 'Unnamed operator', employeeId: record.employeeId || '', mobile: record.mobile || '',
-      eligibilities: record.eligibilities || '', active: record.active !== false, providerId: id(record.provider), providerName: providerNames.get(id(record.provider)) || 'Unassigned provider',
+      eligibilities: record.eligibilities || '', active: record.active !== false, providerId: id(record.provider), providerName: providerNames.get(id(record.provider)) || 'Unassigned provider', roster: rosterState('operator', key),
       hasTripData: activeOperators.has(key),
       activityOnly: id(record.division) !== divisionId,
       summary: summarizePerformance(facts.filter((fact) => fact.operatorId === key), events.filter((event) => event.operatorId === key)),
@@ -252,10 +267,10 @@ export function buildWarehouseSnapshot(raw, period) {
   };
   for (const operator of operators) linkOperator(operator.providerId, operator.id);
   for (const fact of facts) linkOperator(fact.providerId, fact.operatorId);
-  const providers = raw.providers.filter((record) => providerIds.has(id(record)) || record.uberRegistrations?.some((registration) => id(registration.division) === divisionId)).map((record) => {
+  const providers = raw.providers.filter((record) => providerIds.has(id(record)) || rosterState('provider', id(record)) || record.uberRegistrations?.some((registration) => id(registration.division) === divisionId)).map((record) => {
     const providerId = id(record);
     return {
-      id: providerId, name: record.name || 'Unnamed provider', manager: typeof record.manager === 'string' ? record.manager : '', active: record.active !== false,
+      id: providerId, name: record.name || 'Unnamed provider', manager: typeof record.manager === 'string' ? record.manager : '', active: record.active !== false, roster: rosterState('provider', providerId),
       hasTripData: activeProviders.has(providerId), operatorCount: providerOperators.get(providerId)?.size || 0,
       vehicleCount: vehicles.filter((vehicle) => vehicleBelongsToProvider(vehicle, providerId)).length,
       summary: summarizePerformance(facts.filter((fact) => fact.providerId === providerId), events.filter((event) => event.providerId === providerId)),
@@ -302,6 +317,7 @@ export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEnt
       scheduledPickupTime: trip.scheduledPickupTime || null, actualPickupTime: trip.actualPickupTime || null, actualDropoffTime: trip.actualDropoffTime || null,
       pickupVarianceMinutes: Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : null,
       timing: pickupTiming(trip, snapshot.division),
+      miles: number(trip.googleCalculatedMileage),
     });
   });
   const activeRows = new Map();

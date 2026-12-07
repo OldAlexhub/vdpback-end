@@ -1,3 +1,4 @@
+import { createMileageReader } from './trip-mileage.js';
 import { buildContractHours } from './contract-hours.js';
 import { id } from './warehouse-performance.js';
 import { moneyCents } from './operator-adjustments.js';
@@ -84,23 +85,11 @@ export function observedHours(facts, uber = false) {
     derived: usable.filter((fact) => !uber && fact.hoursBasis !== 'source_reported' && fact.hoursBasis !== 'cancelled').length };
 }
 
+// Compatibility helper for callers that only need the usable mileage list.
 export function tripMileage(inputs, fact) {
-  if (fact.source !== 'pivit') return [];
-  const matches = [];
-  for (const batch of inputs?.pivitDays || []) {
-    // A refreshed raw payload must not amend the already-published trip ledger.
-    if (batch.serviceDate !== fact.date || batch.publicationWarning || !batch.publishedAt || !batch.collectedAt || +new Date(batch.collectedAt) > +new Date(batch.publishedAt)) continue;
-    const ledger = (batch.publishedLedgerRows || []).filter((row) => id(row.runCutDay || row.sourceDutyId) === fact.dutyId && id(row.operator) === fact.operatorId && id(row.provider) === fact.providerId);
-    for (const duty of ledger) for (const trip of duty.tripRecords || []) {
-      if (trip.tripStatus !== 'performed') continue;
-      const source = (batch.trips || []).filter((row) => String(row.tripNumber) === String(trip.sourceTripId));
-      const values = new Set(source.map((row) => row.googleCalculatedMileage));
-      matches.push({ id: String(trip.sourceTripId), miles: values.size === 1 && known([...values][0]) ? [...values][0] : null });
-    }
-  }
-  const grouped = new Map();
-  for (const row of matches) grouped.set(row.id, [...(grouped.get(row.id) || []), row.miles]);
-  return [...grouped].map(([tripId, miles]) => ({ id: tripId, miles: new Set(miles).size === 1 ? miles[0] : null }));
+  return createMileageReader(inputs)(fact).trips
+    .filter(trip => trip.reason !== 'The collected trip has not been reconciled to the published report.')
+    .map(({ id, miles }) => ({ id, miles }));
 }
 
 // Fare/tip evidence is independent of hour guarantees. Do not add it to hourly

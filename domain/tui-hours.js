@@ -65,7 +65,8 @@ function contractWindows(fact, start, end) {
       if (Math.min(end, b) > Math.max(start, a)) intervals.push([Math.max(start, a), Math.min(end, b)]);
     }
   }
-  return { intervals: mergeIntervals(intervals) };
+  const additionalService = fact.includeAdditionalService === true && (!intervals.length || fact.attendance?.isExtra === true);
+  return { intervals: additionalService ? [[start, end]] : mergeIntervals(intervals), additionalService };
 }
 
 export function dutyTui(fact, zone) {
@@ -78,24 +79,26 @@ export function dutyTui(fact, zone) {
   const missing = (reason) => ({ ...base, status: 'missing', reason });
   if (fact.source === 'uber') return missing('Uber daily hour totals do not contain login/logout intervals matched to scheduled shifts.');
   if (!fact.operatorId) return missing('The dated operator identity is missing.');
-  if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment needs attendance attribution review.');
-  if (attendance.isExtra || attendance.status === 'off') return { ...base, status: 'excluded', reason: 'This duty is outside the scheduled core assignment.', hours: 0 };
+  if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment has unresolved login/logout attribution.');
+  if (attendance.isExtra && !fact.includeAdditionalService || ['off', 'removed', 'retired'].includes(attendance.status) || fact.routeType === 'standby') return { ...base, status: 'excluded', reason: 'This duty is outside the scheduled core assignment.', hours: 0 };
   const start = scheduledInstant(fact.date, attendance.scheduledStartTime, zone);
   const endDate = clock(attendance.scheduledEndTime) && clock(attendance.scheduledStartTime) && attendance.scheduledEndTime < attendance.scheduledStartTime
     ? new Date(Date.parse(fact.date + 'T00:00:00Z') + DAY).toISOString().slice(0, 10) : fact.date;
   const end = scheduledInstant(endDate, attendance.scheduledEndTime, zone);
   if (start === null || end === null || end <= start) return missing('A valid dated scheduled window or timezone is missing.');
   const contractual = contractWindows(fact, start, end);
+  base.additionalService = contractual.additionalService === true;
   if (contractual.error) return missing(contractual.error);
   if (!contractual.intervals.length) return { ...base, status: 'excluded', reason: 'This route, day or time is outside the contracted incentive windows.', hours: 0 };
   if (attendance.serviceHoursBasis === 'cancelled' && !attendance.actualStartAt && !attendance.actualEndAt && fact.completedTrips === 0) {
     return { ...base, status: 'complete', reason: 'Confirmed unworked cancellation.', hours: 0, loggedHours: 0, outsideHours: 0, breakHours: 0 };
   }
-  if (fact.source === 'pivit' && attendance.serviceHoursBasis !== 'pivit_pullout_pullin') return missing('Pivit actual pullout/pull-in times are missing; planned shift times are not attendance.');
+  if (fact.source === 'pivit' && attendance.serviceHoursBasis !== 'pivit_pullout_pullin') return missing('Actual pullout/pull-in times are unavailable; only planned shift times were supplied.');
   if (!['source_reported', 'derived_actual_start_end', 'pivit_pullout_pullin'].includes(attendance.serviceHoursBasis)
     || /fallback|inferred|last seen in service area/i.test(`${attendance.startEvidence || ''} ${attendance.endEvidence || ''}`)) return missing('The reported timing does not establish an actual login and logout.');
   const login = instant(attendance.actualStartAt), logout = instant(attendance.actualEndAt);
-  if (login === null || logout === null || logout <= login || logout - login > 2 * DAY) return missing('Actual login/logout timestamps are missing or invalid.');
+  if (login === null || logout === null) return missing(`${[login === null ? 'Actual login time' : null, logout === null ? 'actual logout time' : null].filter(Boolean).join(' and ')} missing or invalid.`);
+  if (logout <= login || logout - login > 2 * DAY) return missing('Actual logout is not after login or the service interval exceeds two days.');
   const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);
   if (breaks.some(([a, b]) => a === null || b === null || b <= a)) return missing('A reported break interval is invalid.');
   const overlap = contractual.intervals.flatMap(([a, b]) => Math.min(b, logout) > Math.max(a, login) ? [[Math.max(a, login), Math.min(b, logout)]] : []);
@@ -111,10 +114,13 @@ export function summarizeTui(rows) {
   // from giving the same operator multiple hours for one clock interval.
   const groups = new Map();
   for (const row of rows.filter((row) => row.status === 'complete')) groups.set(row.operatorId, [...(groups.get(row.operatorId) || []), row]);
-  let hours = 0, logged = 0, outside = 0, breaks = 0;
+  let hours = 0, core = 0, additional = 0, logged = 0, outside = 0, breaks = 0;
   for (const group of groups.values()) {
     const counted = mergeIntervals(group.flatMap((row) => row.intervals));
     hours += duration(counted);
+    const coreIntervals = mergeIntervals(group.filter(row => !row.additionalService).flatMap(row => row.intervals));
+    core += duration(coreIntervals);
+    additional += duration(subtract(group.filter(row => row.additionalService).flatMap(row => row.intervals), coreIntervals));
     logged += duration(group.flatMap((row) => row.loggedIntervals));
     outside += duration(subtract(group.flatMap((row) => row.outsideIntervals), counted));
     breaks += duration(subtract(group.flatMap((row) => row.breakIntervals), counted));
@@ -122,6 +128,7 @@ export function summarizeTui(rows) {
   const missing = rows.filter((row) => row.status === 'missing').length;
   const available = rows.some((row) => row.status !== 'missing');
   return { hours: available ? round(hours / HOUR) : null, loggedHours: available ? round(logged / HOUR) : null,
+    coreHours: available ? round(core / HOUR) : null, additionalHours: available ? round(additional / HOUR) : null,
     outsideHours: available ? round(outside / HOUR) : null, breakHours: available ? round(breaks / HOUR) : null,
     records: rows.length, missingRecords: missing, excludedRecords: rows.filter((row) => row.status === 'excluded').length,
     complete: rows.length > 0 && missing === 0,
@@ -130,8 +137,9 @@ export function summarizeTui(rows) {
 
 export function buildTuiRows(facts, zone) {
   const credited = new Map();
-  return [...facts].sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id))).map((fact) => {
-    const row = dutyTui(fact, zone);
+  // Credit overlapping core work first; an additional duty cannot consume the
+  // same interval and incorrectly inflate the additional-service balance.
+  return facts.map(fact => dutyTui(fact, zone)).sort((a, b) => Number(!!a.additionalService) - Number(!!b.additionalService) || a.date.localeCompare(b.date) || String(a.factId).localeCompare(String(b.factId))).map((row) => {
     if (row.status !== 'complete') return row;
     const prior = credited.get(row.operatorId) || [];
     const intervals = subtract(row.intervals, prior);

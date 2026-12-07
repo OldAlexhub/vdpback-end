@@ -81,3 +81,15 @@ test('confirmed unworked cancellations are zero and extra or off duties do not e
   }
   assert.equal(dutyTui(fact({}, { assignmentOverridden: true }), zone).status, 'missing');
 });
+
+
+test('additional route overlaps count once and core service keeps priority', () => {
+  const contractCore = { weeklyHours: 10, timezone: zone, routes: [{ route: '101', days: ['MON'], start: '08:00', end: '16:00' }] };
+  const core = fact({}, { id: 'z-core', route: '101', contractCore, includeAdditionalService: true });
+  const extra = fact({ isExtra: true, scheduledStartTime: '12:00', scheduledEndTime: '18:00', actualStartAt: '2026-11-16T18:00:00Z', actualEndAt: '2026-11-17T00:00:00Z' }, { id: 'a-extra', route: '999', contractCore, includeAdditionalService: true });
+  const result = summarizeTui(buildTuiRows([extra, core, { ...extra, id: 'duplicate' }], zone));
+  assert.equal(result.hours, 10); assert.equal(result.coreHours, 8); assert.equal(result.additionalHours, 2);
+  assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, status: 'off' } }, zone).hours, 0);
+  assert.equal(dutyTui({ ...extra, routeType: 'standby' }, zone).hours, 0);
+  assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, actualEndAt: null } }, zone).hours, null);
+});

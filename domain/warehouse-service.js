@@ -1,5 +1,7 @@
 import { buildWarehouseSnapshot, operatorTrips, summarizePerformance, id } from './warehouse-performance.js';
 import { adjustmentIdentities, buildOperatorAdjustments, moneyCents } from './operator-adjustments.js';
+import { prepareSunpassTolls } from './sunpass-tolls.js';
+import { prepareFastrakTolls } from './fastrak-tolls.js';
 import { providerStatementData, financialRecordsForOperator } from './provider-statements.js';
 import { calculateStatement } from './statement-calculation.js';
 import { fuelSettings } from './fuel-rules.js';
@@ -90,18 +92,19 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
         leaseInput.operatorLinks = identities.filter((link) => link.kind === 'operator');
         const usedVehicles = new Set(data.facts.filter((fact) => operatorIds.has(fact.operatorId)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
-        const raw = await financeSource.load({
+        const raw = prepareFastrakTolls(data, identities, prepareSunpassTolls(data, identities, await financeSource.load({
           operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator' && link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
           vehicleIds: [...new Set(identities.filter((link) => link.kind === 'vehicle' && link.profiles.some((profile) => usedVehicles.has(profile.entityId))).map((link) => link.sourceId))], period,
           uberDriverIds: [...new Set(history.facts.filter((fact) => operatorIds.has(fact.operatorId) && fact.uberDriverUuid).map((fact) => fact.uberDriverUuid))],
           divisionCode: data.division.code,
           vehicleCodes: [...new Set(data.vehicles.filter((vehicle) => usedVehicles.has(vehicle.id)).map((vehicle) => vehicle.name))], includeLeaseReferences: true,
+          vehiclePlates: [...new Set(data.vehicles.filter((vehicle) => usedVehicles.has(vehicle.id)).map((vehicle) => vehicle.plate).filter(Boolean))],
           leaseProviderIds: [...new Set(leaseInput.providerLinks.map((link) => String(link.orionId || '').trim()).filter(Boolean))],
           // The same dated operator history supplies independent leases and
           // provider attribution for scheduled duties without a trip upload.
           leaseOperatorIds: [...new Set(leaseInput.operatorLinks.filter((link) => link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
           includeLeaseCharges: true,
-        });
+        })));
         leaseInput = { ...leaseInput, ...raw.leaseCharges, available: raw.leaseCharges?.available === true && leaseInput.linksAvailable === true };
         financial = { status: 'available', operators: [...operatorIds].map((id) => buildOperatorAdjustments(data, id, identities, financialRecordsForOperator(raw, data, history, identities, id), history)) };
         const providerVehicles = new Set(data.facts.filter((fact) => payeeOwnsFact(payee, fact)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
@@ -119,7 +122,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await fuelPrices?.load(benchmark, period.from, period.to); } catch { return null; }
       }));
-      const args = [{ ...providerStatementData(data, providerId, financial, payee), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
+      const args = [{ ...providerStatementData(data, providerId, financial, payee, leaseInput), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
       return compute ? compute('statement', args) : calculateStatement(...args);
     },
     async adjustments(divisionId, operatorId, period, historyPeriod = period) {
@@ -129,11 +132,14 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const key = `${operatorId}:${period.from}:${period.to}`;
       return detail(entry.adjustments, key, async () => {
         const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data, operatorId));
+        const usedVehicles = new Set(data.facts.filter(fact => fact.operatorId === operatorId).flatMap(fact => [fact.vehicleId,...(fact.vehicleIds || [])]).filter(Boolean));
         const raw = await financeSource.load({
           operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator').map((link) => link.sourceId))],
           vehicleIds: [...new Set(identities.filter((link) => link.kind === 'vehicle').map((link) => link.sourceId))], period,
           uberDriverIds: [...new Set(history.facts.filter((fact) => fact.operatorId === operatorId && fact.uberDriverUuid).map((fact) => fact.uberDriverUuid))],
-          divisionCode: data.division.type === 'uber' ? data.division.code : null,
+          divisionCode: data.division.code,
+          vehicleCodes: [...new Set(data.vehicles.filter(vehicle => usedVehicles.has(vehicle.id)).map(vehicle => vehicle.name))],
+          vehiclePlates: [...new Set(data.vehicles.filter(vehicle => usedVehicles.has(vehicle.id)).map(vehicle => vehicle.plate).filter(Boolean))],
         });
         return buildOperatorAdjustments(data, operatorId, identities, raw, history);
       });
@@ -156,7 +162,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       }));
       return { divisionId, period, provider, operators, unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length, refreshedAt: data.refreshedAt };
     },
-    async operator(divisionId, operatorId, period, page = 1, historyPeriod = period) {
+    async operator(divisionId, operatorId, period, page = 1, historyPeriod = period, tripReference = null) {
       const { data, entry } = await snapshot(divisionId, period, historyPeriod);
       const operator = data?.operators.find((record) => record.id === operatorId);
       if (!operator) return null;
@@ -169,9 +175,11 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         outcomes: [...new Set(facts.filter((fact) => fact.date === date).map((fact) => fact.outcome).filter(Boolean))],
         summary: summarizePerformance(facts.filter((fact) => fact.date === date), events.filter((event) => event.date === date)),
       }));
-      const pageSize = 50, pages = Math.max(1, Math.ceil(trips.length / pageSize)), currentPage = Math.min(page, pages);
+      const pageSize = 50, pages = Math.max(1, Math.ceil(trips.length / pageSize));
+      const focusedIndex = tripReference ? trips.findIndex(trip => trip.reference === tripReference) : -1;
+      const currentPage = focusedIndex >= 0 ? Math.floor(focusedIndex / pageSize) + 1 : Math.min(page, pages);
       return { divisionId, period, operator, daily, events, sources: [...new Set(facts.map((fact) => fact.source))],
-        trips: { rows: trips.slice((currentPage - 1) * pageSize, currentPage * pageSize), total: trips.length, completed: trips.filter((trip) => trip.status === 'performed').length, page: currentPage, pages, pageSize },
+        trips: { rows: trips.slice((currentPage - 1) * pageSize, currentPage * pageSize), total: trips.length, completed: trips.filter((trip) => trip.status === 'performed').length, page: currentPage, pages, pageSize, focusedReference: focusedIndex >= 0 ? tripReference : null },
         refreshedAt: data.refreshedAt,
       };
     },

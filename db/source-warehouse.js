@@ -16,7 +16,7 @@ const entryFields = fields(`division date source route sourceRouteCodes operatio
   ${nested('deployment', `${assignmentFields} canonicalRoute routeType runCutDays`)} ${nested('components.assignment', assignmentFields)}
   ${nested('deployment.assignments', `${assignmentFields} ${actualFields}`)}
   ${nested('actualOperations', actualFields)} ${nested('components.actualOperations', actualFields)}`);
-const tripFields = 'sourceTripId sourceRow sequence tripStatus scheduledPickupAt actualPickupAt actualDropoffAt scheduledPickupTime actualPickupTime actualDropoffTime pickupVarianceMinutes pickupTimingBasis scheduledPickupSource visionPickupLate sparePickupLatenessSeconds pickupWindowStartAt pickupWindowEndAt';
+const tripFields = 'sourceTripId sourceRow sequence tripStatus scheduledPickupAt actualPickupAt actualDropoffAt scheduledPickupTime actualPickupTime actualDropoffTime pickupVarianceMinutes pickupTimingBasis scheduledPickupSource visionPickupLate sparePickupLatenessSeconds pickupWindowStartAt pickupWindowEndAt googleCalculatedMileage';
 
 // Native driver reads only. No models, commands, indexes, writes, or raw client
 // escape hatch. Every operational query includes the selected division.
@@ -56,7 +56,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
         this.loadContractHours(divisionId),
         read('masterruncutrevisions', { division }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId providerOwnershipEstablished startTime endTime status')}`), 1500),
         read('weeklysupplyupdates', { division, weekStart: { $gte: new Date(period.from), $lt: new Date(Date.parse(period.to) + 86400000) } }, fields('provider weekStart weeklyHours active updatedAt')),
-        read('pivitdays', { division, serviceDate: dateRange, publishedAt: { $ne: null } }, fields(`serviceDate publishedAt collectedAt publicationWarning submission ${nested('trips', 'tripNumber googleCalculatedMileage tripCurrentStatus')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus')}`), 200),
+        read('pivitdays', { division, serviceDate: dateRange, publishedAt: { $ne: null } }, fields(`serviceDate publishedAt collectedAt publicationWarning submission ${nested('trips', 'tripNumber googleCalculatedMileage tripCurrentStatus')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage')}`), 200),
         read('uberdailybatches', { division, serviceDate: dateRange }, fields(`location division serviceDate complete provisional collectedAt revision ${nested('paymentRecords', 'driverUuid transactionId kind component amount currency')}`), 200),
         read('runcutdays', { division, date: { $gte: new Date(period.from), $lt: new Date(Date.parse(period.to) + 86400000) } }, fields(`division date route runCut operator isExtra status disposition startTime endTime serviceHours revenueHours ${nested('actualReconciliation', 'provider operator scheduledStartTime scheduledEndTime dutyStatus actualStartAt actualEndAt actualServiceHours actualRevenueHours')} ${nested('actualReconciliation.baseline', 'operator startTime endTime status serviceHours revenueHours')}`)),
       ]);
@@ -68,12 +68,13 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
       if (!divisions.length) return null;
       const dateRange = { $gte: period.from, $lte: period.to };
       const end = new Date(period.to); end.setUTCDate(end.getUTCDate() + 1);
-      const [operators, vehicles, entries, uberDays, issues, routes] = await Promise.all([
+      const [operators, vehicles, entries, uberDays, issues, routes, rosterStates] = await Promise.all([
         read('operators', { division }, operatorFields), read('vehicles', { division }, vehicleFields),
         read('networkkpientries', { division, date: dateRange }, entryFields),
         read('uberdriverdays', { division, serviceDate: dateRange }, fields(`division location serviceDate driverUuid operator provider complete metrics.completedTrips ${nested('metrics', UBER_FIELDS.join(' '))} evidence.tripRecords evidence.vehicles.vehicleUuid evidence.vehicles.licensePlate updatedAt`)),
         read('dailyissuelogs', { division, date: { $gte: new Date(period.from), $lt: end } }, fields('division date operator route runCutDay disruptionType')),
         read('routes', { division }, fields('code')),
+        read('rosterstates', { division, kind: { $in: ['provider', 'operator'] }, reconciliation: 'linked' }, fields('kind entityId division status sourceStatus reconciliation primarySourceId lastSyncedAt')),
       ]);
       const assignments = entries.flatMap((entry) => [entry.deployment, ...(entry.deployment?.assignments || []), entry.assignmentOverride, ...(entry.components || []).flatMap((part) => [part.assignmentOverride, part.assignment, { operator: part.matchedOperator, provider: part.matchedProvider, vehicle: part.matchedVehicle }])]).filter(Boolean);
       const submissionIds = objectIds(entries.flatMap((entry) => [entry.actualOperations?.submission, ...(entry.components || []).map((part) => part.actualOperations?.submission)]));
@@ -84,9 +85,9 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
           fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator vehicle confirmedAction matchStatus supersededBy')} rows.tripRecords.sourceRow`), 1500) : [],
       ]);
       const allVehicles = await relatedRoster('vehicles', initialVehicles, tripActivity.flatMap((submission) => (submission.rows || []).map((row) => row.vehicle)), vehicleFields);
-      const providerIds = objectIds([...allOperators, ...allVehicles, ...assignments, ...uberDays].map((record) => record.provider));
+      const providerIds = objectIds([...allOperators, ...allVehicles, ...assignments, ...uberDays].map((record) => record.provider).concat(rosterStates.filter(row => row.kind === 'provider').map(row => row.entityId)));
       const providers = await read('providers', { $or: [{ _id: { $in: providerIds } }, { 'uberRegistrations.division': division }] }, fields('name manager active uberRegistrations.division'));
-      return { division: divisions[0], operators: allOperators, vehicles: allVehicles, providers, entries, uberDays, issues, routes, tripActivity };
+      return { division: divisions[0], operators: allOperators, vehicles: allVehicles, providers, entries, uberDays, issues, routes, tripActivity, rosterStates };
     },
     async loadTrips(snapshot, operatorId) {
       const facts = snapshot.facts.filter((fact) => fact.operatorId === operatorId);

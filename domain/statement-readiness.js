@@ -2,7 +2,7 @@
 // These destinations lead staff back to the existing settings/reporting tools.
 export function statementReadiness(statement) {
   const gaps = (statement.calculation?.gaps || []).map(gap => ({ ...gap,
-    destination: /^(contract_assignment|schedule_selection|dated_engine|core_rate|contract_core|tui_tier_inputs|fuel_settings)/.test(gap.code) ? 'contracting'
+    destination: /^(contract_assignment|schedule_selection|dated_engine|core_rate|mileage_rate|contract_core|fuel_settings)/.test(gap.code) ? 'contracting'
       : /^(calculation_model|hours_model|contract_review|day_night_scope)/.test(gap.code) ? 'calculation' : 'assets',
     category: /^(calculation_model|service_classification|hours_model|incentive_eligibility|uber_qualification|hour_qualification|day_night_scope|tui_period_scope)/.test(gap.code) ? 'Calculation rule'
       : /^(contract_assignment|schedule_selection|dated_engine|core_rate|contract_core|tui_tier_inputs|fuel_settings)/.test(gap.code) ? 'Contract settings' : 'Reported data',

@@ -53,6 +53,47 @@ test('unknown amounts, financial outages, refunds and toll expenses retain their
   assert.equal(duplicate.adjustments.length, 0);
 });
 
+test('non-working-day Orion adjustments use dated provider history and retain its provenance', () => {
+  const data = { ...sourceData(), division: { _id: division.id, code: 'DIV_13' } };
+  const input = { available: true, linksAvailable: true,
+    operatorLinks: [{ sourceId: 'source-operator', profiles: [{ entityId: operatorId, divisionId: division.id }] }],
+    providerLinks: [{ orionId: 'source-provider', profiles: [{ entityId: providerId, division: division.id }] }],
+    operators: [{ id: 'source-operator', providerId: 'old-provider', divisionID: '13 - ATX', request_date: '2026-10-20', ingestion_date: '2026-12-01' },
+      { id: 'source-operator', providerId: 'source-provider', divisionID: '13 - ATX', request_date: '2026-10-26', ingestion_date: '2026-11-30' }] };
+  const rows = ['2026-11-01', '2026-11-15', '2026-11-29'].map(date => row({ id: date, date, amountCents: 25000, treatment: 'deduction', source: 'Orion' }));
+  const result = providerStatementData(data, providerId, financial(rows), null, input);
+  assert.equal(result.totals.deductionsCents, 75000);
+  assert.equal(result.adjustments.length, 3);
+  assert.equal(result.financial.ownershipReview, 0);
+  assert.equal(result.adjustments[0].ownershipEvidence.sourceProviderId, 'source-provider');
+  assert.match(result.adjustments[0].ownershipEvidence.reports[0], /^2026-10-26/);
+  assert.equal(data.operators[0].providerId, 'new-provider', 'current roster must not assign money');
+
+  const future = structuredClone(input); future.operators = [{ ...input.operators[1], request_date: '2026-12-01' }];
+  const ambiguous = structuredClone(input); ambiguous.operators.push({ ...input.operators[1], providerId: 'conflicting-provider' });
+  const wrongDivision = structuredClone(input); wrongDivision.operators = [{ ...input.operators[1], divisionID: '6 - FL' }];
+  const ambiguousLink = structuredClone(input); ambiguousLink.operatorLinks[0].profiles.push({ entityId: 'another-operator', divisionId: division.id });
+  for (const unsafe of [null, future, ambiguous, wrongDivision, ambiguousLink, { ...input, available: false }]) {
+    const excluded = providerStatementData(data, providerId, financial(rows), null, unsafe);
+    assert.equal(excluded.adjustments.length, 0);
+    assert.equal(excluded.financial.ownershipRecords.length, 3);
+    assert.equal(excluded.financial.ownershipRecords[0].amountCents, 25000);
+  }
+  const conflicting = { ...data, facts: [fact({ date: '2026-11-29' }), fact({ date: '2026-11-29', providerId: null })] };
+  assert.equal(providerStatementData(conflicting, providerId, financial([rows[2]]), null, input).adjustments.length, 0);
+  assert.equal(providerStatementData(data, providerId, financial([{ ...rows[2], periodStart: rows[2].date, periodEnd: rows[2].date }]), null, input).adjustments.length, 0);
+  assert.equal(providerStatementData(data, providerId, financial([{ ...rows[2], source: 'SunPass' }]), null, input).adjustments.length, 0);
+});
+
+test('provider financial review counts a shared unmatched transaction once and preserves its exact reason', () => {
+  const item = { id: 'sunpass:123', reference: '123', date: '2026-11-16', amountCents: 138, reason: 'Toll outside trip times.' };
+  const data = sourceData();
+  const result = providerStatementData(data, providerId, { status: 'available', operators: [operatorId, 'other'].map(operatorId => ({ operatorId, rows: [], review: { tolls: 1 }, reviewRecords: [item] })) });
+  assert.equal(result.financial.sourceReview, 1);
+  assert.equal(result.financial.reviewRecords.length, 1);
+  assert.equal(result.financial.reviewRecords[0].reason, item.reason);
+});
+
 test('batch financial reads preserve whole source groups without counting other operators as review failures', () => {
   const identities = [{ kind: 'operator', sourceId: 'operator-source', profiles: [{ entityId: operatorId }] }];
   const data = sourceData(); data.facts[0].uberDriverUuid = 'driver';
@@ -61,6 +102,16 @@ test('batch financial reads preserve whole source groups without counting other 
   const scoped = financialRecordsForOperator(raw, data, data, identities, operatorId);
   assert.equal(scoped.orion.length, 2);
   assert.equal(scoped.uberTolls.length, 1);
+});
+
+test('daily toll review follows dated vehicle activity when an operator changes providers', () => {
+  const data=sourceData();data.facts=data.facts.map(row=>({...row,vehicleId:'vehicle'}));
+  const item={id:'sunpass:524',date:'2026-11-17',category:'tolls',amountCents:153,unconfirmedOperator:true,candidateVehicleIds:['vehicle']};
+  const source={status:'available',operators:[{operatorId,rows:[],identityLinked:true,review:{tolls:1},reviewRecords:[item]}]};
+  const oldProvider=providerStatementData(data,providerId,source);
+  assert.equal(oldProvider.financial.reviewRecords.length,0);assert.equal(oldProvider.financial.sourceReview,0);
+  const newProvider=providerStatementData({...data,providers:[...data.providers,{id:'new-provider',name:'New Provider'}]},'new-provider',source);
+  assert.equal(newProvider.financial.reviewRecords.length,1);assert.equal(newProvider.totals.tollExpensesCents,0);
 });
 
 test('statement references split at both rate and agreement boundaries and preserve original hashes', () => {

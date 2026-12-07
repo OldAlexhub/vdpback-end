@@ -336,3 +336,27 @@ test('warehouse HTTP reads enforce staff authentication, validate dates/IDs, sco
   assert.equal(failure.status, 503);
   assert.ok(!(await failure.text()).includes('private connection'));
 });
+
+
+test('published dated assignment fills absent driver links without using the current provider or overriding a conflict', () => {
+  const raw = rawFixture(), component = raw.entries[0].components[0];
+  delete component.matchedOperator; delete component.matchedProvider;
+  raw.operators[0].provider = ids.provider2;
+  const linked = buildWarehouseSnapshot(raw, period).facts[0];
+  assert.equal(linked.operatorId, ids.operator); assert.equal(linked.providerId, ids.provider);
+  component.matchedOperator = ids.operator2;
+  const conflicting = buildWarehouseSnapshot(raw, period).facts[0];
+  assert.equal(conflicting.operatorId, ids.operator2); assert.equal(conflicting.providerId, null);
+});
+
+test('exact trip links open the containing page only inside the selected operator and period', async () => {
+  const raw = rawFixture();
+  const records = Array.from({ length: 60 }, (_, index) => ({ sourceTripId: `trip-${String(index).padStart(3, '0')}`, tripStatus: 'performed', googleCalculatedMileage: index }));
+  const detailEntry = { ...raw.entries[0], components: [{ ...baseComponent(), sourceFields: { tripRecords: records } }] };
+  const service = createWarehouseService({ source: { async loadSnapshot() { return raw; }, async loadTrips() { return { pivitEntries: [detailEntry] }; } } });
+  const result = await service.operator(ids.division, ids.operator, period, 1, period, 'trip-059');
+  assert.equal(result.trips.page, 2); assert.equal(result.trips.focusedReference, 'trip-059');
+  assert.equal(result.trips.rows.find(trip => trip.reference === 'trip-059').miles, 59);
+  const foreign = await service.operator(ids.division, ids.other, period, 1, period, 'trip-059');
+  assert.equal(foreign, null);
+});

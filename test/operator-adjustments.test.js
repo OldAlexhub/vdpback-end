@@ -73,6 +73,11 @@ test('tolls need driver, verified vehicle and dated activity evidence; repeated 
   assert.equal(result.rows[0].amountCents, 138);
   assert.equal(result.rows[0].treatment, 'expense', 'a toll expense does not automatically become an operator deduction');
   assert.equal(result.review.tolls, 2);
+  assert.equal(result.reviewRecords.length, 2);
+  assert.equal(result.reviewRecords[0].reference, 'unmatched');
+  assert.equal(result.reviewRecords[0].amountCents, 138);
+  assert.match(result.reviewRecords[0].reason, /outside.*trip/);
+  assert.equal(buildOperatorAdjustments(snapshot(), 'other', adjustmentIdentities(snapshot(), links()), { tolls: [toll({ is_within_start_end_time: 'No' })] }).review.tolls, 0);
   for (const fields of [{ driver: 'Other Operator' }, { fleet_id: 'other-vehicle' }, { date: '2026-11-02' }, { division_id: '3 - TX' }]) assert.equal(build({ tolls: [toll(fields)] }).rows.length, 0);
   const duplicateNames = snapshot(); duplicateNames.operators.push({ id: 'duplicate', name: 'Operator One' });
   assert.equal(build({ tolls: [toll()] }, duplicateNames).rows.length, 0);
@@ -93,7 +98,7 @@ test('SQL facade uses projected, parameterized SELECTs and read-only intent, wit
   await source.load({ operatorIds: ["operator'--"], vehicleIds: ['vehicle'], uberDriverIds: ["driver'--"], divisionCode: 'DIV_3U', period });
   assert.deepEqual(Object.keys(source), ['load']);
   assert.equal(settings.options.readOnlyIntent, true); assert.equal(closed, true);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   for (const call of calls) {
     assert.ok(!/\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|EXEC)\b/i.test(call.query));
     assert.ok(!call.query.includes("operator'--")); assert.ok(call.query.includes('@id0')); assert.ok(call.inputs.from instanceof Date);
@@ -101,17 +106,18 @@ test('SQL facade uses projected, parameterized SELECTs and read-only intent, wit
   }
   assert.ok(calls[0].query.indexOf('DENSE_RANK') < calls[0].query.indexOf('BETWEEN @from AND @to'));
   assert.ok(!calls[0].query.includes('vw_orion_providerperformance'));
-  assert.match(calls[3].query, /api\.vw_brz_div3_tolls/);
-  assert.equal(calls[3].inputs.id0, "driver'--");
-  assert.ok(!calls[3].query.includes("driver'--"));
-  assert.ok(!/driver_first_name|payouts|source_file|total_earnings/i.test(calls[3].query));
+  assert.match(calls[4].query, /api\.vw_brz_div3_tolls/);
+  assert.equal(calls[4].inputs.id0, "driver'--");
+  assert.ok(!calls[4].query.includes("driver'--"));
+  assert.ok(!/driver_first_name|payouts|source_file|total_earnings/i.test(calls[4].query));
   const before = calls.length;
   const noFeed = await source.load({ operatorIds: [], vehicleIds: [], uberDriverIds: ['driver'], divisionCode: 'DIV_3', period });
   assert.equal(calls.length, before);
   assert.equal(noFeed.uberTollSourceAvailable, false);
   const lease = await source.load({ operatorIds: [], vehicleIds: [], divisionCode: 'DIV_13', vehicleCodes: ["123'--"], includeLeaseReferences: true, period });
   assert.equal(lease.leaseReferencesAvailable, true);
-  assert.equal(calls.length, before + 1);
+  assert.equal(calls.length, before + 2);
+  assert.match(calls.at(-2).query, /api\.vw_sunpass_transponder/);
   const query = calls.at(-1);
   assert.match(query.query, /division_id IN \(@divisionCode,@sourceDivision,@leaseDivision\)/);
   assert.equal(query.inputs.sourceDivision, '13 - ATX');

@@ -1,18 +1,19 @@
 import { untrustedCrossSite } from '../auth/request-origin.js';
-import express from 'express';
 import { reportingPeriod } from '../domain/warehouse-performance.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { directoryPayees } from '../domain/payees.js';
 import { contractStatus } from '../domain/profile-contracts.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
+import { validateTermsDate } from '../domain/calculation-revisions.js';
 import { reconcileProviderHandovers } from '../domain/provider-handovers.js';
-import { availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, uploadTemplate, checkVersion, log } from './workflow.js';
+import { onboardingState } from './onboarding.js';
+import { availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, checkVersion, log } from './workflow.js';
 
 export function registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo }) {
   const root = '/api/staff/divisions/:divisionId/contracting';
   const videoPolicy = async () => { const settings = await database.getSettings?.(); const video = settings?.introVideo; return video ? { ...video, required: video.enabled && video.required, unavailable: video.enabled && !video.videoId } : introVideo; };
   const wrap = (handler) => async (req,res) => { try { await handler(req,res); } catch(error) { const result = requestError(error); res.status(result.status).json({message:result.message}); } };
-  const writes = (req,res,next) => { if (untrustedCrossSite(req) || !(req.is('application/json') || req.is('application/pdf'))) return res.status(403).json({message:'Use Compass Finance to save contracts.'}); next(); };
+  const writes = (req,res,next) => { if (untrustedCrossSite(req) || !req.is('application/json')) return res.status(403).json({message:'Use Compass Finance to save contracts.'}); next(); };
   async function division(req) { const value = (await divisionDirectory.listDivisions()).find((row) => row.id === req.params.divisionId); if (!value) fail('Division not found.',404); return value; }
   async function directory(div) { const period = reportingPeriod({},now(),div.serviceType); const rows = await warehouse.directory(div.id,period,period); if (!rows) fail('The division directory is unavailable.',503); return rows; }
   const pending = new Map();
@@ -29,12 +30,20 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
     const state = await database.getContractingState();
     res.json({ today:currentCalendarDate(now()), payees:directoryPayees(rows,div).map((row) => {
       const source = rows[row.type === 'provider' ? 'providers' : 'operators']?.find((item) => item.id === row.id);
-      return {...row,phone:source?.mobile || '',status:contractStatus(state.library,state.revisions,div,row,currentCalendarDate(now()))};
+      return {...row,phone:source?.mobile || '',signerName:row.type === 'provider' ? source?.manager || '' : row.name,onboarding:onboardingState(state,div,row,source),status:contractStatus(state.library,state.revisions,div,row,currentCalendarDate(now()))};
     }), contracts:state.contracts.filter((row)=>row.division.id===div.id).map((row)=>({ id:row.id,number:row.number,payee:row.payee,contractor:row.contractor,status:row.status,effectiveDate:row.effectiveDate,updatedAt:row.updatedAt,profileSync:row.profileSync })) });
   }));
   app.get(root+'/templates',requireStaff,wrap(async(req,res) => { const div=await division(req);await seed(div);const state=await database.getContractingState();res.json({templates:latestTemplates(state.templates,div).map(templateView),engines:calculationEngineView(state.library,div,{revisions:state.revisions,on:currentCalendarDate(now()),today:currentCalendarDate(now())})}); }));
+  app.get(root+'/prepare',requireStaff,wrap(async(req,res) => {
+    const div=await division(req), rows=await directory(div), payee=directoryPayees(rows,div).find(row=>row.key===req.query.payeeKey);
+    if(!payee)fail('Choose a provider or independent operator in this division.',404);
+    const today=currentCalendarDate(now()), on=validateTermsDate(req.query.on || today);
+    if(on<today)fail('Choose today or a future effective date.');
+    await seed(div);const state=await database.getContractingState();
+    res.json({today,on,payee,templates:latestTemplates(state.templates,div).map(templateView),view:calculationEngineView(state.library,div,{revisions:state.revisions,on,today,providerId:payee.type==='provider'?payee.id:null,operatorId:payee.type==='operator'?payee.id:null})});
+  }));
   app.get(root+'/templates/:id/pdf',requireStaff,wrap(async(req,res) => { const div=await division(req);const state=await database.getContractingState();const row=state.templates.find((item)=>item.id===req.params.id&&availableTemplate(item,div));if(!row)fail('Template not found.',404);res.type('pdf').set('Content-Disposition','inline').send(Buffer.from(row.file,'base64')); }));
-  app.post(root+'/templates',requireStaff,writes,express.raw({type:'application/pdf',limit:'10mb'}),wrap(async(req,res)=>{const div=await division(req);const saved=await database.updateContracting((state)=>uploadTemplate(state,div,req.query,req.body,req.session.user,now()));res.status(201).json(saved); }));
+  app.post(root+'/templates',requireStaff,(req,res)=>res.status(410).json({message:'Document uploads are disabled. Prepare contracts digitally using the built-in templates.'}));
   app.post(root+'/templates/:id/review',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>reviewTemplate(state,div,req.params.id,req.body,now()))); }));
   app.post(root+'/contracts',requireStaff,writes,wrap(async(req,res)=>{const policy=await videoPolicy(),div=await division(req),rows=await directory(div),payee=directoryPayees(rows,div).find((row)=>row.key===req.body.payeeKey);if(!payee)fail('Choose a provider or independent operator in this division.');res.status(201).json(await database.updateContracting((state)=>createContract(state,div,payee,req.body,req.session.user,now(),policy))); }));
   app.get(root+'/contracts/:id',requireStaff,wrap(async(req,res)=>{const div=await division(req),state=await database.getContractingState();res.json(staffView(findContract(state,div.id,req.params.id))); }));

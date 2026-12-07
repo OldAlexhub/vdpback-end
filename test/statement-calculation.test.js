@@ -10,8 +10,8 @@ const providerId = 'provider', operatorId = 'operator';
 const period = { from: '2026-11-16', to: '2026-11-29' };
 const fact = (patch = {}) => ({ id: 'fact', date: period.from, operatorId, providerId, source: 'pivit', dutyId: 'duty', completedTrips: 2, otp: { numerator: 2, denominator: 2 }, revenueHours: 8, serviceHours: 9, hoursBasis: 'source_reported', ...patch });
 const term = (id, patch = {}) => ({ from: period.from, through: period.to, schedule: { ...structuredClone(library.schedules.find((row) => row.id === id)), revisionId: 'original', ...patch } });
-function calculate(facts, terms, inputs = null, type = 'standard', finance = null) {
-  const snapshot = { division: { type, timezone: 'America/Chicago' }, period, providers: [{ id: providerId, name: 'Provider' }], operators: [{ id: operatorId, name: 'Operator', providerId }], facts, events: [] };
+function calculate(facts, terms, inputs = null, type = 'standard', finance = null, code = '') {
+  const snapshot = { division: { type, code, timezone: 'America/Chicago' }, period, providers: [{ id: providerId, name: 'Provider' }], operators: [{ id: operatorId, name: 'Operator', providerId }], facts, events: [] };
   const financial = finance || { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [] }] };
   return calculateStatement(providerStatementData(snapshot, providerId, financial), snapshot, inputs, terms);
 }
@@ -29,6 +29,22 @@ test('dated hourly estimates reconcile operator/day/week and do not assume incen
   assert.deepEqual(result.calculation.lines.map((row) => row.revisionId), ['original', 'new']);
   assert.equal(result.totals.netCents, null);
   assert.equal(result.weekly[0].qualifyingHours, null);
+});
+
+test('financial gaps identify the transaction, date, operator and amount without adding unresolved money', () => {
+  const finance = { status: 'available', operators: [{ operatorId, identityLinked: true, review: { tolls: 1 },
+    reviewRecords: [{ id: 'sunpass:123', reference: '123', type: 'Toll transaction', date: period.from, amountCents: 138, treatment: 'expense', reason: 'Toll outside trip times.' }],
+    rows: [{ id: 'recoupment', reference: 'recoupment', source: 'Orion', type: 'Recoupment', date: period.to, amountCents: 25000, treatment: 'deduction' }] }] };
+  const result = calculate([fact()], [term('div3-provider')], null, 'standard', finance);
+  const ownership = result.calculation.gaps.find(gap => gap.code === 'financial_ownership');
+  assert.equal(ownership.records[0].reference, 'recoupment');
+  assert.equal(ownership.records[0].date, period.to);
+  assert.equal(ownership.records[0].operatorName, 'Operator');
+  assert.equal(ownership.records[0].amountCents, 25000);
+  assert.equal(result.totals.deductionsCents, 0);
+  const toll = result.calculation.gaps.find(gap => gap.code === 'financial_review');
+  assert.equal(toll.records[0].reference, '123');
+  assert.equal(toll.records[0].reason, 'Toll outside trip times.');
 });
 
 test('partial hours preserve unknowns; only verified adjustments enter the subtotal', () => {
@@ -123,6 +139,7 @@ test('TUI attainment and hourly top-up illustration use clipped attendance, neve
   assert.equal(result.totals.netCents, null);
   const partial = calculate([worked, fact({ id: 'missing', date: '2026-11-17', route: '101' })], [contracted], inputs);
   assert.equal(partial.weekly[0].qualifyingHours, 8);
+  assert.equal(partial.weekly[0].availableTuiAttainment, .25);
   assert.equal(partial.weekly[0].attainment, null);
   assert.ok(partial.calculation.gaps.some((row) => row.code === 'tui_attendance'));
   const oldPivit = calculate([fact({ attendance: { ...attendance, serviceHoursBasis: 'pivit_shift_fallback' } })], [term('div13-provider')], inputs);
@@ -240,4 +257,40 @@ test('reviewed Division 13 mileage-band enrichment is idempotent and preserves c
   const custom = structuredClone(library);
   custom.schedules.find((row) => row.id === schedule.id).rates[0].amountCents = 1;
   assert.deepEqual(retainReviewedUberStandards(custom), custom);
+});
+
+
+test('Division 13 additional routes fill core first and use the entered mileage TUI tiers once', () => {
+  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 10, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON'], start: '08:00', end: '16:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'agreement' };
+  const core = fact({ id: 'core', route: '101', completedTrips: 2, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '16:00', actualStartAt: '2026-11-16T13:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const extra = fact({ id: 'extra', date: '2026-11-17', route: '999', dutyId: 'extra-duty', completedTrips: 2, attendance: { isExtra: true, scheduledStartTime: '10:00', scheduledEndTime: '14:00', actualStartAt: '2026-11-17T15:00:00Z', actualEndAt: '2026-11-17T21:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const inputs = { ...masterInput(), ...mileageInput([5, 10]) };
+  const extraBatch = structuredClone(inputs.pivitDays[0]); extraBatch.serviceDate = extra.date;
+  extraBatch.collectedAt = '2026-11-18T08:00:00Z'; extraBatch.publishedAt = '2026-11-18T09:00:00Z';
+  extraBatch.publishedLedgerRows[0].runCutDay = extra.dutyId; inputs.pivitDays.push(extraBatch);
+  const result = calculate([core, extra], [contracted], inputs, 'standard', null, 'DIV_13');
+  assert.equal(result.weekly[0].coreRouteHours, 8);
+  assert.equal(result.weekly[0].additionalRouteHours, 4);
+  assert.equal(result.weekly[0].additionalHoursToCore, 2);
+  assert.equal(result.weekly[0].additionalRevenueHours, 2);
+  assert.equal(result.weekly[0].contractedHours, 10);
+  assert.equal(result.weekly[0].attainment, 1);
+  assert.equal(result.calculation.earnedIncentiveCents, (260 + 284) * 2);
+  assert.equal(result.calculation.knownSubtotalCents, (1690 + 2525 + 260 + 284) * 2);
+  assert.equal(result.calculation.additionalServicePolicy, 'div13_core_first_v1');
+  const unchanged = calculate([core, extra], [contracted], inputs, 'standard', null, 'DIV_6');
+  assert.equal(unchanged.weekly[0].tui.hours, 8);
+  assert.equal(unchanged.calculation.earnedIncentiveCents, 0);
+});
+
+test('partial mileage and service hours identify the exact records while retaining usable metrics', () => {
+  const inputs = mileageInput([10]);
+  const result = calculate([fact({ completedTrips: 2, route: '301' })], [term('div13-provider')], inputs);
+  assert.equal(result.calculation.estimatedCoreCents, 2525 + 1690);
+  const missing = result.calculation.gaps.find(gap => gap.code === 'trip_mileage');
+  assert.equal(missing.count, 1); assert.equal(missing.records[0].operatorName, 'Operator');
+  assert.equal(missing.records[0].expectedTrips, 2); assert.equal(missing.records[0].matchedTrips, 1);
+  const absent = calculate([fact()], [term('div13-provider')], mileageInput([10, null]));
+  assert.equal(absent.calculation.gaps.find(gap => gap.code === 'trip_mileage').records[0].tripId, '2');
 });

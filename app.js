@@ -298,6 +298,8 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
     if (![divisionId, ...(recordId ? [recordId] : [])].every((value) => /^[a-f\d]{24}$/i.test(value))) return response.status(400).json({ message: 'Choose a valid division and profile.' });
     const page = request.query.page === undefined ? 1 : typeof request.query.page === 'string' && /^[1-9]\d{0,5}$/.test(request.query.page) ? Number(request.query.page) : NaN;
     if (!Number.isInteger(page)) return response.status(400).json({ message: 'Choose a valid trip page.' });
+    const tripReference = request.query.trip;
+    if (tripReference !== undefined && (typeof tripReference !== 'string' || !tripReference.length || tripReference.length > 200)) return response.status(400).json({ message: 'Choose a valid trip reference.' });
     try {
       if (!warehouse || !divisionDirectory) throw new Error('Warehouse unavailable.');
       const division = (await divisionDirectory.listDivisions()).find((record) => record.id === divisionId.toLowerCase());
@@ -308,7 +310,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
       const fullHistory = reportingPeriod({}, asOf, division.serviceType);
       const result = kind === 'directory' ? await warehouse.directory(divisionId.toLowerCase(), period, fullHistory)
         : kind === 'adjustments' ? await warehouse.adjustments(divisionId.toLowerCase(), recordId.toLowerCase(), period, fullHistory)
-        : kind === 'operator' ? await warehouse.operator(divisionId.toLowerCase(), recordId.toLowerCase(), period, page, fullHistory)
+        : kind === 'operator' ? await warehouse.operator(divisionId.toLowerCase(), recordId.toLowerCase(), period, page, fullHistory, tripReference)
           : await warehouse.provider(divisionId.toLowerCase(), recordId.toLowerCase(), period, fullHistory);
       if (!result) return response.status(404).json({ message: 'This division or profile is not available in the selected division.' });
       if (kind !== 'adjustments' && (result.providers?.length || result.operators?.length || result.provider || result.operator)) {

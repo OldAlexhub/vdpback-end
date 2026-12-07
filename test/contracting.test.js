@@ -11,7 +11,7 @@ import { createApp } from '../app.js';
 import { calculationEngineView, createAgreement } from '../domain/calculation-engine.js';
 import { contractStatus } from '../domain/profile-contracts.js';
 import { createCalculationRevision } from '../domain/calculation-revisions.js';
-import { createContract, reviewTemplate, uploadTemplate, applyToProfile, latestTemplates } from '../contracting/workflow.js';
+import { createContract, reviewTemplate, applyToProfile, latestTemplates, bundledTemplates, documentPdf } from '../contracting/workflow.js';
 
 const id=(n)=>String(n).padStart(24,'0');
 const division={id:id(1),code:'DIV_13',name:'Division 13',serviceType:'standard'}, now=new Date('2026-12-04T17:00:00Z'),actor={id:'staff',username:'Tester'};
@@ -69,8 +69,15 @@ test('private signing, ordered countersigning and profile population are divisio
   const login=await fetch(origin+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'tester',password:'test-password',role:'staff'})});const cookie=login.headers.get('set-cookie').split(';')[0];
   const call=async(url,body,staff=true)=>{const result=await fetch(origin+url,{method:body?'POST':'GET',headers:{...(staff?{cookie}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:result.status,data:await result.json()};};
   const queue=(await call(base)).data;assert.equal(queue.payees.length,3);assert.equal(queue.payees[0].status.attention,true);assert.equal(queue.payees[2].status.attention,false);
+  const beforeUpload=(await database.getContractingState()).templates.length;
+  for(const contentType of ['application/pdf','application/json','multipart/form-data']) {
+    const rejected=await fetch(origin+base+'/templates',{method:'POST',headers:{cookie,'Content-Type':contentType},body:contentType==='application/json'?'{}':'%PDF-1.7 upload'});
+    assert.equal(rejected.status,410);assert.match((await rejected.json()).message,/uploads are disabled/);
+  }
+  assert.equal((await database.getContractingState()).templates.length,beforeUpload);
   assert.equal((await call(base+'/contracts',{...input(),payeeKey:`provider:${id(4)}`})).status,400);
   const made=await call(base+'/contracts',input());assert.equal(made.status,201);let contract=made.data;
+  assert.equal((await call(base+'/contracts',input())).status,409,'a concurrent duplicate signing package is rejected');
   assert.equal((await database.getCalculationRevisions()).length,0);
   assert.equal((await call(`/api/staff/divisions/${id(9)}/contracting/contracts/${contract.id}`)).status,404);
   assert.equal((await call('/api/contract-sign/'+'x'.repeat(43),null,false)).status,404);
@@ -107,6 +114,26 @@ test('contract creation validates rates, division, matching agreements and templ
   state.templates[1].tuiMode='tui';assert.throws(()=>createContract(state,division,owner,input(),actor,now),/same TUI/);assert.equal(state.contracts.length,0);
 });
 
+test('digital package pins structured TUI and core terms and fills reviewed document blanks from the same values',async(t)=>{
+  const {database}=await setup(t),state=await database.getContractingState();
+  state.templates.push(...await bundledTemplates(division,state.templates));
+  const view=calculationEngineView(state.library,division,{on:'2026-12-04',today:'2026-12-04',providerId:provider.id});
+  const schedule=view.schedules.find(row=>row.id==='div13-provider'),agreement=view.agreements.find(row=>row.id===schedule.agreementId);
+  const core={weeklyHours:40,timezone:'America/Chicago',routes:[{route:'301',days:['MON','TUE','WED','THU','FRI'],start:'08:00',end:'16:00'}]};
+  const request={...input(provider),documents:[agreement,schedule].map(finance=>({branch:finance.id===schedule.id?'schedulea':'serviceagreement',templateId:state.templates.find(row=>row.financeId===finance.id).id,expectedRevisionId:finance.latestRevisionId || null,values:{f1:999},terms:{notes:'Digitally entered terms',...(finance===schedule?{rates:finance.rates.map(row=>({...row,amount:(row.amountCents/100).toFixed(2)})),tui:finance.tui,contractCore:core}: {})}}))};
+  const stale=structuredClone(request);stale.documents[1].expectedRevisionId='stale';assert.throws(()=>createContract(state,division,provider,stale,actor,now),/Profile terms changed/);
+  const altered=structuredClone(request);altered.documents[1].terms.rates[0].unit='hour';assert.throws(()=>createContract(state,division,provider,altered,actor,now),/selected Schedule A structure|must use the unit/);
+  const prepared=createContract(state,division,provider,request,actor,now);
+  const doc=prepared.documents[1];assert.equal(doc.values.f1,40,'document fields cannot override the structured target');
+  assert.equal(doc.values.f2,'301');assert.deepEqual(doc.values.f4,['Mon','Tue','Wed','Thu','Fri']);
+  assert.deepEqual(doc.finance.terms.contractCore,core);assert.equal(doc.finance.terms.tui.tiers[1].minPercent,98);
+  assert.equal(state.revisions.length,0,'preparation never activates terms');
+  const pdf=await documentPdf(state,state.contracts[0],state.contracts[0].documents[1]);
+  assert.ok((await PDFDocument.load(pdf)).getPageCount()>1);
+  applyToProfile(state,state.contracts[0],actor,now);
+  const saved=state.revisions.find(row=>row.kind==='schedules');assert.deepEqual(saved.terms.contractCore,core);assert.equal(saved.terms.tui.tiers[1].baseCents,doc.finance.terms.tui.tiers[1].baseCents);
+});
+
 test('completed contract sync refuses intervening profile updates and never backdates the new version',async(t)=>{
   const {database}=await setup(t);const state=await database.getContractingState();const c=createContract(state,division,owner,input(),actor,now);const stored=state.contracts[0];
   const terms=stored.documents[1].finance.terms;
@@ -124,14 +151,11 @@ test('new service agreements coexist with shared defaults and remain scoped to t
   const selected=calculationEngineView(state.library,division,{revisions:state.revisions,on:'2026-12-04',operatorId:owner.id});assert.equal(selected.schedules.find((row)=>row.id===engine.id).agreementId,agreement.id);assert.equal(contractStatus(state.library,state.revisions,division,owner,'2026-12-04').code,'configured');assert.equal(c.documents.length,2);
 });
 
-test('PDF upload uses explicit arrangement, creates a reviewable template and versions replacements',async(t)=>{
-  const {database,bytes}=await setup(t),state=await database.getContractingState();
-  const first=await uploadTemplate(state,division,{branch:'serviceagreement',tuiMode:'non_tui',filename:'Agreement TUI name ignored.pdf'},bytes,actor,now);
-  assert.equal(first.tuiMode,'non_tui');assert.equal(first.status,'needs_review');assert.equal(first.file,undefined);
-  const reviewed=reviewTemplate(state,division,first.id,{fields},now);assert.equal(reviewed.version,2);assert.equal(reviewed.status,'ready');
-  assert.throws(()=>reviewTemplate(state,division,first.id,{fields},now),/newer version/);
+test('built-in template review validates fields and keeps prior versions',async(t)=>{
+  const {database}=await setup(t),state=await database.getContractingState();
+  const reviewed=reviewTemplate(state,division,'template-1',{fields},now);assert.equal(reviewed.version,2);assert.equal(reviewed.status,'ready');
+  assert.throws(()=>reviewTemplate(state,division,'template-1',{fields},now),/newer version/);
   assert.throws(()=>reviewTemplate(state,division,reviewed.id,{fields:[{...fields[0],key:'__proto__.x'}]},now),/safe field/);
-  await assert.rejects(uploadTemplate(state,division,{branch:'schedulea',tuiMode:'tui',filename:'../escape.pdf'},bytes,actor,now),/PDF up to/);
   const badFields=fields.map((row)=>({...row,x:2}));assert.throws(()=>reviewTemplate(state,division,reviewed.id,{fields:badFields},now),/inside/);
 });
 

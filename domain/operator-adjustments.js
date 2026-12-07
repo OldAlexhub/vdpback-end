@@ -1,4 +1,6 @@
 import { id } from './warehouse-performance.js';
+import { prepareSunpassTolls } from './sunpass-tolls.js';
+import { prepareFastrakTolls } from './fastrak-tolls.js';
 
 const key = (value) => String(value || '').trim().toLowerCase();
 const nameKey = (value) => key(value).replace(/\s+/g, ' ');
@@ -39,8 +41,9 @@ export function adjustmentIdentities(snapshot, links) {
 }
 
 export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, history = snapshot) {
+  raw = prepareFastrakTolls(snapshot, identities, prepareSunpassTolls(snapshot, identities, raw));
   const { period, division } = snapshot;
-  const rows = [], orionRecords = [], review = { identity: 0, conflicts: 0, tolls: 0, amounts: 0, periods: 0, uberMissingAmounts: 0 };
+  const rows = [], orionRecords = [], reviewRecords = [], review = { identity: 0, conflicts: 0, tolls: 0, amounts: 0, periods: 0, uberMissingAmounts: 0 };
   const operators = new Map(identities.filter((link) => link.kind === 'operator').map((link) => [link.sourceId, link]));
   const vehicles = new Map(identities.filter((link) => link.kind === 'vehicle').map((link) => [link.sourceId, link]));
   const inRange = (date) => typeof date === 'string' && date >= period.from && date <= period.to;
@@ -88,13 +91,23 @@ export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, 
   const tollGroups = new Map();
   for (const toll of raw.tolls || []) {
     const transaction = key(toll.transaction_number);
-    if (!transaction || !inRange(toll.date)) continue;
+    if (!transaction || !inRange(toll.date) && !(toll.dailySource && !toll.date)) continue;
     const group = tollGroups.get(transaction) || []; group.push(toll); tollGroups.set(transaction, group);
   }
   for (const [transaction, records] of tollGroups) {
+    if (records.every(row => row.unconfirmedOperator)) {
+      const vehicles = new Set(records.flatMap(row => row.candidate_vehicle_ids || []));
+      const datedOperators = new Set(snapshot.facts.filter(fact => records.some(row => row.date === fact.date)
+        && [fact.vehicleId,...(fact.vehicleIds || [])].some(id => vehicles.has(id))).map(fact => fact.operatorId));
+      if (datedOperators.size && !datedOperators.has(operatorId)) continue;
+    }
+    const namedOperators = new Set(records.flatMap(toll => snapshot.operators.filter(operator => nameKey(operator.name) === nameKey(toll.driver)).map(operator => operator.id)));
+    // A shared vehicle does not make another named driver's toll this
+    // operator's review item. Unidentified/conflicting names remain unresolved.
+    if (namedOperators.size === 1 && !namedOperators.has(operatorId)) continue;
     // Joins can repeat a toll for several Samsara trips. Count a transaction
     // once, and only with one corroborated operator/vehicle/day assignment.
-    const matched = records.filter((toll) => key(toll.is_within_start_end_time) === 'yes' && key(toll.fleet_match_status) === 'matched');
+    const matched = records.filter((toll) => !toll.review_reason && key(toll.is_within_start_end_time) === 'yes' && key(toll.fleet_match_status) === 'matched');
     const candidates = matched.flatMap((toll) => {
       const vehicleId = vehicles.get(key(toll.fleet_id))?.entityId;
       if (!vehicleId || !regionMatches(toll.division_id, division)) return [];
@@ -105,16 +118,38 @@ export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, 
     const assignees = new Set(candidates.map((candidate) => candidate.operatorId));
     const amounts = new Set(records.map((record) => moneyCents(record.debit)));
     const dates = new Set(records.map((record) => record.date));
-    if (assignees.size !== 1 || amounts.size !== 1 || dates.size !== 1) { review.tolls++; continue; }
+    if (assignees.size !== 1 || amounts.size !== 1 || dates.size !== 1) {
+      review.tolls++;
+      const reason = amounts.size !== 1 || dates.size !== 1 ? 'Conflicting amounts or dates for this toll transaction.'
+        : records.some(row => row.review_reason) ? [...new Set(records.map(row => row.review_reason).filter(Boolean))].join(' ')
+        : records.every(toll => key(toll.is_within_start_end_time) === 'no') ? 'Toll recorded outside the matched trip start and end times.'
+          : !matched.length ? 'Toll has no confirmed vehicle match within trip times.'
+            : 'Toll driver, division or dated vehicle activity could not be uniquely matched.';
+      reviewRecords.push({ id: `sunpass:${transaction}`, reference: records[0].transaction_number, date: dates.size === 1 ? records[0].date : null,
+        type: 'Toll transaction', category: 'tolls', treatment: 'expense', amountCents: amounts.size === 1 ? [...amounts][0] : null, reason,
+        description: records[0].description_plaza || '', transactionTime: records[0].transaction_time || null,
+        unconfirmedOperator: records.some(row => row.unconfirmedOperator), vehicleNames: records[0].vehicleNames || null,
+        candidateVehicleIds: [...new Set(records.flatMap(row => row.candidate_vehicle_ids || []))],
+        sourceUpdatedAt: timestamp(records[0].created_at), sourceEvidence: records.map(row => row.sourceEvidence).filter(Boolean) });
+      continue;
+    }
     const { toll, operatorId: owner } = candidates[0];
     if (owner !== operatorId) continue;
     const amountCents = moneyCents(toll.debit);
     if (amountCents === null) review.amounts++;
     rows.push({ id: `sunpass:${transaction}`, reference: toll.transaction_number, date: toll.date, category: 'tolls',
       type: 'Toll transaction', description: toll.description_plaza || '', amountCents, treatment: 'expense',
-      source: 'SunPass', processed: null, sourceUpdatedAt: timestamp(toll.created_at) });
+      source: 'SunPass', processed: null, sourceUpdatedAt: timestamp(toll.created_at), ...(toll.sourceEvidence ? { sourceEvidence: toll.sourceEvidence } : {}) });
   }
-  review.tolls += new Set((raw.fastrak || []).filter((row) => inRange(row.date)).map((row) => row.row_key)).size;
+  for (const toll of (raw.fastrak || []).filter(row=>inRange(row.date))) {
+    const datedOperators=new Set(snapshot.facts.filter(fact=>fact.date===toll.date&&[fact.vehicleId,...(fact.vehicleIds||[])].some(id=>toll.candidate_vehicle_ids?.includes(id))).map(fact=>fact.operatorId));
+    if(datedOperators.size&&!datedOperators.has(operatorId))continue;
+    review.tolls++;
+    reviewRecords.push({id:`fastrak:${toll.row_key}`,reference:toll.reference,date:toll.date,type:'FasTrak toll',category:'tolls',treatment:'expense',
+      amountCents:toll.amount_cents,description:toll.exit_plaza||'',reason:toll.review_reason,unconfirmedOperator:true,
+      candidateVehicleIds:toll.candidate_vehicle_ids,vehicleNames:toll.vehicleNames,
+      sourceUpdatedAt:timestamp(toll.ingested_at||toll.created_at),sourceEvidence:toll.sourceEvidence});
+  }
   const uberGroups = new Map();
   const expectedUberDivision = { DIV_2: 'div2', DIV_3U: 'div3', DIV_12: 'div12' }[division.type === 'uber' ? division.code : ''];
   for (const record of raw.uberTolls || []) {
@@ -144,7 +179,10 @@ export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, 
   rows.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const totals = categories.map((category, index) => {
     const items = rows.filter((row) => row.category === category);
+    const unresolved = reviewRecords.filter(row => row.category === category);
     return { category, label: labels[index], count: items.length,
+      reviewCount: unresolved.length, reviewAmountCount: unresolved.filter(row => Number.isSafeInteger(row.amountCents)).length,
+      reviewAmountCents: unresolved.filter(row => Number.isSafeInteger(row.amountCents)).reduce((sum,row) => sum + row.amountCents,0),
       creditCount: items.filter((row) => row.treatment === 'credit' && row.amountCents !== null).length,
       deductionCount: items.filter((row) => row.treatment === 'deduction' && row.amountCents !== null).length,
       expenseCount: items.filter((row) => row.treatment === 'expense' && row.amountCents !== null).length,
@@ -153,8 +191,8 @@ export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, 
       expenseCents: items.filter((row) => row.treatment === 'expense' && row.amountCents !== null).reduce((sum, row) => sum + row.amountCents, 0),
     };
   });
-  return { divisionId: id(division), operatorId, period, rows, totals, review, orionRecords: orionRecords.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
+  return { divisionId: id(division), operatorId, period, rows, totals, review, reviewRecords, orionRecords: orionRecords.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
     uberTollSourceAvailable: raw.uberTollSourceAvailable === true,
     identityLinked: identities.some((link) => link.kind === 'operator' && link.entityId === operatorId),
-    refreshedAt: raw.readAt, sourceLatestAt: rows.map((row) => row.sourceUpdatedAt).filter(Boolean).sort().at(-1) || null };
+    refreshedAt: raw.readAt, sourceLatestAt: [...rows,...reviewRecords].map((row) => row.sourceUpdatedAt).filter(Boolean).sort().at(-1) || null };
 }

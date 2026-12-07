@@ -97,9 +97,20 @@ function addTerms(pdf, { font, bold, doc, contract }) {
     const method = { hour:'Revenue hours',trip:'Completed trips',distance:'Trip mileage bands','online hour':'Uber online hours',review:'Requires configuration' }[terms.rules?.model] || terms.paymentBasis;
     line(`Payment basis: ${method}. ${terms.tuiMode === 'tui' ? 'TUI' : 'Non-TUI'}.`,true);
     line('The rates below are the entered rates for this contract, including any differences from the printed reference rates.');
-    for (const rate of terms.rates) line(`${rate.label}: ${rate.amount === '' ? 'Not specified' : `$${Number(rate.amount).toFixed(2)}`} / ${rate.unit}`);
+    for (const rate of terms.rates.filter(rate => !(terms.tui?.method === 'distance_bands' && (rate.role === 'incentive' || rate.role === 'reference' && /top.?up/i.test(rate.label))))) {
+      line(`${rate.label}: ${rate.amount === '' ? 'Not specified' : `$${Number(rate.amount).toFixed(2)}`} / ${rate.unit}`);
+    }
     if (terms.rules?.model === 'distance') line(`Base fare through ${terms.rules.baseMiles} miles; middle fare through ${terms.rules.flatMiles} miles.`);
-    if (terms.tuiMode === 'tui') line('TUI counts only actual logged-in time inside the scheduled window.');
+    if (terms.tuiMode === 'tui') {
+      line(`TUI: ${terms.tui?.enabled === false ? 'Disabled' : 'Enabled'}.`,true);
+      if (terms.tui?.method === 'distance_bands') for (const tier of terms.tui.tiers || []) {
+        const fare = cents => Number.isSafeInteger(cents) ? `$${(cents/100).toFixed(2)}` : 'Not specified';
+        line(`${tier.minPercent}% TUI: base fare ${fare(tier.baseCents)}; middle-mile fare ${fare(tier.middleCents)}; excess-mile rate ${fare(tier.mileCents)}.`);
+      }
+      line('TUI counts only actual logged-in time inside the scheduled window.');
+    }
+    if (terms.contractCore?.weeklyHours != null) line(`Contracted core hours: ${terms.contractCore.weeklyHours} per week. Timezone: ${terms.contractCore.timezone || 'Not specified'}.`,true);
+    for (const route of terms.contractCore?.routes || []) line(`Route / incentive ${route.route}: ${route.days.join(', ')}; ${route.start} - ${route.end}.`);
     if (terms.fuel && terms.fuel.mode !== 'off') line(`Fuel: ${terms.fuel.mode === 'trip' ? 'Per completed trip' : 'In-service mileage'}; benchmark ${FUEL_BENCHMARKS.find((row)=>row.id===terms.fuel.benchmark)?.label || 'not specified'}; price ${terms.fuel.comparison === 'gte' ? 'at or above' : 'above'} ${terms.fuel.threshold || 'not specified'} USD/gallon. MPG: ${Object.entries(terms.fuel.mpg || {}).map(([k,v])=>`${k.replaceAll('_',' ')} ${v}`).join(', ')}`);
     for (const rule of terms.uberStandards || []) line(`${rule.label}: ${rule.requirement}`);
   }

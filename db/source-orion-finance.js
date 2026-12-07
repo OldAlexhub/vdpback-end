@@ -5,7 +5,7 @@ import sql from 'mssql';
 export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = sql }) {
   const required = ['tenant_ID', 'Application_client_ID', 'Value_ID', 'SQL_endpoint', 'database'];
   return Object.freeze({
-    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false }) {
+    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false }) {
       if (required.some((key) => !env[key])) throw new Error('Orion financial records are not configured.');
       let pool;
       try {
@@ -35,6 +35,14 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           if (rows.length > 10000) throw new Error();
           return rows;
         }
+        async function readBatches(ids, query) {
+          const unique = [...new Set(ids)], result = new Map();
+          for (let offset = 0; offset < unique.length; offset += 500) {
+            for (const row of await read(unique.slice(offset, offset + 500), query)) result.set(JSON.stringify(row), row);
+            if (result.size > 10000) throw new Error();
+          }
+          return [...result.values()];
+        }
         // Rank BEFORE filtering date, operator and archive state: a correction
         // that moves or archives a record must supersede its older import.
         // The api view is date-limited and silver currently lags this source.
@@ -49,15 +57,70 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           expenseType, expenseAmount, commentText, performanceDetails, isArchived, isProcessed, ingestion_date
           FROM latest WHERE latest_rank=1 AND TRY_CONVERT(date,[date]) BETWEEN @from AND @to
           AND (referenceOperatorId IN (/*ids*/) OR operatorId IN (/*ids*/))`);
+        const tollVehicles = await read(vehicleIds, `WITH latest AS (
+          SELECT id,plate,tollPass,request_date,ingestion_date,
+            DENSE_RANK() OVER (PARTITION BY id,request_date ORDER BY ingestion_date DESC) AS latest_rank
+          FROM DWH_LH.orion.bronze_orion_fleetlist
+        ) SELECT TOP (10001) id,plate,tollPass,request_date,ingestion_date FROM latest WHERE latest_rank=1 AND id IN (/*ids*/)`);
         const tolls = await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, transaction_number, row_key,
-          CONVERT(varchar(10),transaction_date,23) AS [date], driver, debit, description_plaza,
+          CONVERT(varchar(10),transaction_date,23) AS [date], CONVERT(varchar(8),transaction_time,108) AS transaction_time,
+          transponder_license_plate, driver, debit, description_plaza,
           is_within_start_end_time, fleet_match_status, created_at
           FROM api.vw_tolls_sunpass WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`);
+        // The daily feeds have no operational division ID or driver/time-match
+        // flags. Scope by canonical vehicle identifiers, retain all registration
+        // versions for matching candidates, and never interpret import periods
+        // as dated transponder assignments.
+        const plateKey = value => String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const unitKey = value => String(value || '').trim().toUpperCase();
+        const plateValues = [...vehiclePlates,...tollVehicles.map(row=>row.plate)];
+        const vehicleKeys = [...vehicleCodes.map(unitKey).filter(Boolean).map(value => `unit:${value}`),
+          ...plateValues.map(plateKey).filter(Boolean).map(value => `plate:${value}`)];
+        const sunpassTransponders = await readBatches(vehicleKeys, `WITH candidates AS (
+          SELECT DISTINCT transponder_number FROM api.vw_sunpass_transponder
+          WHERE CONCAT('unit:',UPPER(LTRIM(RTRIM(friendly_name)))) IN (/*ids*/)
+             OR CONCAT('plate:',UPPER(REPLACE(REPLACE(LTRIM(RTRIM(associated_plate)),' ',''),'-',''))) IN (/*ids*/)
+        ) SELECT TOP (10001) t.transponder_number,t.associated_plate,t.friendly_name,t.transponder_status,
+          t.ingested_at,t.master_loaded_at FROM api.vw_sunpass_transponder t
+          INNER JOIN candidates c ON t.transponder_number=c.transponder_number`);
+        const transactionKeys = [...sunpassTransponders.map(row => String(row.transponder_number || '').trim()).filter(Boolean).map(value => `transponder:${value}`),
+          ...plateValues.map(plateKey).filter(Boolean).map(value => `plate:${value}`),
+          ...tolls.map(row => String(row.transaction_number || '').trim()).filter(Boolean).map(value => `transaction:${value}`)];
+        const sunpassTransactions = await readBatches(transactionKeys, `WITH latest AS (
+          SELECT transaction_number,transaction_date,transaction_time,posted_date,transponder_license_plate,
+            amount,descrption_plaza,ingested_at,master_loaded_at,
+            DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
+          FROM api.vw_sunpass_transactions
+        ) SELECT TOP (10001) transaction_number,CONVERT(varchar(10),TRY_CONVERT(date,transaction_date,101),23) AS [date],
+          transaction_time,CONVERT(varchar(10),TRY_CONVERT(date,posted_date,101),23) AS posted_date,
+          transponder_license_plate,amount,descrption_plaza,ingested_at,master_loaded_at
+          FROM latest WHERE latest_rank=1 AND (
+            ((TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to
+              OR (TRY_CONVERT(date,transaction_date,101) IS NULL AND TRY_CONVERT(date,posted_date,101) BETWEEN @from AND @to))
+             AND (CONCAT('transponder:',LTRIM(RTRIM(transponder_license_plate))) IN (/*ids*/)
+               OR CONCAT('plate:',UPPER(REPLACE(REPLACE(LTRIM(RTRIM(transponder_license_plate)),' ',''),'-',''))) IN (/*ids*/)))
+            OR CONCAT('transaction:',LTRIM(RTRIM(transaction_number))) IN (/*ids*/))`);
         // Fastrak currently identifies a vehicle, not its driver. Include these
         // as review candidates; do not turn today's vehicle assignment into a charge.
         const fastrak = await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, row_key,
-          CONVERT(varchar(10),transaction_date,23) AS [date], debit, credit, exit_plaza, created_at
+          CONVERT(varchar(10),transaction_date,23) AS [date],CONVERT(varchar(8),transaction_time,108) AS transaction_time,
+          toll_tag_plate,entry_date_time,entry_plaza,entry_lane,exit_lane,debit,credit,exit_plaza,created_at
           FROM api.vw_div5_tolls_fastrack WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`);
+        const fastrakKeys = [...vehiclePlates,...tollVehicles.map(row=>row.plate),...tollVehicles.map(row=>row.tollPass),...fastrak.map(row=>row.toll_tag_plate)]
+          .map(plateKey).filter(Boolean);
+        const fastrakTransactions = await readBatches(fastrakKeys, `WITH latest AS (
+          SELECT posted_date,transaction_date,transaction_time,toll_tag_plate,entry_date_time,entry_plaza,entry_lane,
+            exit_plaza,exit_lane,debit,credit,ingested_at,master_loaded_at,
+            DENSE_RANK() OVER (PARTITION BY transaction_date,transaction_time,toll_tag_plate,entry_date_time,entry_plaza,entry_lane,exit_plaza,exit_lane
+              ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
+          FROM api.vw_fastrak_transactions
+        ) SELECT TOP (10001) CONVERT(varchar(10),TRY_CONVERT(date,transaction_date,101),23) AS [date],transaction_time,
+          CONVERT(varchar(10),TRY_CONVERT(date,posted_date,101),23) AS posted_date,toll_tag_plate,
+          entry_date_time,entry_plaza,entry_lane,exit_plaza,exit_lane,debit,credit,ingested_at,master_loaded_at
+          FROM latest WHERE latest_rank=1 AND TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to
+          AND (UPPER(REPLACE(REPLACE(LTRIM(RTRIM(toll_tag_plate)),' ',''),'-','')) IN (/*ids*/)
+            OR (RIGHT(UPPER(LTRIM(RTRIM(toll_tag_plate))),3) IN ('-AL','-AK','-AZ','-AR','-CA','-CO','-CT','-DE','-FL','-GA','-HI','-ID','-IL','-IN','-IA','-KS','-KY','-LA','-ME','-MD','-MA','-MI','-MN','-MS','-MO','-MT','-NE','-NV','-NH','-NJ','-NM','-NY','-NC','-ND','-OH','-OK','-OR','-PA','-RI','-SC','-SD','-TN','-TX','-UT','-VT','-VA','-WA','-WV','-WI','-WY','-DC')
+              AND UPPER(REPLACE(REPLACE(LEFT(LTRIM(RTRIM(toll_tag_plate)),CASE WHEN LEN(LTRIM(RTRIM(toll_tag_plate)))>3 THEN LEN(LTRIM(RTRIM(toll_tag_plate)))-3 ELSE 0 END),' ',''),'-','')) IN (/*ids*/)))`);
         // Uber refunds are DRIVER report-period credits, not vehicle toll costs.
         // Table names are a fixed allowlist. Do not mix DIV_3U with ADA/GoLink.
         const uberTollTable = { DIV_2: 'api.vw_brz_div2_tolls', DIV_3U: 'api.vw_brz_div3_tolls', DIV_12: 'api.vw_brz_div12_tolls' }[divisionCode];
@@ -101,7 +164,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             leaseCharges = { available: true, providers, agreements, operators };
           } catch { /* Keep verified adjustments if the separate lease feed fails. */ }
         }
-        return { orion, tolls, fastrak, uberTolls, uberTollSourceAvailable: Boolean(uberTollTable), leaseReferences, leaseReferencesAvailable, leaseCharges, readAt: new Date().toISOString() };
+        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable: Boolean(uberTollTable), leaseReferences, leaseReferencesAvailable, leaseCharges, readAt: new Date().toISOString() };
       } catch {
         throw new Error('Orion financial records are unavailable. Please try again shortly.');
       } finally { await pool?.close(); }

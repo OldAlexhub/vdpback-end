@@ -60,15 +60,21 @@ test('published conflicting amounts or owners remain excluded with a dated issue
   assert.equal(commitment(snapshot([moved]), inputs([]), { type: 'provider', id: 'other' }).historical, false);
 });
 
-test('zero-trip and unreported sibling schedules count; extra, off and standby assignments do not', () => {
+test('Division 13 includes additional schedules while other divisions exclude extra duties', () => {
   const row = entry(); row.components[0].completedTrips = 0;
   row.deployment.assignments.push(assignment({ runCutDay: 'sibling', runCut: 'sibling-cut' }));
   row.deployment.assignments.push(assignment({ runCutDay: 'extra', isExtra: true }), assignment({ runCutDay: 'off', status: 'off' }));
   const standby = entry({ _id: 'standby', components: [], deployment: { canonicalRoute: 'S1', routeType: 'standby', assignments: [assignment({ runCutDay: 'standby' })] } });
-  const result = commitment(snapshot([row, standby]));
-  assert.equal(result.hours, 16);
-  assert.equal(result.rows.length, 2);
-  assert.equal(result.missingAttendance.length, 1);
+  const snap = snapshot([row, standby]);
+  const result = commitment(snap);
+  assert.equal(result.hours, 24);
+  assert.equal(result.rows.length, 3);
+  assert.equal(result.missingAttendance.length, 2);
+  snap.division.code = 'DIV_6';
+  const other = commitment(snap);
+  assert.equal(other.hours, 16);
+  assert.equal(other.rows.length, 2);
+  assert.equal(other.missingAttendance.length, 1);
 });
 
 test('independent operators receive only their own dated group duties, never the whole group target', () => {
