@@ -66,14 +66,23 @@ export function providerStatementData(data, providerId, financial = { status: 'u
       if (reviewRecords.has(row.id)) sourceReview--;
       else reviewRecords.set(row.id, { ...row, operatorId: result.operatorId, operatorName });
     }
+    for (const row of result.providerRows || []) {
+      if (row.matchingPolicy === 'div13_vehicle_v1' && payee.type === 'provider' && row.providerId === providerId) candidates.push({ ...row, operatorId: null, operatorName: null });
+      else if (row.matchingPolicy === 'div13_vehicle_v1' && payee.type === 'operator' && row.candidateOperatorIds.includes(payee.id) && !reviewRecords.has(row.id)) {
+        sourceReview++;
+        reviewRecords.set(row.id, { ...row, reason: 'This shared vehicle toll cannot be assigned to one independent operator.', unconfirmedOperator: true });
+      }
+    }
     for (const row of result.rows) {
-      const dated = data.facts.filter(fact => fact.operatorId === result.operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
+      const vehicleMatched = row.matchingPolicy === 'div13_vehicle_v1';
+      const ownershipFacts = vehicleMatched ? data.facts.filter(fact => fact.vehicleId === row.vehicleId || fact.vehicleIds?.includes(row.vehicleId)) : data.facts;
+      const dated = ownershipFacts.filter(fact => fact.operatorId === result.operatorId && fact.date >= (row.periodStart || row.date) && fact.date <= (row.periodEnd || row.date));
       // Posting dates may fall on a non-working day. Only a point-date Orion
       // entry can use its dated operator history; never infer from today's
       // roster, override conflicting duty ownership, or split period credits.
       const historical = payee.type === 'provider' && !dated.length && row.source === 'Orion' && !row.periodStart && !row.periodEnd
         ? datedOrionOwner(data, ownershipInput, result.operatorId, row.date) : null;
-      const owner = financialProvider(data.facts, result.operatorId, row) || (data.providers.some(provider => provider.id === historical?.providerId) ? historical.providerId : null);
+      const owner = financialProvider(ownershipFacts, result.operatorId, row) || (data.providers.some(provider => provider.id === historical?.providerId) ? historical.providerId : null);
       const unresolved = () => {
         ownershipReview++;
         ownershipRecords.push({ ...row, operatorId: result.operatorId, operatorName,
@@ -111,7 +120,7 @@ export function providerStatementData(data, providerId, financial = { status: 'u
       ...(payee.type === 'operator' ? { sourceProviderIds: [...new Set([...(payee.sourceProviderIds || []), ...facts.map((row) => row.providerId)])].sort() } : {}) } } : {}), summary: summarizePerformance(facts, events), operators, daily, weekly, adjustments,
     financial: { status: financial.status, ownershipReview, sourceReview, ownershipRecords, reviewRecords: [...reviewRecords.values()],
       uberTollSourceAvailable: financial.operators.some((row) => row.uberTollSourceAvailable),
-      missingIdentity: financial.operators.filter((row) => !row.identityLinked && (row.rows?.length || row.reviewRecords?.length)).length },
+      missingIdentity: financial.operators.filter((row) => !row.identityLinked && [...(row.rows || []), ...(row.reviewRecords || [])].some(entry => entry.matchingPolicy !== 'div13_vehicle_v1')).length },
     totals: { grossCents: null, creditsCents: sum((row) => row.treatment === 'credit'),
       deductionsCents: sum((row) => row.treatment === 'deduction'), tollExpensesCents: sum((row) => row.category === 'tolls' && row.treatment === 'expense'),
       otherExpensesCents: sum((row) => row.category !== 'tolls' && row.treatment === 'expense'), leaseCents: null, netCents: null },

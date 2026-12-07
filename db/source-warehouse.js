@@ -24,15 +24,15 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
   let client;
   const objectId = (value) => new mongoose.mongo.ObjectId(value);
   const objectIds = (values) => [...new Set(values.filter(Boolean).map(id))].filter((value) => /^[a-f\d]{24}$/i.test(value)).map(objectId);
-  async function readNative({ collection, filter, projection, limit }) {
+  async function readNative({ collection, filter, projection, limit, sort }) {
     if (!uri || !databaseName) throw new Error('Warehouse not configured.');
     client ||= createClient(uri, { appName: 'CompassFinance-read-only-profiles', retryWrites: false, readPreference: 'primary', maxPoolSize: 4, serverSelectionTimeoutMS: 8000, connectTimeoutMS: 8000, socketTimeoutMS: 15000 });
-    const records = await client.db(databaseName).collection(collection).find(filter, { projection, maxTimeMS: 10000 }).limit(limit + 1).toArray();
+    const records = await client.db(databaseName).collection(collection).find(filter, { projection, maxTimeMS: 10000, ...(sort ? { sort } : {}) }).limit(sort ? limit : limit + 1).toArray();
     if (records.length > limit) throw new Error('Reporting range exceeds the read limit.');
     return records;
   }
   const syncedRead = sourceSync?.reader('mongo-warehouse-v1', readNative);
-  const read = (collection, filter, projection, limit = 25000) => (syncedRead || readNative)({ collection, filter, projection, limit });
+  const read = (collection, filter, projection, limit = 25000, sort) => (syncedRead || readNative)({ collection, filter, projection, limit, ...(sort ? { sort } : {}) });
   async function relatedRoster(collection, base, references, projection) {
     const records = new Map(base.map((record) => [id(record), record]));
     let wanted = [...references, ...base.map((record) => record.mergedInto)];
@@ -46,6 +46,17 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
     return [...records.values()];
   }
   return Object.freeze({
+    async loadContractRoutes(divisionId, refresh = false) {
+      const load = async () => {
+        const division = objectId(divisionId);
+        const divisions = await read('divisions', { _id: division }, fields('type timezone'), 1);
+        if (!divisions.length) return null;
+        const revisions = divisions[0].type === 'uber' ? [] : await read('masterruncutrevisions', { division, ownershipVersion: 1 },
+          fields(`sequence recordedAt ${nested('assignments', 'assignmentId route routeType routeActive providerId operatorId daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId startTime endTime status')}`), 1, { sequence: -1 });
+        return { division: divisions[0], revision: revisions[0] || null };
+      };
+      return refresh && sourceSync ? sourceSync.fresh(load) : load();
+    },
     async loadProviderLinks(providerId) {
       return read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': objectId(providerId) }, fields('kind orionId profiles.entityId profiles.division'), 30);
     },

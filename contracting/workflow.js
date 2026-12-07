@@ -10,6 +10,7 @@ import { currentCalendarDate } from '../domain/pay-cycles.js';
 import catalog from '../domain/calculation-catalog.json' with { type: 'json' };
 import contractFiles from './bundled-documents.json' with { type: 'json' };
 import { effectiveIntroVideo, confirmIntroVideo } from './intro-video.js';
+import { selectedContractRoutes } from '../domain/contract-route-options.js';
 
 export const fail = (message, status = 400) => { throw new RevisionError(message, status); };
 const text = (value, label, max = 160, required = true) => { if (typeof value !== 'string' || value.length > max || (required && !value.trim())) fail(`Enter ${label} (up to ${max} characters).`); return value.trim(); };
@@ -67,7 +68,7 @@ export function refreshStatus(contract) { if (contract.status !== 'voided') cont
 export const locked = (contract, doc, party) => doc.branch === 'schedulea' && contract.documents.some((row) => row.branch === 'serviceagreement' && (party === 'contractor' ? !row.contractor?.signedAt : row.status !== 'completed'));
 export function checkVersion(contract, input) { if (input.expectedVersion !== contract.version) fail('The contract changed. Refresh it before continuing.', 409); if (contract.status === 'voided') fail('This contract was withdrawn.', 410); }
 
-export function createContract(state, division, payee, input, actor, now, introVideoPolicy) {
+export function createContract(state, division, payee, input, actor, now, introVideoPolicy, contractRoutes) {
   if (state.contracts.some(row => row.division.id === division.id && row.payee.type === payee.type && row.payee.id === payee.id && !['completed','voided'].includes(row.status))) fail('This profile already has a contract awaiting signatures. Open it or withdraw it before preparing another.',409);
   const effectiveDate = validateTermsDate(input.effectiveDate);
   if (effectiveDate < currentCalendarDate(now)) fail('Choose today or a future effective date.');
@@ -90,9 +91,14 @@ export function createContract(state, division, payee, input, actor, now, introV
     if (selected.terms) {
       // The shared style owns method, arrangement, rate purposes and units.
       // Only structured payee terms enter the package and later revisions.
-      const allowed = template.branch === 'schedulea' ? ['rates','tui','contractCore','fuel','uberStandards','notes'] : ['notes'];
+      const allowed = template.branch === 'schedulea' ? ['rates','tui','contractCore','fuel','uberStandards','notes'] : [];
       for (const field of allowed) if (Object.hasOwn(selected.terms,field)) doc.finance.terms[field] = structuredClone(selected.terms[field]);
       doc.finance.terms.profileContract = true;
+    }
+    if (template.branch === 'schedulea' && contractRoutes?.applicable) {
+      doc.finance.terms.contractCore = selectedContractRoutes(contractRoutes, selected.routeIds, fail);
+      doc.finance.routeSelection = { source: 'division_needs', revisionId: contractRoutes.revisionId,
+        recordedAt: contractRoutes.recordedAt, routeIds: [...selected.routeIds] };
     }
     // Only amounts may vary here; the selected engine owns the structure.
     if (template.branch === 'schedulea' && selected.amounts !== undefined) {
@@ -100,8 +106,9 @@ export function createContract(state, division, payee, input, actor, now, introV
       doc.finance.terms.rates.forEach((rate,i) => { rate.amount = selected.amounts[i]; });
     }
     const answers = { ...(selected.values || {}) };
-    if (template.branch === 'schedulea' && selected.terms?.contractCore) {
-      const core = selected.terms.contractCore;
+    const structuredCore = template.branch === 'schedulea' && (contractRoutes?.applicable || selected.terms?.contractCore);
+    if (structuredCore) {
+      const core = doc.finance.terms.contractCore;
       for (const field of doc.fields.filter(row=>row.fillBy==='staff')) {
         if (field.key === 'contract_hours_per_week') answers[field.id] = core.weeklyHours;
         const match = field.key.match(/^incentives\.(\d+)\.(number|days|start|end)$/);
@@ -116,7 +123,7 @@ export function createContract(state, division, payee, input, actor, now, introV
     applyAnswers(doc, 'staff', answers); autofill(doc, contract, 'staff'); requireComplete(doc,'staff');
     doc.data = shapeData(doc); delete doc.markModified;
     const entered = doc.fields.filter((row) => !isMark(row) && row.fillBy === 'staff' && !row.source && doc.values[row.id] != null
-      && !(selected.terms?.contractCore && (row.key === 'contract_hours_per_week' || /^incentives\.\d+\.(number|days|start|end)$/.test(row.key))))
+      && !(structuredCore && (row.key === 'contract_hours_per_week' || /^incentives\.\d+\.(number|days|start|end)$/.test(row.key))))
       .map((row) => `${row.label}: ${Array.isArray(doc.values[row.id]) ? doc.values[row.id].join(', ') : doc.values[row.id]}`);
     doc.finance.terms.notes = [doc.finance.terms.notes,...entered].filter(Boolean).join('\n');
     contract.documents.push(doc);

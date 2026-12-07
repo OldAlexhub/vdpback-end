@@ -1,5 +1,5 @@
 import { buildWarehouseSnapshot, operatorTrips, summarizePerformance, id } from './warehouse-performance.js';
-import { adjustmentIdentities, buildOperatorAdjustments, moneyCents } from './operator-adjustments.js';
+import { adjustmentIdentities, buildOperatorAdjustments, buildVehicleTolls, moneyCents } from './operator-adjustments.js';
 import { prepareSunpassTolls } from './sunpass-tolls.js';
 import { prepareFastrakTolls } from './fastrak-tolls.js';
 import { providerStatementData, financialRecordsForOperator } from './provider-statements.js';
@@ -8,6 +8,7 @@ import { fuelSettings } from './fuel-rules.js';
 import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
 import { createWorkGate } from './work-gate.js';
+import { buildContractRouteOptions } from './contract-route-options.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
   const cache = new Map();
@@ -60,6 +61,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
   const service = {
+    async contractRoutes(divisionId, refresh = false) { return buildContractRouteOptions(await source.loadContractRoutes(divisionId, refresh)); },
     refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },
     async providerIdentity(divisionId, providerId, period) {
       const { data } = await snapshot(divisionId, period);
@@ -106,6 +108,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
           includeLeaseCharges: true,
         })));
         leaseInput = { ...leaseInput, ...raw.leaseCharges, available: raw.leaseCharges?.available === true && leaseInput.linksAvailable === true };
+        raw.vehicleTolls = buildVehicleTolls(data, identities, raw);
         financial = { status: 'available', operators: [...operatorIds].map((id) => buildOperatorAdjustments(data, id, identities, financialRecordsForOperator(raw, data, history, identities, id), history)) };
         const providerVehicles = new Set(data.facts.filter((fact) => payeeOwnsFact(payee, fact)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
         leaseReferencesAvailable = raw.leaseReferencesAvailable === true;

@@ -31,7 +31,8 @@ async function setup(t){
   await database.updateContracting((state)=>{state.library.schedules.push(engine);state.templates=[['schedulea','test-trip'],['serviceagreement','service-standard-2027']].map(([branch,financeId],i)=>({id:`template-${i}`,family:`family-${i}`,version:1,name:branch,branch,filename:`${branch}.pdf`,divisionCodes:['DIV_13'],tuiMode:'non_tui',financeId,status:'ready',file:bytes.toString('base64'),sha256:'a'.repeat(64),pageCount:1,pageSizes:[{width:612,height:792}],fields:structuredClone(fields),rates:[]}));});
   return {database,temp,bytes};
 }
-const input=(payee=owner)=>({payeeKey:payee.key,effectiveDate:'2026-12-04',contractor:{company:payee.name,signerName:payee.name,email:'test@example.test',title:'Owner',phone:'5550100'},documents:[{branch:'serviceagreement',templateId:'template-1',values:{}},{branch:'schedulea',templateId:'template-0',values:{},amounts:['25.00']}]});
+const routeOptions={applicable:true,timezone:'America/Chicago',revisionId:'master-revision',recordedAt:'2026-12-04',routes:[{id:'route-option',assignmentId:'assignment',route:'309',days:['MON','TUE','WED','THU','FRI'],start:'08:00',end:'16:00',weeklyHours:40,weeklyMinutes:2400}]};
+const input=(payee=owner)=>({payeeKey:payee.key,effectiveDate:'2026-12-04',contractor:{company:payee.name,signerName:payee.name,email:'test@example.test',title:'Owner',phone:'5550100'},documents:[{branch:'serviceagreement',templateId:'template-1',values:{}},{branch:'schedulea',templateId:'template-0',values:{},amounts:['25.00'],routeIds:['route-option']}]});
 function signature(){const c=createCanvas(300,70),ctx=c.getContext('2d');ctx.font='24px sans-serif';ctx.fillText('Test signature',10,40);return {image:c.toDataURL('image/png'),method:'typed'};}
 
 test('signing API requires the configured video once and persists completion across both documents and reloads', async(t) => {
@@ -63,7 +64,8 @@ test('signing API requires the configured video once and persists completion acr
 test('private signing, ordered countersigning and profile population are division/payee scoped and immutable',async(t)=>{
   const {database,temp}=await setup(t);await database.seedStaff({username:'tester',password:'test-password'});
   const directory={providers:[{id:id(4),name:'BIG STAR-13'},provider],operators:[{...owner,currentIndependent:true,providerId:id(4)}],payees:[owner,provider,{id:id(5),type:'operator',key:`operator:${id(5)}`,name:'New inactive operator',hasOperations:false}]};
-  const server=createApp({database,sessionSecret:'contract-tests-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division,{...division,id:id(9),code:'DIV_9'}]},warehouse:{directory:async()=>directory},now:()=>now}).listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise((resolve)=>server.close(resolve)));
+  const routeReads=[];
+  const server=createApp({database,sessionSecret:'contract-tests-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division,{...division,id:id(9),code:'DIV_9'}]},warehouse:{directory:async()=>directory,contractRoutes:async(...args)=>{routeReads.push(args);return routeOptions;}},now:()=>now}).listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise((resolve)=>server.close(resolve)));
   const origin=`http://127.0.0.1:${server.address().port}`,base=`/api/staff/divisions/${division.id}/contracting`;
   assert.equal((await fetch(origin+base)).status,401);
   const login=await fetch(origin+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'tester',password:'test-password',role:'staff'})});const cookie=login.headers.get('set-cookie').split(';')[0];
@@ -77,6 +79,9 @@ test('private signing, ordered countersigning and profile population are divisio
   assert.equal((await database.getContractingState()).templates.length,beforeUpload);
   assert.equal((await call(base+'/contracts',{...input(),payeeKey:`provider:${id(4)}`})).status,400);
   const made=await call(base+'/contracts',input());assert.equal(made.status,201);let contract=made.data;
+  assert.deepEqual(routeReads.at(-1),[division.id,true]);
+  assert.equal(contract.documents[1].finance.terms.contractCore.weeklyHours,40);
+  assert.equal(contract.documents[1].finance.terms.contractCore.timezone,'America/Chicago');
   assert.equal((await call(base+'/contracts',input())).status,409,'a concurrent duplicate signing package is rejected');
   assert.equal((await database.getCalculationRevisions()).length,0);
   assert.equal((await call(`/api/staff/divisions/${id(9)}/contracting/contracts/${contract.id}`)).status,404);
@@ -132,6 +137,27 @@ test('digital package pins structured TUI and core terms and fills reviewed docu
   assert.ok((await PDFDocument.load(pdf)).getPageCount()>1);
   applyToProfile(state,state.contracts[0],actor,now);
   const saved=state.revisions.find(row=>row.kind==='schedules');assert.deepEqual(saved.terms.contractCore,core);assert.equal(saved.terms.tui.tiers[1].baseCents,doc.finance.terms.tui.tiers[1].baseCents);
+});
+
+test('new onboarding packages derive core hours and time zone on the server and retain shared service terms',async(t)=>{
+  const {database}=await setup(t),state=await database.getContractingState();
+  const request=input(provider);
+  request.documents[0].terms={notes:'Untrusted replacement service terms'};
+  request.documents[1].terms={contractCore:{weeklyHours:999,timezone:'Pacific/Honolulu',routes:[]}};
+  const invalid=structuredClone(request);invalid.documents[1].routeIds=['foreign-route'];
+  assert.throws(()=>createContract(state,division,provider,invalid,actor,now,undefined,routeOptions),/no longer open/);
+  assert.equal(state.contracts.length,0);
+  const missing=structuredClone(request);delete missing.documents[1].routeIds;
+  assert.throws(()=>createContract(state,division,provider,missing,actor,now,undefined,routeOptions),/Select 1/);
+  const source=structuredClone(routeOptions),made=createContract(state,division,provider,request,actor,now,undefined,source);
+  const core=made.documents[1].finance.terms.contractCore;
+  assert.equal(core.weeklyHours,40);assert.equal(core.timezone,'America/Chicago');assert.equal(core.routes[0].route,'309');
+  assert.equal(made.documents[1].finance.routeSelection.revisionId,'master-revision');
+  assert.doesNotMatch(made.documents[0].finance.terms.notes,/Untrusted/);
+  source.routes[0].start='10:00';source.timezone='America/New_York';
+  assert.equal(core.routes[0].start,'08:00');assert.equal(core.timezone,'America/Chicago');
+  applyToProfile(state,state.contracts[0],actor,now);
+  assert.deepEqual(state.revisions.find(row=>row.kind==='schedules').terms.contractCore,core);
 });
 
 test('completed contract sync refuses intervening profile updates and never backdates the new version',async(t)=>{

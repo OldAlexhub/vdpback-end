@@ -26,6 +26,7 @@ export function sunpassExpenseCents(value) {
 
 export function prepareSunpassTolls(snapshot, identities, raw) {
   if (raw.sunpassPrepared || !raw.sunpassTransactions?.length) return raw;
+  const vehicleOnly = snapshot.division.code === 'DIV_13';
   const legacy = raw.tolls || [], groups = new Map(), registrations = new Map();
   const platesFor = vehicle => [vehicle.plate,...(raw.tollVehicles||[]).filter(row=>identities.some(link=>link.kind==='vehicle'&&link.entityId===vehicle.id&&key(link.sourceId)===key(row.id))).map(row=>row.plate)].map(plate).filter(Boolean);
   for (const row of raw.sunpassTransponders || []) {
@@ -42,7 +43,7 @@ export function prepareSunpassTolls(snapshot, identities, raw) {
   for (const [number, versions] of groups) {
     const newest = versions.map(imported).sort().at(-1);
     const latest = versions.filter(row => imported(row) === newest);
-    const signatures = new Set(latest.map(row => JSON.stringify([row.date,clock(row.transaction_time),key(row.transponder_license_plate),sunpassExpenseCents(row.amount)])));
+    const signatures = new Set(latest.map(row => JSON.stringify([row.date,...(vehicleOnly ? [] : [clock(row.transaction_time)]),key(row.transponder_license_plate),sunpassExpenseCents(row.amount)])));
     for (const row of latest) {
       if (row.date && (row.date < snapshot.period.from || row.date > snapshot.period.to)) continue;
       const reference = key(row.transponder_license_plate), register = registrations.get(reference) || [];
@@ -60,20 +61,20 @@ export function prepareSunpassTolls(snapshot, identities, raw) {
         registrations: register.map(item => ({ transponder: item.transponder_number, plate: item.associated_plate, unit: item.friendly_name, observedAt: item.ingested_at })) };
       const amountCents = sunpassExpenseCents(row.amount);
       let reason = !row.transaction_number ? 'Toll transaction number is missing.' : !row.date ? 'Toll transaction date is missing or invalid.'
-        : !clock(row.transaction_time) ? 'Toll transaction time is missing or invalid.' : signatures.size > 1 ? 'Conflicting values in the latest import of this toll transaction.'
+        : !vehicleOnly && !clock(row.transaction_time) ? 'Toll transaction time is missing or invalid.' : signatures.size > 1 ? 'Conflicting values in the latest import of this toll transaction.'
           : amountCents === null ? `Toll amount cannot be read: ${String(row.amount ?? 'not reported').slice(0,80)}.` : null;
       const confirmed = !reason ? original.filter(item => item.date === row.date && clock(item.transaction_time) === clock(row.transaction_time)
         && key(item.transponder_license_plate) === reference && key(item.is_within_start_end_time) === 'YES' && key(item.fleet_match_status) === 'MATCHED') : [];
-      if (confirmed.length) {
+      if (!vehicleOnly && confirmed.length) {
         for (const item of confirmed) tolls.push({ ...item, debit: (amountCents / 100).toFixed(2), description_plaza: row.descrption_plaza || item.description_plaza,
           created_at: row.ingested_at, dailySource: true, sourceEvidence: evidence });
         continue;
       }
       if (!reason && (candidateVehicleIds.length !== 1 || mappingVariants.size > 1)) reason = 'The transponder or plate is linked to conflicting vehicles; a dated vehicle assignment is needed.';
       const linked = identities.filter(link => link.kind === 'vehicle' && link.entityId && candidateVehicleIds.includes(link.entityId));
-      if (!reason && !linked.length) reason = 'The toll vehicle does not have a unique warehouse identity in this division.';
+      if (!vehicleOnly && !reason && !linked.length) reason = 'The toll vehicle does not have a unique warehouse identity in this division.';
       const vehicleNames = [...new Set(matches.map(vehicle => vehicle.name))].join(', ');
-      if (!reason) reason = `Toll at ${clock(row.transaction_time)}${vehicleNames ? ` for vehicle ${vehicleNames}` : ''} has no confirmed driver and trip-time match.`;
+      if (!vehicleOnly && !reason) reason = `Toll at ${clock(row.transaction_time)}${vehicleNames ? ` for vehicle ${vehicleNames}` : ''} has no confirmed driver and trip-time match.`;
       tolls.push({ transaction_number: row.transaction_number || number, date: row.date, transaction_time: clock(row.transaction_time),
         fleet_id: linked[0]?.sourceId || null, candidate_vehicle_ids: candidateVehicleIds, driver: null,
         debit: amountCents === null ? null : (amountCents / 100).toFixed(2), description_plaza: row.descrption_plaza || '',

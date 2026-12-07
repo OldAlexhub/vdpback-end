@@ -44,6 +44,7 @@ export function prepareFastrakTolls(snapshot,identities,raw){
     const reason=values.size>1?'Conflicting amounts in the latest copies of this FasTrak toll.'
       :values.has(null)?'FasTrak debit or credit amount is missing or unreadable.'
         :candidateVehicleIds.length>1?'The FasTrak plate or toll tag matches conflicting warehouse vehicles.'
+          :snapshot.division?.code==='DIV_13'&&candidateVehicleIds.length===1?null
           :`FasTrak toll${time(row.transaction_time)?` at ${time(row.transaction_time)}`:''}${vehicleNames?` for vehicle ${vehicleNames}`:''} has no confirmed driver and trip-time match.`;
     fastrak.push({...row,row_key:createHash('sha256').update(identity).digest('hex').slice(0,24),
       reference:[row.date,time(row.transaction_time),row.toll_tag_plate].filter(Boolean).join(' / ')||row.row_key,

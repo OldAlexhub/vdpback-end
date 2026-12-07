@@ -77,6 +77,17 @@ test('financial gaps identify the transaction, date, operator and amount without
   assert.equal(toll.records[0].reason, 'Toll outside trip times.');
 });
 
+test('Division 13 reports matched toll expenses without creating a deduction-treatment issue', () => {
+  const financial = { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [
+    { id:'toll',date:period.from,amountCents:153,treatment:'expense',category:'tolls' },
+  ] }] };
+  const baseline = calculate([fact()], [term('div13-provider')], null, 'standard', null, 'DIV_13');
+  const result = calculate([fact()], [term('div13-provider')], null, 'standard', financial, 'DIV_13');
+  assert.equal(result.totals.tollExpensesCents,153);
+  assert.equal(result.calculation.knownSubtotalCents,baseline.calculation.knownSubtotalCents);
+  assert.ok(!result.calculation.gaps.some(row=>row.code==='toll_treatment'));
+});
+
 test('partial hours preserve unknowns; only verified adjustments enter the subtotal', () => {
   const financial = { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [
     { id: 'bonus', date: period.from, amountCents: 1000, treatment: 'credit', category: 'bonuses' },
@@ -210,6 +221,39 @@ test('entered mileage TUI tiers calculate per week from clipped contract attainm
   assert.equal(partial.calculation.earnedIncentiveCents, 808);
   assert.ok(partial.calculation.gaps.some(row => row.code === 'tui_earned_inputs'));
 });
+test('Division 13 lists one missing imported duty without cascading TUI notices on complete duties', () => {
+  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',
+    routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '16:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
+  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]) };
+  inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-17', collectedAt: '2026-11-18T08:00:00Z', publishedAt: '2026-11-18T09:00:00Z' });
+  const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '16:00',
+    actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T22:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const missing = worked('2026-11-17');
+  missing.attendance.actualStartAt = null; missing.attendance.actualEndAt = null; missing.attendance.serviceHoursBasis = null;
+  const run = facts => calculate(facts, [contracted], inputs, 'standard', null, 'DIV_13');
+  const partial = run([worked(period.from), missing]);
+  assert.deepEqual(partial.calculation.gaps.map(row => row.code), ['tui_attendance', 'lease_source']);
+  const [gap] = partial.calculation.gaps;
+  assert.equal(gap.count, 1); assert.equal(gap.records.length, 1);
+  assert.equal(gap.records[0].date, '2026-11-17');
+  assert.equal(gap.records[0].issueKind, 'pivit_timing_import');
+  assert.equal(partial.weekly[0].tui.hours, 8);
+  assert.equal(partial.weekly[0].availableTuiAttainment, .5);
+  assert.equal(partial.weekly[0].attainment, null);
+  assert.equal(partial.calculation.earnedIncentiveCents, null);
+  assert.equal(partial.calculation.estimatedCoreCents, 12720);
+  const refreshed = run([worked(period.from), worked('2026-11-17')]);
+  assert.deepEqual(refreshed.calculation.gaps.map(row => row.code), ['lease_source']);
+  assert.equal(refreshed.calculation.earnedIncentiveCents, 1616);
+  assert.equal(refreshed.calculation.estimatedCoreCents, partial.calculation.estimatedCoreCents);
+  assert.equal(refreshed.weekly[0].attainment, 1);
+  inputs.pivitDays[0].trips[0].googleCalculatedMileage = null;
+  const missingMiles = run([worked(period.from), worked('2026-11-17')]);
+  assert.deepEqual(missingMiles.calculation.gaps.map(row => row.code), ['trip_mileage', 'lease_source']);
+  assert.equal(missingMiles.calculation.gaps[0].records[0].tripId, '1');
+});
+
 test('historical commitments apply dated weekday ownership and threshold changes, without backdating the current master', () => {
   const inputs = masterInput();
   inputs.master.thresholds.push({ effectiveDate: '2026-11-19', breakMinutes: 120, revenueRatio: 1 });

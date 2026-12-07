@@ -76,7 +76,7 @@ export function dutyTui(fact, zone) {
     actualStartAt: attendance.actualStartAt || null, actualEndAt: attendance.actualEndAt || null,
     source: fact.source, sourceBasis: attendance.serviceHoursBasis || null, timezone: zone || null,
     intervals: [], loggedIntervals: [], outsideIntervals: [], breakIntervals: [], hours: null, loggedHours: null, outsideHours: null, breakHours: null };
-  const missing = (reason) => ({ ...base, status: 'missing', reason });
+  const missing = (reason, issueKind) => ({ ...base, status: 'missing', reason, ...(issueKind ? { issueKind } : {}) });
   if (fact.source === 'uber') return missing('Uber daily hour totals do not contain login/logout intervals matched to scheduled shifts.');
   if (!fact.operatorId) return missing('The dated operator identity is missing.');
   if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment has unresolved login/logout attribution.');
@@ -93,10 +93,17 @@ export function dutyTui(fact, zone) {
   if (attendance.serviceHoursBasis === 'cancelled' && !attendance.actualStartAt && !attendance.actualEndAt && fact.completedTrips === 0) {
     return { ...base, status: 'complete', reason: 'Confirmed unworked cancellation.', hours: 0, loggedHours: 0, outsideHours: 0, breakHours: 0 };
   }
-  if (fact.source === 'pivit' && attendance.serviceHoursBasis !== 'pivit_pullout_pullin') return missing('Actual pullout/pull-in times are unavailable; only planned shift times were supplied.');
+  if (fact.source === 'pivit' && attendance.serviceHoursBasis !== 'pivit_pullout_pullin') return missing(
+    attendance.serviceHoursBasis === 'pivit_shift_fallback'
+      ? 'Only planned shift times were imported. Refresh this duty’s actual Pivit pullout/pull-in times.'
+      : 'Actual pullout/pull-in times are absent from the imported Pivit duty. Check Pivit and refresh this duty’s import.',
+    'pivit_timing_import');
   if (!['source_reported', 'derived_actual_start_end', 'pivit_pullout_pullin'].includes(attendance.serviceHoursBasis)
     || /fallback|inferred|last seen in service area/i.test(`${attendance.startEvidence || ''} ${attendance.endEvidence || ''}`)) return missing('The reported timing does not establish an actual login and logout.');
   const login = instant(attendance.actualStartAt), logout = instant(attendance.actualEndAt);
+  if (fact.source === 'pivit' && (!attendance.actualStartAt || !attendance.actualEndAt)) return missing(
+    `${[!attendance.actualStartAt ? 'Pullout' : null, !attendance.actualEndAt ? 'pull-in' : null].filter(Boolean).join(' and ')} time is absent from the imported Pivit duty. Check Pivit and refresh this duty’s import.`,
+    'pivit_timing_import');
   if (login === null || logout === null) return missing(`${[login === null ? 'Actual login time' : null, logout === null ? 'actual logout time' : null].filter(Boolean).join(' and ')} missing or invalid.`);
   if (logout <= login || logout - login > 2 * DAY) return missing('Actual logout is not after login or the service interval exceeds two days.');
   const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);

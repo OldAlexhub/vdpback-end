@@ -76,7 +76,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (tui.missingRecords && weekTui) {
       const affected = tuiRows.filter(row => row.date >= week.from && row.date <= week.to && row.status === 'missing');
       gap('tui_attendance', 'Login/logout times need attention on these duties.', 'Correct the listed login/logout times or scheduled window, then refresh. Available hours remain included.', tui.missingRecords,
-        affected.map(row => record(row, { reason: row.reason, scheduledStartTime: row.scheduledStartTime, scheduledEndTime: row.scheduledEndTime,
+        affected.map(row => record(row, { reason: row.reason, ...(row.issueKind ? { issueKind: row.issueKind } : {}), scheduledStartTime: row.scheduledStartTime, scheduledEndTime: row.scheduledEndTime,
           actualStartAt: row.actualStartAt, actualEndAt: row.actualEndAt, timezone: row.timezone })));
 
     }
@@ -101,6 +101,11 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       hoursBasis: hours.basis, missingHours: hours.missing, commitment, operationsSchedule: contractCore ? operationsSchedule : undefined,
       indicative: !commitment.historical || !!hours.missing || !!hours.provisional };
   });
+  // A missing weekly input already identifies the exact affected duty/terms.
+  // Do not repeat its consequence against every otherwise complete trip duty.
+  const tuiGapWeeks = new Set(weekly.filter(week => [...gaps.values()].some(issue =>
+    /^(contract_core|tui_period_scope|tui_attendance|contract_hours|historical_commitment|schedule_)/.test(issue.code)
+    && issue.records.some(row => row.date <= week.to && (row.through || row.date) >= week.from))).map(week => week.from));
   const lines = [], seenMileage = new Set();
   for (const fact of facts) {
     const schedule = terms.find((row) => row.from <= fact.date && row.through >= fact.date)?.schedule;
@@ -175,8 +180,10 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     // TUI. Missing windows never fall back to revenue or online-hour totals.
     const attendance = tuiRows.find((row) => row.factId === fact.id);
     const incentiveQuantity = tuiActive(schedule) && ['hour', 'online hour'].includes(unit) ? attendance?.hours : quantity;
-    if (distanceTui && distanceTopUpCents === null) gap('tui_tier_inputs', 'The TUI tier illustration needs complete mileage and tier rates.', 'Complete the listed tier rates or trip-mileage items. No flat top-up is substituted.', 1, [record(fact, { reason: missingMiles ? `${missingMiles} trip(s) on this duty have unresolved mileage; see the trip items.` : 'The highest TUI tier has missing or invalid fare amounts.' })]);
-    if (distanceTui && earnedIncentiveCents === null) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
+    if (distanceTui && distanceTopUpCents === null && !(includeAdditionalService && missingMiles)) gap('tui_tier_inputs', 'The TUI tier illustration needs complete mileage and tier rates.', 'Complete the listed tier rates or trip-mileage items. No flat top-up is substituted.', 1, [record(fact, { reason: missingMiles ? `${missingMiles} trip(s) on this duty have unresolved mileage; see the trip items.` : 'The highest TUI tier has missing or invalid fare amounts.' })]);
+    const duplicateTuiGap = includeAdditionalService && (missingMiles || distanceTopUpCents === null
+      || !Number.isFinite(week?.attainment) && tuiGapWeeks.has(week?.from));
+    if (distanceTui && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
     lines.push({ date: fact.date, operatorId: fact.operatorId, scheduleId: schedule.id, revisionId: schedule.revisionId,
       quantity, unit: unitLabel, rateCents: rate, amountCents, mileageCents, missingMiles,
       earnedIncentiveCents, attainedTier: attainedTier?.minPercent ?? null,
@@ -197,7 +204,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   if (data.financial.sourceReview || data.financial.missingIdentity) gap('financial_review', 'Some financial records have missing identity, amount or period evidence.', 'Check the listed transaction and resolve its matching evidence.', data.financial.sourceReview + data.financial.missingIdentity, (data.financial.reviewRecords || []).map(adjustmentRecord));
   if (uber && !data.financial.uberTollSourceAvailable) gap('uber_toll_feed', 'A dedicated Uber toll-refund feed is not available for this division.', 'Connect the division-specific refund report; no refund amount is assumed.');
   const lease = calculateLeases({ data, snapshot, input: leaseInput, gap });
-  if (data.totals.tollExpensesCents) gap('toll_treatment', 'Verified toll expenses have not been classified as provider deductions.', 'Confirm contractual treatment; expenses remain separate from credits and deductions.');
+  if (data.totals.tollExpensesCents && !includeAdditionalService) gap('toll_treatment', 'Verified toll expenses have not been classified as provider deductions.', 'Confirm contractual treatment; expenses remain separate from credits and deductions.');
   const earnings = uber ? payee.type === 'operator' ? uberEarnings(inputs, snapshot.facts, `operator:${payee.id}`, (fact) => payee.sourceProviderIds.includes(fact.providerId) ? `operator:${fact.operatorId}` : `provider:${fact.providerId}`) : uberEarnings(inputs, snapshot.facts, providerId) : null;
   if (earnings?.totals.some((row) => row.provisional)) gap('uber_earnings_provisional', 'Some reported Uber earnings come from provisional batches.', 'Refresh after the source reports are complete. These earnings remain reference amounts outside the subtotal.');
   if (earnings?.totals.some((row) => row.currency === 'Unreported')) gap('uber_currency', 'Uber earnings reports do not identify a currency.', 'Confirm the report currency. These amounts are shown separately and excluded from USD totals.');
@@ -228,7 +235,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const result = { ...data, activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: 11, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1' } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: 13, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1' } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,

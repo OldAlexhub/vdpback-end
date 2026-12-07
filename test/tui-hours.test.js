@@ -53,6 +53,15 @@ test('DST changes use real elapsed time; ambiguous or nonexistent local schedule
 test('Pivit accepts actual route-summary pullout/pull-in and rejects planned shift fallback or trip milestones', () => {
   const fallback = dutyTui(fact({ serviceHoursBasis: 'pivit_shift_fallback' }, { source: 'pivit' }), zone);
   assert.equal(fallback.hours, null); assert.match(fallback.reason, /planned shift/);
+  assert.equal(fallback.issueKind, 'pivit_timing_import');
+  const absent = dutyTui(fact({ serviceHoursBasis: null, actualStartAt: null, actualEndAt: null }, { source: 'pivit' }), zone);
+  assert.match(absent.reason, /absent from the imported Pivit duty/);
+  assert.doesNotMatch(absent.reason, /planned shift/);
+  assert.equal(absent.issueKind, 'pivit_timing_import');
+  const oneClock = dutyTui(fact({ serviceHoursBasis: 'pivit_pullout_pullin', actualEndAt: null }, { source: 'pivit' }), zone);
+  assert.equal(oneClock.issueKind, 'pivit_timing_import');
+  assert.match(oneClock.reason, /pull-in time is absent/);
+  assert.equal(oneClock.actualStartAt, '2026-11-16T13:30:00Z');
   const actual = dutyTui(fact({ serviceHoursBasis: 'pivit_pullout_pullin' }, { source: 'pivit' }), zone);
   assert.equal(actual.hours, 8);
   const inferred = dutyTui(fact({ serviceHoursBasis: 'vision_inferred_closure' }, { source: 'vision' }), zone);

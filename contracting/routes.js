@@ -40,12 +40,21 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
     const today=currentCalendarDate(now()), on=validateTermsDate(req.query.on || today);
     if(on<today)fail('Choose today or a future effective date.');
     await seed(div);const state=await database.getContractingState();
-    res.json({today,on,payee,templates:latestTemplates(state.templates,div).map(templateView),view:calculationEngineView(state.library,div,{revisions:state.revisions,on,today,providerId:payee.type==='provider'?payee.id:null,operatorId:payee.type==='operator'?payee.id:null})});
+    const contractRoutes=await warehouse.contractRoutes(div.id,req.query.refresh==='true');
+    if(!contractRoutes)fail('Division Needs is unavailable. Try again.',503);
+    res.json({today,on,payee,contractRoutes,templates:latestTemplates(state.templates,div).map(templateView),view:calculationEngineView(state.library,div,{revisions:state.revisions,on,today,providerId:payee.type==='provider'?payee.id:null,operatorId:payee.type==='operator'?payee.id:null})});
   }));
   app.get(root+'/templates/:id/pdf',requireStaff,wrap(async(req,res) => { const div=await division(req);const state=await database.getContractingState();const row=state.templates.find((item)=>item.id===req.params.id&&availableTemplate(item,div));if(!row)fail('Template not found.',404);res.type('pdf').set('Content-Disposition','inline').send(Buffer.from(row.file,'base64')); }));
   app.post(root+'/templates',requireStaff,(req,res)=>res.status(410).json({message:'Document uploads are disabled. Prepare contracts digitally using the built-in templates.'}));
   app.post(root+'/templates/:id/review',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>reviewTemplate(state,div,req.params.id,req.body,now()))); }));
-  app.post(root+'/contracts',requireStaff,writes,wrap(async(req,res)=>{const policy=await videoPolicy(),div=await division(req),rows=await directory(div),payee=directoryPayees(rows,div).find((row)=>row.key===req.body.payeeKey);if(!payee)fail('Choose a provider or independent operator in this division.');res.status(201).json(await database.updateContracting((state)=>createContract(state,div,payee,req.body,req.session.user,now(),policy))); }));
+  app.post(root+'/contracts',requireStaff,writes,wrap(async(req,res)=>{
+    const policy=await videoPolicy(),div=await division(req),rows=await directory(div),payee=directoryPayees(rows,div).find((row)=>row.key===req.body.payeeKey);
+    if(!payee)fail('Choose a provider or independent operator in this division.');
+    const hasSchedule=Array.isArray(req.body.documents)&&req.body.documents.some(row=>row?.branch==='schedulea');
+    const contractRoutes=hasSchedule ? await warehouse.contractRoutes(div.id,true) : null;
+    if(hasSchedule&&!contractRoutes)fail('Division Needs is unavailable. Try again.',503);
+    res.status(201).json(await database.updateContracting((state)=>createContract(state,div,payee,req.body,req.session.user,now(),policy,contractRoutes)));
+  }));
   app.get(root+'/contracts/:id',requireStaff,wrap(async(req,res)=>{const div=await division(req),state=await database.getContractingState();res.json(staffView(findContract(state,div.id,req.params.id))); }));
   app.post(root+'/contracts/:id/void',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>{const c=findContract(state,div.id,req.params.id);checkVersion(c,req.body);if(c.status==='completed')fail('Completed contracts are retained. Create a new contract for changes.');c.status='voided';log(c,req.session.user.displayName || req.session.user.username,'withdrawn',now());return staffView(c);})); }));
   app.post(root+'/contracts/:id/documents/:docId/countersign',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>signDocument(state,findContract(state,div.id,req.params.id),req.params.docId,'countersigner',req.body,req.session.user,now(),req))); }));
