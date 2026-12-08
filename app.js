@@ -14,6 +14,7 @@ import { registerContractingRoutes } from './contracting/routes.js';
 import { publicUser, can, divisionAllowed, staffPermission } from './auth/access.js';
 import { registerAccountRoutes } from './auth/account-routes.js';
 import { registerSourceSyncRoutes } from './source-sync-routes.js';
+import { registerInvoiceRoutes } from './invoice-routes.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { originPolicy, untrustedCrossSite } from './auth/request-origin.js';
 import { loginThrottle } from './auth/login-throttle.js';
@@ -44,7 +45,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
     response.set('X-Content-Type-Options', 'nosniff');
     next();
   });
-  app.use((request,response,next) => (request.path.includes('/contracting/') || request.path.startsWith('/api/contract-sign/') ? express.json({ limit: '2mb' }) : express.json({ limit: request.path.endsWith('/statement-releases') ? '128kb' : '32kb' }))(request,response,next));
+  app.use((request,response,next) => (request.path.includes('/contracting/') || request.path.includes('/invoicing') || request.path.startsWith('/api/contract-sign/') ? express.json({ limit: '2mb' }) : express.json({ limit: request.path.endsWith('/statement-releases') ? '128kb' : '32kb' }))(request,response,next));
   app.use(session({
     name: sessionName,
     secret: sessionSecret,
@@ -94,6 +95,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   };
   registerAccountRoutes(app, { database, divisionDirectory, warehouse, now, refreshSession });
   registerSourceSyncRoutes(app, sourceSync);
+  registerInvoiceRoutes(app, { database, divisionDirectory, warehouse, sourceSync, now });
 
   app.get('/api/health', (request, response) => {
     response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode });

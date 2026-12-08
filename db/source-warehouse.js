@@ -46,6 +46,12 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
     return [...records.values()];
   }
   return Object.freeze({
+    async loadInvoiceInputs(divisionId, period) {
+      // Dedicated Pivit projection for customer invoices. No fares are inferred
+      // from trip costs, and no passenger identities or addresses are read.
+      return read('pivitdays', { division: objectId(divisionId), serviceDate: { $gte: period.from, $lte: period.to }, publishedAt: { $ne: null } },
+        fields(`serviceDate publishedAt collectedAt publicationWarning ${nested('trips', 'tripNumber googleCalculatedMileage numPassengers scheduledPUTime arriveAtPickupTime tripAcceptTime')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 31);
+    },
     async loadContractRoutes(divisionId, refresh = false) {
       const load = async () => {
         const division = objectId(divisionId);

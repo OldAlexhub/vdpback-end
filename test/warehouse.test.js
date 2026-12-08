@@ -268,6 +268,7 @@ test('source facade exposes only projected reads; all performance queries are di
   await source.loadContractHours(ids.division);
   await source.loadCalculationInputs(ids.division, period);
   await source.loadProviderLinks(ids.provider);
+  await source.loadInvoiceInputs(ids.division, period);
   const scheduleProjection = calls.find(call => call.collection === 'networkkpientries').settings.projection;
   for (const path of ['deployment.scheduledRevenueHours', 'deployment.assignments.scheduledRevenueHours', 'components.assignment.scheduledRevenueHours']) assert.equal(scheduleProjection[path], 1);
   const dated = calls.find(call => call.collection === 'runcutdays');
@@ -275,7 +276,7 @@ test('source facade exposes only projected reads; all performance queries are di
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);
   assert.equal(dated.settings.projection['actualReconciliation.baseline.revenueHours'], 1);
   assert.equal(options.retryWrites, false);
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadInvoiceInputs', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
   assert.ok(calls.some((call) => call.collection === 'rostersourcelinks' && call.filter.kind === 'provider' && String(call.filter['profiles.entityId']) === ids.provider));
   for (const call of calls) {
     assert.ok(call.settings.projection);

@@ -9,6 +9,7 @@ import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
 import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
+import { buildInvoiceEvidence } from './invoicing.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
   const cache = new Map();
@@ -61,6 +62,11 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
   const service = {
+    async invoicing(divisionId, period) {
+      const { data } = await snapshot(divisionId, period);
+      if (!data || data.division.code !== 'DIV_13') return null;
+      return buildInvoiceEvidence(data, await source.loadInvoiceInputs(divisionId, period));
+    },
     async contractRoutes(divisionId, refresh = false) { return buildContractRouteOptions(await source.loadContractRoutes(divisionId, refresh)); },
     refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },
     async providerIdentity(divisionId, providerId, period) {
@@ -187,5 +193,5 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       };
     },
   };
-  return { ...service, statement: (...args) => statements(() => service.statement(...args)) };
+  return { ...service, invoicing: (...args) => statements(() => service.invoicing(...args)), statement: (...args) => statements(() => service.statement(...args)) };
 }

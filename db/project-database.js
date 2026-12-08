@@ -13,6 +13,7 @@ import { reviewedCoreAdditions } from '../domain/reviewed-contract-core.js';
 import { providerHandoverRevisions } from '../domain/provider-handovers.js';
 import { statementWorkflow } from './statement-workflow.js';
 import { statementStream } from '../domain/statement-readiness.js';
+import { invoiceStore } from './invoice-store.js';
 
 import { openLocalProjectState } from './local-project-state.js';
 import { openMongoProjectState } from './mongo-project-state.js';
@@ -34,6 +35,7 @@ export function createProjectDatabase(storage) {
     close: () => storage.close(),
     sessionStore: storage.sessionStore,
     sourceSyncStore: storage.sourceSyncStore,
+    ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
     ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions'], scope, options),
       (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
