@@ -1,4 +1,4 @@
-import { BILLING_FIELDS, METRIC_FIELDS, PDC_FIELDS, InvoiceError, defaultInvoice, invoicePeriod, calculateInvoice } from './domain/invoicing.js';
+import { BILLING_FIELDS, METRIC_FIELDS, PDC_FIELDS, InvoiceError, defaultInvoice, invoiceInputWithEvidence, invoicePeriod, calculateInvoice } from './domain/invoicing.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
 import { exportInvoice } from './invoicing/export.js';
 
@@ -27,7 +27,7 @@ export function registerInvoiceRoutes(app,{database,divisionDirectory,warehouse,
   }));
   app.get(`${base}/source`,handle(async(req,res,division)=>{
     const period=invoicePeriod(req.query.month,now()),evidence=await load(division,period);
-    res.json({evidence,input:defaultInvoice(req.query.month,now())});
+    res.json({evidence,input:invoiceInputWithEvidence(defaultInvoice(req.query.month,now()),evidence)});
   }));
   app.post(`${base}/refresh`,handle(async(req,res,division)=>{
     const period=invoicePeriod(req.body?.month,now());
@@ -37,7 +37,7 @@ export function registerInvoiceRoutes(app,{database,divisionDirectory,warehouse,
     const {input,expectedId,sourceHash}=req.body||{};
     if(expectedId!==null&&(typeof expectedId!=='string'||! /^[a-f\d-]{36}$/i.test(expectedId)))throw new InvoiceError('Open an invoice before saving.');
     const period=invoicePeriod(input?.month,now()),evidence=await load(division,period);
-    if(sourceHash!==evidence.hash)throw new InvoiceError('Pivit data changed. Refresh the source figures and review before saving.',409);
+    if(sourceHash!==evidence.hash)throw new InvoiceError('Source data changed. Refresh the source figures and review before saving.',409);
     const calculation=calculateInvoice(input,evidence,now());
     res.status(201).json(await database.saveInvoice(division,calculation,evidence,expectedId,req.session.user,now()));
   }));

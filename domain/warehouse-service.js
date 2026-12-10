@@ -65,7 +65,11 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     async invoicing(divisionId, period) {
       const { data } = await snapshot(divisionId, period);
       if (!data || data.division.code !== 'DIV_13') return null;
-      return buildInvoiceEvidence(data, await source.loadInvoiceInputs(divisionId, period));
+      const batches = await source.loadInvoiceInputs(divisionId, period);
+      let reports;
+      try { reports = await source.loadInvoiceReports(data); }
+      catch { reports = { unavailable: true }; }
+      return buildInvoiceEvidence(data, batches, reports);
     },
     async contractRoutes(divisionId, refresh = false) { return buildContractRouteOptions(await source.loadContractRoutes(divisionId, refresh)); },
     refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },

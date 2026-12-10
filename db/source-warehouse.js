@@ -50,7 +50,24 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
       // Dedicated Pivit projection for customer invoices. No fares are inferred
       // from trip costs, and no passenger identities or addresses are read.
       return read('pivitdays', { division: objectId(divisionId), serviceDate: { $gte: period.from, $lte: period.to }, publishedAt: { $ne: null } },
-        fields(`serviceDate publishedAt collectedAt publicationWarning ${nested('trips', 'tripNumber googleCalculatedMileage numPassengers scheduledPUTime arriveAtPickupTime tripAcceptTime')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 31);
+        fields(`serviceDate publishedAt collectedAt publicationWarning ${nested('trips', 'tripNumber googleCalculatedMileage numPassengers scheduledPUTime arriveAtPickupTime tripAcceptTime fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId sourceDriverId actualRevenueHours revenueHoursBasis')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt acceptedAt fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')}`), 31);
+    },
+    async loadInvoiceReports(snapshot) {
+      const division = objectId(id(snapshot.division)), period = snapshot.period;
+      const submissionIds = objectIds(snapshot.facts.filter(f => f.source !== 'pivit').map(f => f.submissionId));
+      const [submissions, incidents, feedback, feedbackSettings, feedbackTickets] = await Promise.all([
+        submissionIds.length ? read('actualoperationssubmissions', { _id: { $in: submissionIds }, division, status: 'confirmed', removedAt: null },
+          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 1500) : [],
+        read('safetytickets', { division, occurredDate: { $gte: period.from, $lte: period.to }, eventType: { $in: ['Accident', 'Incident'] } },
+          fields('division ticketNumber occurredDate eventType operator operatorName vehicle vehicleName route location description preventability revision updatedAt eventKey'), 2000),
+        read('customerserviceentries', { division, month: period.from.slice(0, 7) }, fields('division month complaints compliments updatedAt'), 2),
+        // Only the reporting cutover is needed from shared source settings.
+        read('settings', {}, fields('customerServiceTicketStartMonth'), 2),
+        read('customerservicetickets', { division, receivedDate: { $gte: period.from, $lte: period.to } }, fields('division receivedDate kind validity revision updatedAt'), 2000),
+      ]);
+      const vehicleIds = objectIds(incidents.map(row => row.vehicle));
+      const incidentVehicles = vehicleIds.length ? await read('vehicles', { _id: { $in: vehicleIds }, division }, fields('plate'), 2000) : [];
+      return { submissions, incidents, incidentVehicles, feedback, feedbackSettings, feedbackTickets };
     },
     async loadContractRoutes(divisionId, refresh = false) {
       const load = async () => {

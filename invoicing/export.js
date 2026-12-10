@@ -98,9 +98,9 @@ export async function exportInvoice(invoice) {
   write('xl/worksheets/sheet1.xml',sheet(read('xl/worksheets/sheet1.xml'),cover,ref=>{
     const r=Number(ref.match(/\d+/)[0]);return r>=12&&r<=24||r>=40&&r<=45;
   }));
-  const metrics={H2:'Pivit (Google trip miles); reviewed staff entries',H4:serial(invoice.createdAt.slice(0,10)),H6:input.representative};
+  const metrics={H2:'Published operations and Compass reports; reviewed entries',H4:serial(invoice.createdAt.slice(0,10)),H6:input.representative};
   for(const line of invoice.lines)if(line.metricRow)metrics[`C${line.metricRow}`]=line.quantity;
-  for(const field of METRIC_FIELDS)metrics[`C${field.row}`]=invoice.metrics[field.key].value;
+  for(const field of METRIC_FIELDS)metrics[`C${field.row}`]=invoice.metrics[field.key].complete===false?null:invoice.metrics[field.key].value;
   for(const pdc of invoice.pdcs)metrics[`F${pdc.row}`]=dollars(pdc.amountCents);
   Object.assign(metrics,{C10:fx('IF(AND(ISNUMBER(C9),ISNUMBER(C7),C7>0),C9/C7,"")',invoice.derived.fulfillment),
     C15:fx('IF(AND(ISNUMBER(C14),ISNUMBER(C9),C9>0),1-C14/C9,"")',invoice.derived.otp),
@@ -114,7 +114,7 @@ export async function exportInvoice(invoice) {
   write('xl/worksheets/sheet3.xml',sheet(read('xl/worksheets/sheet3.xml'),incident,ref=>/^[A-G]\d+$/.test(ref)&&Number(ref.match(/\d+/)[0])>1));
   const fareEnd=Math.max(2,input.fares.length+1),fares={D1:'Duty / route reference',L2:input.faresComplete?'Reviewed fare collection log':'Not yet reported',L4:serial(invoice.createdAt.slice(0,10)),L6:input.representative,
     J2:invoice.fareQuantity==null?null:fx(`SUM(G2:G${fareEnd})`,invoice.fareQuantity),K2:invoice.fareValueCents==null?null:fx(`SUM(H2:H${fareEnd})`,dollars(invoice.fareValueCents))};
-  input.fares.forEach((row,i)=>{const r=i+2;Object.assign(fares,{[`A${r}`]:serial(row.date),[`B${r}`]:row.driver,[`C${r}`]:row.plate,[`D${r}`]:row.duty,[`E${r}`]:row.tickets,[`F${r}`]:row.other,
+  input.fares.forEach((row,i)=>{const r=i+2;Object.assign(fares,{[`A${r}`]:serial(row.date),[`B${r}`]:row.driver,[`C${r}`]:row.plate,[`D${r}`]:[row.duty,row.media].filter(Boolean).join(' · '),[`E${r}`]:row.tickets,[`F${r}`]:row.other,
     [`G${r}`]:fx(`IF(COUNT(E${r}:F${r})=2,SUM(E${r}:F${r}),"")`,row.tickets==null||row.other==null?null:row.tickets+row.other),[`H${r}`]:row.value});});
   write('xl/worksheets/sheet4.xml',sheet(read('xl/worksheets/sheet4.xml'),fares,ref=>/^[A-H]\d+$/.test(ref)&&Number(ref.match(/\d+/)[0])>1));
   for(const [file,last,letter] of [['table1.xml',Math.max(2,input.incidents.length+1),'G'],['table2.xml',fareEnd,'H']])
@@ -135,12 +135,14 @@ export async function exportInvoice(invoice) {
   Object.assign(metricFormats,{C2:3,C3:3,C4:3,C5:4,C45:3});
   const headers=letters=>Object.fromEntries([...letters].map(letter=>[`${letter}1`,{white:true,wrap:true}]));
   applyNumberFormats(zip,[['xl/worksheets/sheet1.xml',{H12:3,H13:3,H14:3,H15:4,H16:3,J12:{wrap:true}}],['xl/worksheets/sheet2.xml',metricFormats],
-    ['xl/worksheets/sheet3.xml',{...headers('ABCDEFG'),...Object.fromEntries(input.incidents.map((_,i)=>[`G${i+2}`,{wrap:true}]))}],['xl/worksheets/sheet4.xml',headers('ABCDEFGH')]]);
+    ['xl/worksheets/sheet3.xml',{...headers('ABCDEFG'),...Object.fromEntries(input.incidents.map((_,i)=>[`G${i+2}`,{wrap:true}]))}],
+    ['xl/worksheets/sheet4.xml',{...headers('ABCDEFGH'),...Object.fromEntries(input.fares.map((row,i)=>row.media?[`D${i+2}`,{wrap:true}]:null).filter(Boolean))}]]);
   for(const path of ['xl/worksheets/sheet3.xml','xl/worksheets/sheet4.xml'])write(path,read(path).replace(/<row r="1"([^>]*)>/,(_,attrs)=>`<row r="1"${attrs.replace(/\s(?:ht|customHeight)="[^"]*"/g,'')} ht="32" customHeight="1">`));
   // Extend row height only where entered descriptions/notes need it.
   const heights=(path,items,columnWidth)=>{let xml=read(path);for(const [row,value] of items){const height=Math.max(15,Math.ceil(value.length/columnWidth)*15);xml=xml.replace(new RegExp(`<row r="${row}"([^>]*)>`),(_,attrs)=>`<row r="${row}"${attrs.replace(/\s(?:ht|customHeight)="[^"]*"/g,'')} ht="${height}" customHeight="1">`);}write(path,xml);};
   if(input.notes)heights('xl/worksheets/sheet1.xml',[[12,input.notes]],30);
   heights('xl/worksheets/sheet3.xml',input.incidents.map((row,i)=>[i+2,row.description]),110);
+  heights('xl/worksheets/sheet4.xml',input.fares.map((row,i)=>row.media?[i+2,`${row.duty} ${row.media}`]:null).filter(Boolean),30);
   pruneUnusedStrings(zip);
   return Buffer.from(zipSync(zip,{level:6}));
 }
