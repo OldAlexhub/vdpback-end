@@ -7,7 +7,7 @@ const operatorFields = fields('name division provider employeeId mobile eligibil
 const vehicleFields = fields('code division provider vin year make model plate active mergedInto uberVehicleUuid');
 const assignmentFields = 'operator provider vehicle runCut runCutDay startTime endTime isExtra status lateToFirst lateDeploy scheduledServiceHours scheduledRevenueHours plannedRevenueHours providerWarning';
 const actualFields = 'submission runCutDay dutyStatus isExtra actualStartAt actualEndAt actualStartTime actualEndTime actualServiceHours actualRevenueHours actualLunchHours serviceHoursBasis revenueHoursBasis sourceFields.actualStartLocal sourceFields.actualEndLocal sourceFields.visionLunch.intervals.startAt sourceFields.visionLunch.intervals.endAt';
-const metricFields = 'completedTrips reportedServiceHours reportedRevenueHours otpPct otpOnTimeCount otpEligibleCount otpOnTimeRequests otpEligibleRequests otpRepairPendingTrips';
+const metricFields = 'completedTrips reportedServiceHours reportedRevenueHours otpPct otpOnTimeCount otpEligibleCount otpOnTimeRequests otpEligibleRequests otpRepairPendingTrips otpBasis otpPopulation';
 const componentFields = 'sourceRecordKey sourceDutyId sourceRow sourceRoute sourceFormat assignmentMode sourceServiceCompany sourceProvider matchedOperator matchedProvider matchedVehicle operationalOutcome';
 const nested = (prefix, names) => names.split(' ').map((name) => `${prefix}.${name}`).join(' ');
 const entryFields = fields(`division date source route sourceRouteCodes operationalOutcome updatedAt
@@ -16,7 +16,7 @@ const entryFields = fields(`division date source route sourceRouteCodes operatio
   ${nested('deployment', `${assignmentFields} canonicalRoute routeType runCutDays`)} ${nested('components.assignment', assignmentFields)}
   ${nested('deployment.assignments', `${assignmentFields} ${actualFields}`)}
   ${nested('actualOperations', actualFields)} ${nested('components.actualOperations', actualFields)}`);
-const tripFields = 'sourceTripId sourceRow sequence tripStatus scheduledPickupAt actualPickupAt actualDropoffAt scheduledPickupTime actualPickupTime actualDropoffTime pickupVarianceMinutes pickupTimingBasis scheduledPickupSource visionPickupLate sparePickupLatenessSeconds pickupWindowStartAt pickupWindowEndAt googleCalculatedMileage';
+const tripFields = 'sourceTripId sourceRow sequence tripStatus requestedPickupAt scheduledPickupAt actualPickupAt actualDropoffAt scheduledPickupTime actualPickupTime actualDropoffTime pickupVarianceMinutes pickupTimingBasis scheduledPickupSource visionPickupLate sparePickupLatenessSeconds pickupWindowStartAt pickupWindowEndAt googleCalculatedMileage';
 
 // Native driver reads only. No models, commands, indexes, writes, or raw client
 // escape hatch. Every operational query includes the selected division.
@@ -55,9 +55,10 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
     async loadInvoiceReports(snapshot) {
       const division = objectId(id(snapshot.division)), period = snapshot.period;
       const submissionIds = objectIds(snapshot.facts.filter(f => f.source !== 'pivit').map(f => f.submissionId));
-      const [submissions, incidents, feedback, feedbackSettings, feedbackTickets] = await Promise.all([
+      const names = ['submissions', 'incidents', 'feedback', 'feedbackSettings', 'feedbackTickets'];
+      const results = await Promise.allSettled([
         submissionIds.length ? read('actualoperationssubmissions', { _id: { $in: submissionIds }, division, status: 'confirmed', removedAt: null },
-          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 1500) : [],
+          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', 'sourceTripId tripStatus inVehicleMiles googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 1500) : [],
         read('safetytickets', { division, occurredDate: { $gte: period.from, $lte: period.to }, eventType: { $in: ['Accident', 'Incident'] } },
           fields('division ticketNumber occurredDate eventType operator operatorName vehicle vehicleName route location description preventability revision updatedAt eventKey'), 2000),
         read('customerserviceentries', { division, month: period.from.slice(0, 7) }, fields('division month complaints compliments updatedAt'), 2),
@@ -65,9 +66,17 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
         read('settings', {}, fields('customerServiceTicketStartMonth'), 2),
         read('customerservicetickets', { division, receivedDate: { $gte: period.from, $lte: period.to } }, fields('division receivedDate kind validity revision updatedAt'), 2000),
       ]);
-      const vehicleIds = objectIds(incidents.map(row => row.vehicle));
-      const incidentVehicles = vehicleIds.length ? await read('vehicles', { _id: { $in: vehicleIds }, division }, fields('plate'), 2000) : [];
-      return { submissions, incidents, incidentVehicles, feedback, feedbackSettings, feedbackTickets };
+      // Each feed supports different invoice fields. A trip-detail outage must
+      // not discard available safety or customer-feedback records (or vice versa).
+      const reports = { unavailableFields: [] };
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') reports[names[index]] = result.value;
+        else reports.unavailableFields.push(names[index]);
+      });
+      const vehicleIds = objectIds((reports.incidents || []).map(row => row.vehicle));
+      try { reports.incidentVehicles = vehicleIds.length ? await read('vehicles', { _id: { $in: vehicleIds }, division }, fields('plate'), 2000) : []; }
+      catch { reports.unavailableFields.push('incidentVehicles'); }
+      return reports;
     },
     async loadContractRoutes(divisionId, refresh = false) {
       const load = async () => {

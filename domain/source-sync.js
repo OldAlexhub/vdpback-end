@@ -4,7 +4,7 @@ import { createWorkGate } from './work-gate.js';
 
 export const SOURCE_SYNC_INTERVAL_MS = 60 * 60 * 1000;
 export function createSourceSync({ store, clock = Date.now, onChanged = () => {} }) {
-  const loaders = new Map(), pending = new Map(), cache = new Map();
+  const loaders = new Map(), pending = new Map(), refreshing = new Map(), cache = new Map();
   const freshReads = new AsyncLocalStorage();
   const readWork = createWorkGate({ concurrency: 2, maxQueued: 64 });
   let running = null, stopped = false, timer, epoch = 0, cacheBytes = 0;
@@ -38,7 +38,13 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
       if (fresh && !fresh.checked.has(id)) {
         if (!fresh.reads.has(id)) fresh.reads.set(id, (async () => {
           try {
-            const next = await readWork(async () => fetchFeed(namespace, query, id, await store.getFeed(id)));
+            // Concurrent live views share an actual source check. A saved-data
+            // read is never allowed to satisfy an explicit freshness check.
+            if (!refreshing.has(id)) refreshing.set(id, (async () => {
+              if (pending.has(id)) await pending.get(id);
+              return readWork(async () => fetchFeed(namespace, query, id, await store.getFeed(id)));
+            })().finally(() => refreshing.delete(id)));
+            const next = await refreshing.get(id);
             fresh.changed ||= next.changed; fresh.checked.add(id); return next.result;
           } catch (error) { await store.failure(id); throw error; }
           finally { fresh.reads.delete(id); }

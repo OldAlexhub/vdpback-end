@@ -5,7 +5,7 @@ import sql from 'mssql';
 export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = sql }) {
   const required = ['tenant_ID', 'Application_client_ID', 'Value_ID', 'SQL_endpoint', 'database'];
   return Object.freeze({
-    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false }) {
+    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false, includeSunpassCoverage = false }) {
       if (required.some((key) => !env[key])) throw new Error('Orion financial records are not configured.');
       let pool;
       try {
@@ -21,8 +21,8 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           options: { encrypt: true, trustServerCertificate: false, readOnlyIntent: true, appName: 'CompassFinance-read-only-adjustments' },
           connectionTimeout: 20000, requestTimeout: 45000, pool: { max: 1, min: 0 },
         }).connect();
-        async function read(ids, query) {
-          if (!ids.length) return [];
+        async function read(ids, query, aggregate = false) {
+          if (!ids.length && !aggregate) return [];
           if (ids.length > 1000) throw new Error();
           const request = pool.request();
           request.input('from', sqlModule.Date, new Date(`${period.from}T00:00:00Z`));
@@ -164,7 +164,28 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             leaseCharges = { available: true, providers, agreements, operators };
           } catch { /* Keep verified adjustments if the separate lease feed fails. */ }
         }
-        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable: Boolean(uberTollTable), leaseReferences, leaseReferencesAvailable, leaseCharges, readAt: new Date().toISOString() };
+        // Optional feed-wide freshness evidence for read-only diagnostics. Only
+        // dates and distinct transaction counts leave this aggregate query.
+        const sunpassCoverage = includeSunpassCoverage ? await read([], `WITH latest AS (
+          SELECT transaction_number,transaction_date,posted_date,ingested_at,master_loaded_at,
+            DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
+          FROM api.vw_sunpass_transactions
+        ) SELECT 'api.vw_sunpass_transactions' AS feed,
+          CONVERT(varchar(10),MAX(TRY_CONVERT(date,transaction_date,101)),23) AS latest_transaction_date,
+          CONVERT(varchar(10),MAX(TRY_CONVERT(date,posted_date,101)),23) AS latest_posted_date,
+          MAX(TRY_CONVERT(datetime2,ingested_at)) AS latest_import,
+          COUNT(DISTINCT CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN transaction_number END) AS period_transactions,
+          CONVERT(varchar(10),MIN(CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN TRY_CONVERT(date,transaction_date,101) END),23) AS period_first_date,
+          CONVERT(varchar(10),MAX(CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN TRY_CONVERT(date,transaction_date,101) END),23) AS period_last_date
+          FROM latest WHERE latest_rank=1
+        UNION ALL SELECT 'api.vw_tolls_sunpass' AS feed,
+          CONVERT(varchar(10),MAX(transaction_date),23) AS latest_transaction_date,
+          NULL AS latest_posted_date,MAX(TRY_CONVERT(datetime2,created_at)) AS latest_import,
+          COUNT(DISTINCT CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_number END) AS period_transactions,
+          CONVERT(varchar(10),MIN(CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_date END),23) AS period_first_date,
+          CONVERT(varchar(10),MAX(CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_date END),23) AS period_last_date
+          FROM api.vw_tolls_sunpass`, true) : undefined;
+        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable: Boolean(uberTollTable), leaseReferences, leaseReferencesAvailable, leaseCharges, ...(sunpassCoverage ? { sunpassCoverage } : {}), readAt: new Date().toISOString() };
       } catch {
         throw new Error('Orion financial records are unavailable. Please try again shortly.');
       } finally { await pool?.close(); }

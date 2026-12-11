@@ -30,12 +30,27 @@ export function reportingPeriod(query = {}, now = new Date(), serviceType = 'sta
 // weight a published percentage by completed trips. Never average percentages.
 function otpContribution(metrics = {}) {
   for (const [onTime, eligible] of [[metrics.otpOnTimeCount, metrics.otpEligibleCount], [metrics.otpOnTimeRequests, metrics.otpEligibleRequests]]) {
-    if (number(onTime) !== null && number(eligible) !== null && onTime <= eligible) return { numerator: onTime, denominator: eligible, estimated: false };
+    if (number(onTime) !== null && number(eligible) !== null && onTime <= eligible) return { numerator: onTime, denominator: eligible, estimated: false, reported: true };
   }
   if (number(metrics.completedTrips) > 0 && number(metrics.otpPct) !== null && metrics.otpPct <= 1) {
-    return { numerator: metrics.otpPct * metrics.completedTrips, denominator: metrics.completedTrips, estimated: true };
+    return { numerator: metrics.otpPct * metrics.completedTrips, denominator: metrics.completedTrips, estimated: true, reported: true };
   }
-  return { numerator: 0, denominator: 0, estimated: false };
+  return { numerator: 0, denominator: 0, estimated: false, reported: false };
+}
+
+// One aggregation for reporting and invoice review. Keep published counts and
+// their denominator; detailed manifests and mileage never replace these totals.
+export function publishedOtp(facts) {
+  const reported = facts.filter(fact => fact.otp?.reported === true || fact.otp?.denominator > 0);
+  const numerator = reported.reduce((total, fact) => total + fact.otp.numerator, 0);
+  const denominator = reported.reduce((total, fact) => total + fact.otp.denominator, 0);
+  const estimated = reported.some(fact => fact.otp.estimated);
+  const expectedTrips = facts.every(fact => number(fact.completedTrips) !== null) ? sum(facts, 'completedTrips') : null;
+  const repairPendingTrips = sum(facts, 'otpRepairPendingTrips');
+  return { value: denominator > 0 ? numerator / denominator : null, numerator, denominator, estimated,
+    expectedTrips, reportedDuties: reported.length, totalDuties: facts.length, repairPendingTrips,
+    complete: facts.length > 0 && reported.length === facts.length && !estimated && !repairPendingTrips && expectedTrips !== null
+      && facts.every(fact => fact.otp.denominator === fact.completedTrips) };
 }
 
 function uploadedDriver(source, component) {
@@ -80,15 +95,15 @@ const eventKind = (label) => ({ 'Late to First': 'lateToFirst', 'Late Deploy': '
 
 export function summarizePerformance(facts, events) {
   const knownTrips = facts.filter((fact) => fact.completedTrips !== null);
-  const otp = facts.reduce((total, fact) => ({ numerator: total.numerator + fact.otp.numerator, denominator: total.denominator + fact.otp.denominator }), { numerator: 0, denominator: 0 });
+  const otp = publishedOtp(facts);
   const eventCount = (kind) => events.filter((event) => event.kind === kind).length;
   const observed = facts.some((fact) => fact.source !== 'uber');
   return {
     uber: summarizeUber(facts),
     completedTrips: knownTrips.length ? sum(knownTrips, 'completedTrips') : null,
-    otpPct: otp.denominator > 0 ? otp.numerator / otp.denominator : null,
-    otpEligible: otp.denominator, otpEstimated: facts.some((fact) => fact.otp.estimated),
-    otpMissingRecords: facts.filter((fact) => fact.completedTrips > 0 && !fact.otp.denominator).length,
+    otpPct: otp.value,
+    otpEligible: otp.denominator, otpEstimated: otp.estimated,
+    otpMissingRecords: facts.filter((fact) => fact.completedTrips > 0 && !fact.otp?.denominator).length,
     otpRepairPendingTrips: sum(facts, 'otpRepairPendingTrips'),
     missingTripRecords: facts.length - knownTrips.length,
     lateToFirst: eventCount('lateToFirst') || (observed ? 0 : null),
@@ -137,6 +152,7 @@ export function buildWarehouseSnapshot(raw, period) {
         routeType: entry.deployment?.routeType || null,
         dutyId, runCutId: id(schedule.runCut), sourceDutyId: component.sourceDutyId || null,
         completedTrips: number(component.completedTrips), otp: otpContribution(component),
+        otpBasis: component.otpBasis || null, otpPopulation: component.otpPopulation || null,
         serviceHours: number(component.actualOperations?.actualServiceHours) ?? number(component.reportedServiceHours) ?? (components.length === 1 ? number(entry.actualOperations?.actualServiceHours) ?? number(entry.metrics?.reportedServiceHours) : null),
         revenueHours: number(component.actualOperations?.actualRevenueHours) ?? number(component.reportedRevenueHours) ?? (components.length === 1 ? number(entry.actualOperations?.actualRevenueHours) ?? number(entry.metrics?.reportedRevenueHours) : null),
         hoursBasis: component.actualOperations?.revenueHoursBasis || (component.reportedRevenueHours != null ? 'source_reported' : components.length === 1 ? entry.actualOperations?.revenueHoursBasis || 'source_reported' : null),
@@ -292,6 +308,17 @@ export function pickupTiming(trip, division) {
   if (['cancelled', 'no_show', 'scheduled', 'rejected', 'deleted'].includes(status)) return 'unavailable';
   const actual = trip.actualPickupAt ? Date.parse(trip.actualPickupAt) : NaN;
   const scheduled = trip.scheduledPickupAt ? Date.parse(trip.scheduledPickupAt) : NaN;
+  const spare = ['spare_pickup_otp', 'spare_pickup_window_end'].includes(trip.pickupTimingBasis) || trip.scheduledPickupSource === 'Spare Scheduled Pickup Time';
+  const pivit = ['pivit_pickup_window', 'pivit_requested_pickup_window'].includes(trip.pickupTimingBasis) || trip.scheduledPickupSource === 'Pivit scheduled pickup';
+  if (division.code === 'DIV_13' && (spare || pivit)) {
+    const requested = trip.requestedPickupAt ? Date.parse(trip.requestedPickupAt) : NaN;
+    const deadline = spare ? (trip.pickupWindowEndAt ? Date.parse(trip.pickupWindowEndAt) : NaN)
+      : requested + (number(division.pickupWindowMinutes) ?? 30) * 60000;
+    // Match Compass Division 13: Spare's exported window end; Pivit's requested
+    // pickup plus the division window, both compared at whole-minute precision.
+    return status === 'performed' && Number.isFinite(actual) && Number.isFinite(deadline)
+      ? Math.floor(actual / 60000) > Math.floor(deadline / 60000) ? 'late' : 'on_time' : 'unavailable';
+  }
   if (trip.pickupTimingBasis === 'spare_pickup_otp' || trip.scheduledPickupSource === 'Spare Scheduled Pickup Time') {
     return status === 'performed' && Number.isFinite(actual) && number(trip.sparePickupLatenessSeconds) !== null ? trip.sparePickupLatenessSeconds > 0 ? 'late' : 'on_time' : 'unavailable';
   }
@@ -313,7 +340,7 @@ export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEnt
     const instant = (value) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
     trips.set(key, { id: key, reference: trip.sourceTripId || `Row ${trip.sourceRow ?? trip.sequence ?? index + 1}`, date: fact.date,
       route: fact.route, source: fact.source, status: trip.tripStatus || 'unreported',
-      scheduledPickupAt: instant(trip.scheduledPickupAt), actualPickupAt: instant(trip.actualPickupAt), actualDropoffAt: instant(trip.actualDropoffAt),
+      requestedPickupAt: instant(trip.requestedPickupAt), scheduledPickupAt: instant(trip.scheduledPickupAt), actualPickupAt: instant(trip.actualPickupAt), actualDropoffAt: instant(trip.actualDropoffAt),
       scheduledPickupTime: trip.scheduledPickupTime || null, actualPickupTime: trip.actualPickupTime || null, actualDropoffTime: trip.actualDropoffTime || null,
       pickupVarianceMinutes: Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : null,
       timing: pickupTiming(trip, snapshot.division),

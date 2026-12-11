@@ -212,12 +212,12 @@ test('manual VDP sync queues a fresh scoped calculation behind automation, coale
     statement: async (divisionId, providerId, period) => {
       const fresh = scope.getStore() === true;
       reads.push({ divisionId, providerId, period, fresh });
-      if (!fresh) { entered(); await gate; }
+      if (!recollections) { entered(); await gate; }
       if (fresh && failSource) throw new Error('private source details');
-      return data(providerId === provider.id ? provider : other, fresh ? 12000 : 10000);
+      return data(providerId === provider.id ? provider : other, recollections ? 12000 : 10000);
     },
   };
-  const app = createApp({ database, warehouse, sourceSync: { fresh: action => { freshCalls++; assert.ok(recollections > freshCalls - 1); return scope.run(true, action); } },
+  const app = createApp({ database, warehouse, sourceSync: { fresh: action => { freshCalls++; assert.ok(recollections >= freshCalls - 1); return scope.run(true, action); } },
     pivitRecollection: { refresh: async (selectedDivision, selectedCycle, progress) => {
       recollections++; assert.equal(selectedDivision.id, division.id); assert.equal(selectedCycle.id, cycle.id); progress('pivit');
       if (pivitFailed) throw new Error('Pivit could not publish the refresh for 2026-11-18.');
@@ -245,12 +245,13 @@ test('manual VDP sync queues a fresh scoped calculation behind automation, coale
   const queued = (await accepted.json()).run;
   assert.equal(queued.queued, true); assert.equal(queued.refreshing, true);
   assert.equal((await (await post(input)).json()).run.id, queued.id);
-  assert.equal(freshCalls, 0);
+  assert.equal(freshCalls, 1,'automatic generation also verifies the warehouse without recollecting Pivit');
   unblock(); await automatic;
   const completed = await finish(queued.id);
   assert.equal(completed.run.total, 1); assert.equal(completed.run.changed, 1); assert.equal(completed.run.ready, 1);
-  assert.equal(freshCalls, 1); assert.equal(refreshCalls, 1);
-  assert.deepEqual(reads.filter(row => row.fresh), [{ divisionId: division.id, providerId: provider.id, period: { from: cycle.startDate, to: cycle.endDate }, fresh: true }]);
+  assert.equal(freshCalls, 2); assert.equal(refreshCalls, 2);
+  assert.ok(reads.every(row=>row.fresh));assert.equal(reads.length,3);
+  assert.deepEqual(reads.at(-1), { divisionId: division.id, providerId: provider.id, period: { from: cycle.startDate, to: cycle.endDate }, fresh: true });
   assert.equal(completed.rows.find(row => row.payee.id === other.id).readiness.amountCents, 10000);
   assert.equal((await database.getStatement(division.id, untouched.id)).calculation.knownSubtotalCents, 10000);
   assert.equal((await database.getStatement(division.id, original.id)).calculation.knownSubtotalCents, 10000);

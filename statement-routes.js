@@ -75,8 +75,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     runs.set(key, run);
     const calculate = async () => {
       try {
-        // Explicit sync reads the latest source and updates only Finance's copy.
-        if (force) warehouse.refresh?.(division.id);
+        // Division 13 automatic generation also checks the warehouse. Only an
+        // explicit Sync now requests Pivit recollection; normal checks read it.
+        if (force || division.code === 'DIV_13') warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
         const payees = directoryPayees(directory, division).filter(row => run.selection
@@ -107,7 +108,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         } catch (error) { run.errors.push({ message: error.message }); }
       }
       run.phase = 'warehouse';
-      try { await (force ? freshReads(calculate) : calculate()); }
+      try { await (force || division.code === 'DIV_13' ? freshReads(calculate) : calculate()); }
       catch { run.errors.push({ message: 'Sync could not finish. Previously calculated VDPs are retained.' }); }
       finally { run.running = false; run.completedAt = now().toISOString(); }
     })();

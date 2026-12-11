@@ -174,6 +174,30 @@ test('pickup outcomes preserve Vision flags, Spare source tolerance, Pivit deadl
   assert.equal(pickupTiming({ ...trip, actualPickupAt: null }, { pickupWindowMinutes: 30 }), 'unavailable');
 });
 
+test('Division 13 trip timing follows requested Pivit pickup and Spare window end at whole-minute precision',()=>{
+  const division={code:'DIV_13',pickupWindowMinutes:30};
+  const trip={tripStatus:'performed',pickupTimingBasis:'pivit_requested_pickup_window',requestedPickupAt:'2026-12-09T13:18:27Z',
+    scheduledPickupAt:'2026-12-09T13:40:00Z',pickupWindowEndAt:'2026-12-09T13:30:00Z',actualPickupAt:'2026-12-09T13:48:59.999Z'};
+  assert.equal(pickupTiming(trip,division),'on_time');
+  assert.equal(pickupTiming({...trip,actualPickupAt:'2026-12-09T13:49:00Z'},division),'late');
+  assert.equal(pickupTiming({...trip,requestedPickupAt:null},division),'unavailable');
+  assert.equal(pickupTiming({...trip,tripStatus:'picked_up_open'},division),'unavailable');
+  const spare={...trip,pickupTimingBasis:'spare_pickup_window_end',pickupWindowEndAt:'2026-12-09T13:48:00Z',sparePickupLatenessSeconds:100};
+  assert.equal(pickupTiming(spare,division),'on_time');
+  assert.equal(pickupTiming({...spare,pickupWindowEndAt:null},division),'unavailable');
+  assert.equal(pickupTiming({...spare,actualPickupAt:'2026-12-09T13:49:00Z'},division),'late');
+});
+
+test('invoice detail outages do not hide published trips, OTP or available reports',async()=>{
+  const raw=rawFixture();raw.division.code='DIV_13';
+  const service=createWarehouseService({source:{loadSnapshot:async()=>raw,loadInvoiceInputs:async()=>{throw new Error('fixture outage');},
+    loadInvoiceReports:async()=>({incidents:[],feedbackSettings:[{customerServiceTicketStartMonth:'2026-10'}],feedbackTickets:[]})}});
+  const result=await service.invoicing(ids.division,period);
+  assert.equal(result.metrics.fulfilled,100);assert.equal(result.performance.otp.value,.99);assert.equal(result.performance.otp.complete,true);
+  assert.equal(result.metrics.accidents,0);assert.equal(result.metrics.complaints,0);assert.equal(result.metrics.revenueMiles,undefined);
+  assert.ok(result.issues.some(issue=>issue.field==='Pivit trip detail and fares'));
+});
+
 test('service caches one snapshot, keeps provider and operator totals consistent and never returns foreign profile IDs', async () => {
   let reads = 0, time = 1000;
   const service = createWarehouseService({ clock: () => time, source: { async loadSnapshot() { reads++; return rawFixture(); }, async loadTrips() { return {}; } } });
@@ -271,6 +295,8 @@ test('source facade exposes only projected reads; all performance queries are di
   await source.loadInvoiceInputs(ids.division, period);
   const scheduleProjection = calls.find(call => call.collection === 'networkkpientries').settings.projection;
   for (const path of ['deployment.scheduledRevenueHours', 'deployment.assignments.scheduledRevenueHours', 'components.assignment.scheduledRevenueHours']) assert.equal(scheduleProjection[path], 1);
+  for (const path of ['components.otpBasis','components.otpPopulation']) assert.equal(scheduleProjection[path],1);
+  assert.equal(calls.find(call=>call.collection==='networkkpientries'&&call.filter.source==='pivit').settings.projection['components.sourceFields.tripRecords.requestedPickupAt'],1);
   const dated = calls.find(call => call.collection === 'runcutdays');
   assert.equal(String(dated.filter.division), ids.division);
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);

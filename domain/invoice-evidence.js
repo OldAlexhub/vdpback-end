@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publishedOtp } from './warehouse-performance.js';
 
 const sid = value => value == null ? '' : String(value._id || value);
 const number = value => (typeof value === 'number' || typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
@@ -26,7 +27,8 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     candidates.push({ id: `${fact.date}:${trip.sourceTripId}`, reference: String(trip.sourceTripId), date: fact.date, factId: fact.id,
       source: fact.source, operatorId: fact.operatorId, providerId: fact.providerId, vehicleId: fact.vehicleId || null,
       dutyId: fact.dutyId || fact.sourceDutyId, route: fact.route, status: trip.tripStatus, publicationId,
-      miles: number(field('googleCalculatedMileage')), passengers: number(field('passengerCount')),
+      miles: number(field(fact.source === 'spare' ? 'inVehicleMiles' : 'googleCalculatedMileage')),
+      mileageBasis: fact.source === 'spare' ? 'spare_in_vehicle_miles' : 'google_calculated_mileage', passengers: number(field('passengerCount')),
       scheduledPickupAt: field('scheduledPickupAt') || null, actualPickupAt: field('actualPickupAt') || null,
       acceptedAt: field('acceptedAt') || null, fareCollection: field('fareCollection') ?? null });
   };
@@ -68,8 +70,17 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   const trips = [], conflicted = new Set();
   for (const [key, values] of statuses) if (values.size > 1) conflicted.add(key);
   for (const [key, copies] of grouped) {
-    if (new Set(copies.map(({ publicationId, ...trip }) => signature(trip))).size > 1) conflicted.add(key);
-    if (!conflicted.has(key)) trips.push(copies[0]);
+    const detailFields = ['miles', 'passengers', 'scheduledPickupAt', 'actualPickupAt', 'acceptedAt', 'fareCollection'];
+    const identity = trip => Object.fromEntries(Object.entries(trip).filter(([field]) => field !== 'publicationId' && !detailFields.includes(field)));
+    if (new Set(copies.map(trip => signature(identity(trip)))).size > 1) conflicted.add(key);
+    if (conflicted.has(key)) continue;
+    const trip = { ...copies[0] };
+    for (const field of detailFields) if (new Set(copies.map(copy => signature(copy[field]))).size > 1) {
+      trip[field] = null;
+      issues.push({ date: trip.date, reference: trip.reference, field: 'Conflicting trip', detailField: field,
+        message: `Published copies disagree on ${field}. This field is excluded; other matching values are retained.` });
+    }
+    trips.push(trip);
   }
   for (const key of conflicted) issues.push({ date: key.slice(0, 10), reference: key.slice(11), field: 'Conflicting trip', message: 'Published copies disagree. This trip is excluded from detail-based figures.' });
   const completed = trips.filter(t => t.status === 'performed');
@@ -84,6 +95,12 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     if (value !== null) group[key] = value;
   };
   coverage(metrics, 'fulfilled', knownFacts.length ? totalTrips : null, knownFacts.length, facts.length, 'duties', knownFacts.length === facts.length && facts.length > 0);
+  const performance = { otp: publishedOtp(facts) };
+  // The workbook's >15-minute measure is separate from the published OTP rule.
+  // Store both without deriving late counts from rounded percentages or using
+  // fulfilled trips in place of the source OTP denominator.
+  fieldCoverage.publishedOtp = { known: performance.otp.denominator, total: performance.otp.expectedTrips, unit: 'trips',
+    complete: performance.otp.complete, basis: 'Published performance' };
   const withHours = facts.filter(f => number(f.revenueHours) !== null);
   coverage(metrics, 'revenueHours', withHours.length ? round(sum(withHours, 'revenueHours')) : null, withHours.length, facts.length, 'duties', withHours.length === facts.length && facts.length > 0);
   const working = facts.filter(f => f.completedTrips > 0), linked = working.filter(f => f.operatorId);
@@ -92,10 +109,11 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   const timing = completed.filter(t => instant(t.scheduledPickupAt) && instant(t.actualPickupAt));
   for (const [key, value] of Object.entries({ shortTrips: mileage.filter(t => t.miles <= 3).length, middleTrips: mileage.filter(t => t.miles > 3 && t.miles <= 8).length,
     longTrips: mileage.filter(t => t.miles > 8).length, excessMiles: round(mileage.reduce((n, t) => n + Math.max(0, t.miles - 8), 0)) }))
-    coverage(quantities, key, mileage.length || reconciled && totalTrips === 0 ? value : null, mileage.length, totalTrips, 'trips', reconciled && mileage.length === totalTrips);
+    coverage(quantities, key, mileage.length || reconciled && totalTrips === 0 ? value : null, mileage.length, totalTrips, 'trips', reconciled && mileage.length === totalTrips, 'Reconciled trip mileage');
   for (const [key, rows, value] of [['revenueMiles', mileage, round(sum(mileage, 'miles'))], ['passengers', passengers, sum(passengers, 'passengers')],
     ['lateTrips', timing, timing.filter(t => Date.parse(t.actualPickupAt) - Date.parse(t.scheduledPickupAt) > 900000).length]])
-    coverage(metrics, key, rows.length || reconciled && totalTrips === 0 ? value : null, rows.length, totalTrips, 'trips', reconciled && rows.length === totalTrips);
+    coverage(metrics, key, rows.length || reconciled && totalTrips === 0 ? value : null, rows.length, totalTrips, 'trips', reconciled && rows.length === totalTrips,
+      key === 'lateTrips' ? 'Scheduled pickup + 15 minutes' : key === 'revenueMiles' ? 'Reconciled trip mileage' : 'Reported trip passengers');
   // Acceptances are lower-bound evidence. Rejected, deleted or untimestamped
   // records cannot establish a complete offered/accepted trip count.
   const accepted = trips.filter(t => instant(t.acceptedAt));
@@ -103,6 +121,7 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   notes.offered = 'The published trip ledger does not establish the complete number of offers.';
   notes.eligibleUnfulfilled = 'Cancellation status does not establish fault or billable eligibility.';
   notes.revenueHours = 'Published duty revenue hours; confirm the invoice reporting definition.';
+  notes.lateTrips = 'This workbook measure compares scheduled pickup and arrival with a strict 15-minute threshold. Published OTP uses the warehouse pickup rules and eligible population.';
   notes.fares = 'Pivit fare collection amounts and media types are imported when published. Ticket quantities are not supplied by this API.';
   const byDuty = new Map();
   for (const trip of completed.filter(t => t.source === 'pivit')) {
@@ -126,6 +145,10 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   }
   const incidents = [];
   if (reports.unavailable) issues.push({ field: 'Compass reports', message: 'Safety, feedback and uploaded trip detail could not be refreshed. Known operational figures are retained.' });
+  const unavailable = { pivit: 'Pivit trip detail and fares', submissions: 'Confirmed trip detail', incidents: 'Safety tickets',
+    feedback: 'Monthly customer feedback', feedbackSettings: 'Customer feedback reporting policy', feedbackTickets: 'Customer feedback tickets', incidentVehicles: 'Incident vehicle plates' };
+  for (const field of reports.unavailableFields || []) issues.push({ field: unavailable[field] || field,
+    message: `${unavailable[field] || field} could not be refreshed. Other available figures are retained.` });
   if (reports.incidents) {
     const seen = new Map();
     for (const ticket of reports.incidents) {
@@ -157,7 +180,13 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     for (const key of ['complaints', 'compliments']) if (number(reports.feedback[0][key]) !== null)
       coverage(metrics, key, number(reports.feedback[0][key]), 1, 1, 'monthly report', true, 'Compass monthly feedback');
   }
-  const result = { status: 'available', period, quantities, metrics, fieldCoverage, notes, issues, publications, trips, fares, incidents,
+  const result = { status: 'available', refreshComplete: !reports.unavailable && !reports.unavailableFields?.length,
+    period, quantities, metrics, performance, fieldCoverage, notes, issues, publications, trips, fares, incidents,
+    // Pin the small consumed duty metrics as well as trip evidence so the hash
+    // detects changed source selection even if the overall total is unchanged.
+    dutyReferences: facts.map(f => ({ id: f.id, entryId: f.entryId || null, submissionId: f.submissionId || null,
+      date: f.date, source: f.source, completedTrips: f.completedTrips, revenueHours: f.revenueHours, hoursBasis: f.hoursBasis || null,
+      otp: f.otp || null, otpBasis: f.otpBasis || null, otpPopulation: f.otpPopulation || null })),
     reportReferences: { safety: incidents.map(i => ({ id: i.sourceKey, revision: i.revision })), feedback: (reports.feedbackTickets || []).map(t => ({ id: sid(t), revision: t.revision ?? null, updatedAt: t.updatedAt || null })) },
     coverage: { publishedDays: new Set(facts.map(f => f.date)).size, completedTrips: totalTrips, tripRecords: trips.length, milesKnown: mileage.length, passengersKnown: passengers.length,
       acceptedTimestamps: accepted.length, cancelled: statuses.size ? [...statuses.values()].filter(s => s.size === 1 && s.has('cancelled')).length : null,

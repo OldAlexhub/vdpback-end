@@ -113,6 +113,25 @@ test('explicit accounting refresh bypasses saved data once per query and rejects
   await sync.close();
 });
 
+test('concurrent live checks share a source read, append changed versions, and keep the saved result after failure',async()=>{
+  const fixture=fixtureStore(),store=await fixture.store;let calls=0,amount=100,release,fail=false;
+  const sync=createSourceSync({store}),read=sync.reader('fixture',async()=>{
+    calls++;if(calls>1)await new Promise(resolve=>{release=resolve;});
+    if(fail)throw new Error('fixture outage');return [{id:'row',amount}];
+  });
+  await read({division:'13'});amount=200;
+  const checks=Array.from({length:6},()=>sync.fresh(()=>read({division:'13'})));
+  while(!release)await new Promise(resolve=>setImmediate(resolve));release();
+  assert.ok((await Promise.all(checks)).every(rows=>rows[0].amount===200));assert.equal(calls,2);
+  assert.equal(fixture.tables.get('compass_finance_source_records').size,2);
+  release=null;fail=true;
+  const rejected=Promise.allSettled([sync.fresh(()=>read({division:'13'})),sync.fresh(()=>read({division:'13'}))]);
+  while(!release)await new Promise(resolve=>setImmediate(resolve));release();
+  assert.ok((await rejected).every(result=>result.status==='rejected'));assert.equal(calls,3);
+  assert.equal((await read({division:'13'}))[0].amount,200);assert.equal(fixture.tables.get('compass_finance_source_records').size,2);
+  await sync.close();
+});
+
 test('feed publication rejects a stale writer without replacing newer data', async () => {
   const store = await fixtureStore().store, feed = { _id: 'feed', namespace: 'fixture', query: '{}', checkedAt: 'first' };
   await store.publish(feed, packSourceResult('fixture', [{ id: 'row', amount: 1 }]), null);

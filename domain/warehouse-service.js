@@ -65,10 +65,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     async invoicing(divisionId, period) {
       const { data } = await snapshot(divisionId, period);
       if (!data || data.division.code !== 'DIV_13') return null;
-      const batches = await source.loadInvoiceInputs(divisionId, period);
-      let reports;
-      try { reports = await source.loadInvoiceReports(data); }
-      catch { reports = { unavailable: true }; }
+      const [detail, reporting] = await Promise.allSettled([source.loadInvoiceInputs(divisionId, period), source.loadInvoiceReports(data)]);
+      const batches = detail.status === 'fulfilled' ? detail.value : [];
+      const reports = reporting.status === 'fulfilled' ? reporting.value : { unavailable: true };
+      if (detail.status === 'rejected') reports.unavailableFields = [...(reports.unavailableFields || []), 'pivit'];
       return buildInvoiceEvidence(data, batches, reports);
     },
     async contractRoutes(divisionId, refresh = false) { return buildContractRouteOptions(await source.loadContractRoutes(divisionId, refresh)); },

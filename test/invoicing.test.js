@@ -7,6 +7,7 @@ import { buildInvoiceEvidence, calculateInvoice, defaultInvoice, invoiceInputWit
 import { exportInvoice } from '../invoicing/export.js';
 import { invoiceStore } from '../db/invoice-store.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
+import { summarizePerformance } from '../domain/warehouse-performance.js';
 import { createApp } from '../app.js';
 import { hashPassword } from '../auth/passwords.js';
 
@@ -39,6 +40,44 @@ test('unknown detail and conflicting trips retain other known figures but cannot
   source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.quantities.shortTrips,1);assert.equal(source.fieldCoverage.shortTrips.complete,false);
   ({snapshot,batch,trips}=fixture());batch.publishedLedgerRows[0].tripRecords.push({...trips[0]});source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.metrics.fulfilled,5);
   batch.publishedLedgerRows[0].tripRecords.push({...trips[0],googleCalculatedMileage:20});source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.metrics.fulfilled,5);assert.equal(source.fieldCoverage.shortTrips.complete,false);assert.ok(source.issues.some(i=>i.field==='Conflicting trip'));
+});
+
+test('published OTP shares reporting counts, remains independent of workbook timing, and pins source selection',async()=>{
+  const {snapshot,batch,trips}=fixture();
+  Object.assign(snapshot.facts[0],{otp:{numerator:4,denominator:4,estimated:false,reported:true},otpBasis:'pivit_requested_pickup_window',otpPopulation:'completed_pickups'});
+  snapshot.facts.push({...snapshot.facts[0],id:'spare',source:'spare',completedTrips:100,otp:{numerator:90,denominator:100,estimated:false,reported:true}});
+  let source=buildInvoiceEvidence(snapshot,[batch]);
+  assert.equal(source.performance.otp.value,94/104);
+  assert.equal(source.performance.otp.value,summarizePerformance(snapshot.facts,[]).otpPct);
+  assert.equal(source.performance.otp.expectedTrips,105);assert.equal(source.performance.otp.complete,false);
+  assert.equal(source.metrics.fulfilled,105);assert.equal(source.metrics.lateTrips,1);
+  assert.equal(source.dutyReferences[0].otpBasis,'pivit_requested_pickup_window');
+  snapshot.facts[1].otp.denominator=101;
+  assert.equal(buildInvoiceEvidence(snapshot,[batch]).performance.otp.complete,false,'offsetting duty mismatches cannot imply full coverage');
+  snapshot.facts[0].otpBasis='changed_basis';assert.notEqual(source.hash,buildInvoiceEvidence(snapshot,[batch]).hash);
+  snapshot.facts.pop();snapshot.facts[0].otp={numerator:5,denominator:5,reported:true,estimated:false};
+  for(const trip of trips)trip.googleCalculatedMileage=null;
+  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.performance.otp.value,1);assert.equal(source.performance.otp.complete,true);assert.equal(source.fieldCoverage.shortTrips.complete,false);
+  const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.derived.otp,.8,'workbook definition is independent of operational OTP');
+  const xml=strFromU8(unzipSync(await exportInvoice({...invoice,createdAt:now.toISOString()}))['xl/worksheets/sheet2.xml']);
+  assert.match(xml,/<c\b[^>]*r="C15"[^>]*>[^]*?<v>0.8<\/v>/);
+  snapshot.facts[0].otp={numerator:4.5,denominator:5,estimated:true,reported:true};
+  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.performance.otp.value,.9);assert.equal(source.performance.otp.estimated,true);assert.equal(source.performance.otp.complete,false);
+  snapshot.facts[0].otp={numerator:0,denominator:0,reported:true};
+  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.performance.otp.value,null);assert.equal(source.performance.otp.complete,false);
+});
+
+test('a mileage disagreement preserves agreeing passenger, timing and fare fields; status disagreements exclude detail',()=>{
+  const {snapshot,batch,trips}=fixture();
+  trips[0].fareCollection={collectedAmount:1.75,mediaType:'Cash'};
+  batch.publishedLedgerRows[0].tripRecords.push({...trips[0],googleCalculatedMileage:20});
+  let source=buildInvoiceEvidence(snapshot,[batch]);
+  assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,8);assert.equal(source.metrics.lateTrips,1);
+  assert.equal(source.fieldCoverage.passengers.complete,true);assert.equal(source.fieldCoverage.lateTrips.complete,true);
+  assert.equal(source.fieldCoverage.shortTrips.complete,false);assert.equal(source.fares[0].value,1.75);
+  assert.ok(source.issues.some(issue=>issue.detailField==='miles'));
+  batch.publishedLedgerRows[0].tripRecords.push({...trips[0],tripStatus:'cancelled'});
+  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.fieldCoverage.passengers.complete,false);assert.equal(source.fares.length,0);
 });
 test('unpublished or wrong-period detail never bills; mixed reports keep canonical published operational totals',()=>{
   const {snapshot,batch}=fixture();assert.equal(buildInvoiceEvidence(snapshot,[{...batch,publishedAt:null}]).quantities.shortTrips,undefined);
@@ -109,18 +148,38 @@ test('Pivit invoice source facade uses projected find only with division and mon
   assert.equal(call.options.projection['trips.tripAcceptTime'],1);assert.equal(call.options.projection['trips.actualTripCost'],undefined);assert.equal(call.options.projection['trips.riderName'],undefined);
   assert.equal(call.options.projection['publishedLedgerRows.tripRecords.fareCollection.collectedAmount'],1);
   assert.equal(call.options.projection['trips.fareCollection.mediaReference'],undefined);
-  await source.loadInvoiceReports({division:{_id:division.id},period:{from:'2026-11-01',to:'2026-11-30'},facts:[]});
+  await source.loadInvoiceReports({division:{_id:division.id},period:{from:'2026-11-01',to:'2026-11-30'},facts:[{source:'spare',submissionId:'000000000000000000000001'}]});
   for(const report of calls.slice(1)) {assert.ok(report.options.projection);if(report.collection!=='settings')assert.equal(String(report.filter.division),division.id);}
   const safety=calls.find(c=>c.collection==='safetytickets');assert.deepEqual(safety.filter.occurredDate,{$gte:'2026-11-01',$lte:'2026-11-30'});assert.equal(safety.options.projection.information,undefined);assert.equal(safety.options.projection.sourceData,undefined);
+  assert.equal(calls.find(c=>c.collection==='actualoperationssubmissions').options.projection['rows.tripRecords.inVehicleMiles'],1);
 });
 
 test('confirmed non-Pivit detail is reconciled, scoped, deduplicated and excludes replaced rows',()=>{
   const {snapshot,batch}=fixture();snapshot.division={_id:division.id};
   snapshot.facts.push({...snapshot.facts[0],id:'spare',source:'spare',submissionId:'submission',date:'2026-11-01',sourceDutyId:'spare-duty',completedTrips:1});
-  const row={date:'2026-11-01',sourceDutyId:'spare-duty',operator:'operator',tripRecords:[{sourceTripId:'S1',tripStatus:'performed',googleCalculatedMileage:2,passengerCount:1}]};
+  const row={date:'2026-11-01',sourceDutyId:'spare-duty',operator:'operator',tripRecords:[{sourceTripId:'S1',tripStatus:'performed',inVehicleMiles:2,googleCalculatedMileage:99,passengerCount:1}]};
   const submission={_id:'submission',division:division.id,status:'confirmed',source:'spare',rows:[row,{...row}, {...row,supersededBy:'new',tripRecords:[{sourceTripId:'old',tripStatus:'performed'}]}]};
   let result=buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]});assert.equal(result.metrics.fulfilled,6);assert.equal(result.metrics.passengers,9);assert.equal(result.quantities.shortTrips,3);assert.equal(result.fieldCoverage.shortTrips.complete,true);
+  assert.equal(result.trips.find(trip=>trip.reference==='S1').mileageBasis,'spare_in_vehicle_miles');
+  row.tripRecords[0].inVehicleMiles=0;assert.equal(buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]}).trips.find(trip=>trip.reference==='S1').miles,0);
+  delete row.tripRecords[0].inVehicleMiles;assert.equal(buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]}).fieldCoverage.shortTrips.complete,false);
   submission.division=other.id;result=buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]});assert.equal(result.quantities.shortTrips,2);assert.equal(result.fieldCoverage.shortTrips.complete,false);
+});
+
+test('independent report outages retain available safety and feedback without fabricating empty feeds',async()=>{
+  const source=createWarehouseSource({uri:'mongodb://fixture',databaseName:'fixture',createClient:()=>({db:()=>({collection:collection=>({find:()=>({limit:()=>({toArray:async()=>{
+    if(collection==='actualoperationssubmissions'||collection==='vehicles')throw new Error('fixture outage');
+    if(collection==='safetytickets')return [{_id:'ticket',division:division.id,occurredDate:'2026-11-02',eventType:'Accident',vehicle:'000000000000000000000001'}];
+    if(collection==='settings')return [{customerServiceTicketStartMonth:'2026-10'}];
+    return [];
+  }})})})}),close:async()=>{}})});
+  const {snapshot}=fixture();snapshot.division={_id:division.id};snapshot.facts[0].source='spare';snapshot.facts[0].submissionId='000000000000000000000002';
+  const reports=await source.loadInvoiceReports(snapshot);
+  assert.equal(reports.submissions,undefined);assert.equal(reports.incidents.length,1);assert.equal(reports.incidentVehicles,undefined);
+  assert.deepEqual(reports.unavailableFields,['submissions','incidentVehicles']);
+  const result=buildInvoiceEvidence(snapshot,[],reports);assert.equal(result.metrics.fulfilled,5);assert.equal(result.metrics.accidents,1);assert.equal(result.metrics.complaints,0);
+  assert.equal(result.fieldCoverage.shortTrips.complete,false);assert.ok(result.issues.some(issue=>issue.field==='Confirmed trip detail'));
+  await source.close();
 });
 
 test('fare collections and Compass tickets populate draft logs with pinned evidence and no invented ticket quantities',()=>{
@@ -138,12 +197,13 @@ test('fare collections and Compass tickets populate draft logs with pinned evide
   assert.equal(buildInvoiceEvidence(snapshot,[batch],reports).fares[0].value,1.75);
 });
 test('HTTP invoice authorization, stale source checks, version saving and immutable exports',async t=>{
-  const {store}=memoryStore();let source=evidence(),reads=0,lastPeriod;
+  const {store}=memoryStore();let source=evidence(),reads=0,lastPeriod,freshChecks=0,invalidations=0;
   const users=[{id:'staff',username:'staff',displayName:'Staff',role:'staff',owner:true,passwordHash:await hashPassword('test-pass')},
     {id:'viewer',username:'viewer',role:'staff',permissions:['invoices.view'],divisionIds:[division.id],passwordHash:await hashPassword('test-pass')},
     {id:'provider',username:'provider',role:'provider',passwordHash:await hashPassword('test-pass')}];
   const database={...store,mode:'test',findUser:async(name,role)=>users.find(u=>u.username===name&&u.role===role)};
-  const server=createApp({database,sessionSecret:'invoice-test-session-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division,other]},warehouse:{invoicing:async(id,period)=>{reads++;lastPeriod=period;return source;}},now:()=>now}).listen(0,'127.0.0.1');
+  const server=createApp({database,sessionSecret:'invoice-test-session-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division,other]},
+    sourceSync:{fresh:async action=>{freshChecks++;return action();}},warehouse:{refresh:()=>{invalidations++;},invoicing:async(id,period)=>{reads++;lastPeriod=period;return source;}},now:()=>now}).listen(0,'127.0.0.1');
   await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
   const host=`http://127.0.0.1:${server.address().port}`,url=`${host}/api/staff/divisions/${division.id}/invoicing`;
   assert.equal((await fetch(url)).status,401);
@@ -151,6 +211,7 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   const cookie=await login('staff'),headers={Cookie:cookie,'Content-Type':'application/json'};
   assert.equal((await fetch(`${url}/source?month=2026-12`,{headers})).status,200);
   assert.deepEqual(lastPeriod,{from:'2026-12-01',to:'2026-12-08'});
+  assert.equal(freshChecks,1);assert.equal(invalidations,1);
   assert.equal((await fetch(url.replace(division.id,other.id),{headers})).status,404);
   assert.equal((await fetch(url,{headers:{Cookie:await login('provider')}})).status,403);
   const viewer={Cookie:await login('viewer'),'Content-Type':'application/json'};
@@ -158,7 +219,10 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   const body={input:readyInput(),expectedId:null,sourceHash:'stale'};
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,409);
   body.sourceHash=source.hash;const response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body)});assert.equal(response.status,201);const saved=await response.json();assert.equal(saved.ready,true);
-  const before=reads;source={...source,hash:'changed'};const exported=await fetch(`${url}/${saved.id}/export`,{headers});assert.equal(exported.status,200);assert.equal(reads,before);
+  const before=reads,checksBeforeExport=freshChecks;source={...source,hash:'changed'};const exported=await fetch(`${url}/${saved.id}/export`,{headers});assert.equal(exported.status,200);assert.equal(reads,before);assert.equal(freshChecks,checksBeforeExport);
+  assert.equal(freshChecks,reads);assert.equal(invalidations,reads);
+  source={...source,refreshComplete:false};body.sourceHash=source.hash;body.expectedId=saved.id;
+  assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,503,'an incomplete verification cannot save a reviewed invoice');
   assert.equal((await fetch(`${url}/${saved.id}/export`,{headers:viewer})).status,403);
   assert.equal((await fetch(`${url.replace(division.id,other.id)}/${saved.id}`,{headers})).status,404);
 });

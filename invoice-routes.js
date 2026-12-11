@@ -12,11 +12,13 @@ export function registerInvoiceRoutes(app,{database,divisionDirectory,warehouse,
       await action(request,response,division);
     }catch(error){response.status(error instanceof InvoiceError?error.status:503).json({message:error instanceof InvoiceError?error.message:'Invoicing is unavailable. Saved versions have been retained.'});}
   };
-  const load=async(division,period,refresh=false)=>{
+  const load=async(division,period)=>{
     const today=currentCalendarDate(now()),sourcePeriod={...period,to:period.to>today?today:period.to};
     const action=()=>warehouse.invoicing(division.id,sourcePeriod);
-    if(refresh)warehouse.refresh?.(division.id);
-    const evidence=await (refresh&&sourceSync?sourceSync.fresh(action):action());
+    // Opening, polling and saving a working invoice all verify current source
+    // data. Saved-version reads and exports continue to use their pinned data.
+    warehouse.refresh?.(division.id);
+    const evidence=await (sourceSync?sourceSync.fresh(action):action());
     if(!evidence)throw new InvoiceError('Published Pivit data is unavailable for this division.',503);
     return evidence;
   };
@@ -31,12 +33,13 @@ export function registerInvoiceRoutes(app,{database,divisionDirectory,warehouse,
   }));
   app.post(`${base}/refresh`,handle(async(req,res,division)=>{
     const period=invoicePeriod(req.body?.month,now());
-    res.json({evidence:await load(division,period,true)});
+    res.json({evidence:await load(division,period)});
   }));
   app.post(base,handle(async(req,res,division)=>{
     const {input,expectedId,sourceHash}=req.body||{};
     if(expectedId!==null&&(typeof expectedId!=='string'||! /^[a-f\d-]{36}$/i.test(expectedId)))throw new InvoiceError('Open an invoice before saving.');
     const period=invoicePeriod(input?.month,now()),evidence=await load(division,period);
+    if(evidence.refreshComplete===false)throw new InvoiceError('Current source data could not be fully checked. Your draft is retained; retry before saving.',503);
     if(sourceHash!==evidence.hash)throw new InvoiceError('Source data changed. Refresh the source figures and review before saving.',409);
     const calculation=calculateInvoice(input,evidence,now());
     res.status(201).json(await database.saveInvoice(division,calculation,evidence,expectedId,req.session.user,now()));
