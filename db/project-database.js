@@ -5,6 +5,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { generatePayCycles, PAY_CYCLE_POLICY, currentCalendarDate } from '../domain/pay-cycles.js';
 import { initialCalculationLibrary, validateCalculationLibrary, retainReviewedUberStandards, createEngine } from '../domain/calculation-engine.js';
 import { createCalculationRevision, RevisionError } from '../domain/calculation-revisions.js';
+import { createHoursAmendment, contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
+import { StatementError } from '../domain/provider-statements.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
 import { fuelSettings } from '../domain/fuel-rules.js';
 import { accountStore } from '../auth/account-store.js';
@@ -37,7 +39,7 @@ export function createProjectDatabase(storage) {
     sourceSyncStore: storage.sourceSyncStore,
     ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions'], scope, options),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationRevisions'], scope, options),
       (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
       () => read(['statementReleases', 'statementApprovals'])),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
@@ -121,6 +123,7 @@ export function createProjectDatabase(storage) {
     async saveStatement(statement, actor, now = new Date()) {
       let saved;
       await updateData((current) => {
+        if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
         const statements = current.statements || [];
         const stream = statements.filter((row) => row.division.id === statement.division.id && (row.payee?.type || 'provider') === (statement.payee?.type || 'provider') && (row.payee?.id || row.provider.id) === (statement.payee?.id || statement.provider.id) && row.cycle.id === statement.cycle.id);
         const existing = stream.find((row) => row.contentHash === statement.contentHash);
@@ -130,7 +133,7 @@ export function createProjectDatabase(storage) {
         if (existing && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
         return { ...current, statements: existing ? statements : [...statements, saved],
           statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
+      }, ['statements', 'statementHeads', 'calculationRevisions'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
         payeeType: statement.payee?.type || 'provider', payeeId: statement.payee?.id || statement.provider.id });
       return structuredClone(saved);
     },
@@ -138,6 +141,16 @@ export function createProjectDatabase(storage) {
       const data = await read(['calculationRevisions']);
       if (data.calculationRevisions !== undefined && !Array.isArray(data.calculationRevisions)) throw new Error('Invalid revision history.');
       return structuredClone(data.calculationRevisions || []);
+    },
+    async saveContractHoursAmendment({ division, providerId, input, actor, now }) {
+      let saved;
+      await updateData(current => {
+        const revisions = current.calculationRevisions || [];
+        if (!Array.isArray(revisions)) throw new Error('Invalid revision history.');
+        saved = createHoursAmendment({ revisions, division, providerId, input, actor, now });
+        return { ...current, calculationRevisions: [...revisions, saved] };
+      }, ['calculationRevisions']);
+      return structuredClone(saved);
     },
     async saveCalculationRevision({ division, documentId, input, actor, now }) {
       let saved;

@@ -83,7 +83,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
       return resolveProviderIdentity(data, providerId, links, registrations);
     },
-    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null) {
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = []) {
       const { data, history } = await snapshot(divisionId, period, historyPeriod);
       const payee = data?.payees.find((row) => row.type === (operatorId ? 'operator' : 'provider') && row.id === (operatorId || providerId));
       if (!payee) return null; // Big Star grouping providers cannot receive a consolidated draft.
@@ -138,7 +138,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
           const ids = providerRegistrationIds(providerIdentityLinks(leaseInput.providerLinks, divisionId, providerId));
           orionCommitments = { ...orionCommitments, ...await identitySource.loadContractHourHistory(ids), available: true };
         } catch { /* Keep reported activity and known money; missing weekly targets block only dependent calculations. */ }
-        inputs = { ...inputs, orionCommitments };
+        inputs = { ...inputs, orionCommitments, hoursAmendments };
       }
       const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {

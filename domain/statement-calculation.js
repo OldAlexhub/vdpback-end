@@ -11,6 +11,7 @@ import { operationsCommitment } from './operations-commitment.js';
 import { coreSettings, weeklyContractCore } from './contract-core.js';
 import { hasReportedService, hasStatementData } from './statement-activity.js';
 import { weeklyOrionHours } from './orion-weekly-hours.js';
+import { amendedWeeklyHours, effectiveHoursAmendment } from './contract-hours-amendments.js';
 
 export function multiplyCents(rate, quantity) {
   if (!Number.isSafeInteger(rate) || rate < 0 || !known(quantity) || !Number.isSafeInteger(Math.round(quantity * 1e6))) return null;
@@ -31,7 +32,9 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const providerId = data.provider.id, uber = snapshot.division.type === 'uber';
   const payee = data.payee || { type: 'provider', id: providerId };
   const useOrionHours = !uber && payee.type === 'provider';
-  const orionTargets = useOrionHours ? data.weekly.map(week => weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from)) : [];
+  const orionTargets = useOrionHours ? data.weekly.map(week => amendedWeeklyHours(
+    effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from),
+    weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from))) : [];
   const includeAdditionalService = snapshot.division.code === 'DIV_13';
   const facts = snapshot.facts.filter((row) => payeeOwnsFact(payee, row) && hasReportedService(row));
   const activeTerms = terms.filter(segment => facts.some(fact => segment.from <= fact.date && segment.through >= fact.date));
@@ -75,9 +78,9 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const contractCore = !uber && weekTui ? weeklyContractCore(terms, week.from, week.to, orionTarget) : null;
     const commitment = contractCore || orionTarget || operationsSchedule;
     if (weekTui && useOrionHours && (orionTarget.reason || orionTarget.hours === 0)) {
-      const reason = orionTarget.reason || 'Orion reports zero contracted hours for this week; a positive TUI target is not established.';
-      gap('orion_contract_hours', reason, 'Review this provider’s dated Orion eligibility and source link. Changes apply from the following Monday.', 1,
-        [record(week, { field: 'Orion contracted weekly hours', hours: orionTarget.hours, reason })]);
+      const reason = orionTarget.reason || 'The contracted hours target is zero for this week; a positive TUI target is not established.';
+      gap('orion_contract_hours', reason, 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
+        [record(week, { field: 'Contracted weekly hours', hours: orionTarget.hours, reason })]);
     }
     if (contractCore?.reason) gap('contract_core', contractCore.reason, useOrionHours
       ? 'Complete the dated route incentive windows and timezone in the profile Schedule A.'
@@ -245,7 +248,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     else { current.quantity += line.quantity; current.amountCents += line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
   const result = { ...data, activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
-    ...(useOrionHours ? { sourceChecks: { orionContractHours: inputs?.orionCommitments?.available === true && !orionTargets.some(row => row.checkIncomplete) } } : {}),
+    ...(useOrionHours ? { sourceChecks: { orionContractHours: orionTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
     calculation: { version: 13, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1' } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,

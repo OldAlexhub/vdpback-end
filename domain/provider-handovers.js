@@ -20,7 +20,7 @@ export function providerHandoverRevisions({ library, revisions, division, handov
       || !Number.isFinite(Date.parse(effectiveFrom)) || new Date(effectiveFrom).toISOString().slice(0, 10) !== effectiveFrom) continue;
     // Existing provider settings (including future versions and earlier
     // automatic carryovers) always win. This also makes retries idempotent.
-    if (revisions.some(row => row.divisionId === division.id && sameScope(row, providerId))) continue;
+    if (revisions.some(row => row.kind !== 'contract_hours' && row.divisionId === division.id && sameScope(row, providerId))) continue;
     const source = activeProviderEngine(revisions, division.id, null, effectiveFrom, operatorId);
     const document = source && library.schedules.find(row => row.id === source.documentId && row.divisionCodes.includes(division.code));
     if (!document || document.effectiveFrom && document.effectiveFrom > effectiveFrom) continue;

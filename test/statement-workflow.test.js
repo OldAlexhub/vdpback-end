@@ -41,6 +41,28 @@ async function reviewed(database, draft = statement()) {
   return { saved, entry: { statementId: saved.id, reviewId: review.id } };
 }
 
+test('hours amendments invalidate reviews and stale saves while preserving released and saved VDPs', async t => {
+  const { database } = await fixture(t);
+  const draft = { ...statement(), weekly: [{ from: '2026-11-16', contractedHours: 275 }, { from: '2026-11-23', contractedHours: 275 }] };
+  const { saved, entry } = await reviewed(database, draft);
+  const released = (await database.releaseStatements(division.id, [entry], actor, now))[0];
+  const amendment = await database.saveContractHoursAmendment({ division, providerId: provider.id, actor, now,
+    input: { weeklyHours: 242.5, effectiveFrom: '2026-11-23', reason: 'Run-cut change', expectedRevisionId: null } });
+  await assert.rejects(database.saveStatement(draft, actor, now), /Contracted hours changed/);
+  await assert.rejects(database.reviewStatement(division.id, { statementId: saved.id, contentHash: saved.contentHash }, actor, now), /Contracted hours changed/);
+  await assert.rejects(database.releaseStatements(division.id, [entry], actor, now), /Contracted hours changed/);
+  const stale = (await database.statementQueue(division.id, cycle.id))[0];
+  assert.equal(stale.status, 'needs_refresh'); assert.equal(stale.review, null); assert.equal(stale.readiness.ready, false);
+  assert.deepEqual(await database.getStatement(division.id, saved.id), saved);
+  assert.equal((await database.releasedStatement(released.id, links)).weekly[1].contractedHours, 275);
+  const recalculated = { ...buildStatement({ division, cycle, terms: [], data: { ...data(), weekly: [draft.weekly[0], { from: '2026-11-23', contractedHours: 242.5, commitment: { amendment } }] } }), selection: draft.selection };
+  const next = await database.saveStatement(recalculated, actor, now);
+  assert.notEqual(next.id, saved.id);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].review, null);
+  await database.reviewStatement(division.id, { statementId: next.id, contentHash: next.contentHash }, actor, now);
+  assert.equal((await database.getStatement(division.id, saved.id)).weekly[1].contractedHours, 275);
+});
+
 test('review and batch release are immutable, idempotent and reject manual corrections, gaps and independent portal delivery', async t => {
   const { database, directory } = await fixture(t);
   const { saved, entry } = await reviewed(database);

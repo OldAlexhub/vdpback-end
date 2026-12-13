@@ -9,6 +9,7 @@ import { contractStatus } from './domain/profile-contracts.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
+import { contractHoursHistory } from './domain/contract-hours-amendments.js';
 
 export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
   const runs = new Map();
@@ -46,7 +47,8 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const [library, revisions] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions()]);
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
-    const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null);
+    const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : []);
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };

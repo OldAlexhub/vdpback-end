@@ -44,7 +44,7 @@ export function staffPermission(request) {
   if (write && /\/statement-releases$/.test(path)) return ['statements.release'];
   if (write && /\/statement-questions(?:\/|$)/.test(path)) return ['statements.respond'];
   if (path.includes('/statement')) return [write ? 'statements.edit' : 'statements.view'];
-  if (path.includes('/contracting') || /\/profiles\/[^/]+\/[^/]+\/contracts$/.test(path)) return [write ? 'contracts.edit' : 'contracts.view'];
+  if (path.includes('/contracting') || /\/profiles\/[^/]+\/[^/]+\/contracts(?:\/hours)?$/.test(path)) return [write ? 'contracts.edit' : 'contracts.view'];
   if (path.includes('/calculation-engine') || path.includes('/contract-hours')) {
     if (write) return /\/(versions|revisions)$/.test(path) && request.body?.terms?.profileContract === true && (request.body?.providerId || request.body?.operatorId) ? ['contracts.edit', 'engines.edit'] : ['engines.edit'];
     return ['engines.view', 'contracts.view'];

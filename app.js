@@ -6,6 +6,7 @@ import { currentCalendarDate, FIRST_SCHEDULE_YEAR, LAST_SCHEDULE_YEAR, summarize
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView, readCalculationDocument } from './domain/calculation-engine.js';
 import { RevisionError, validateTermsDate } from './domain/calculation-revisions.js';
+import { contractHoursView } from './domain/contract-hours-amendments.js';
 import { registerStatementRoutes } from './statement-routes.js';
 import { FUEL_BENCHMARKS } from './domain/fuel-rules.js';
 import { directoryPayees, isIndependentGroup } from './domain/payees.js';
@@ -235,8 +236,27 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
       const [library, revisions] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions()]);
       const contracts = owner && database.getContractingState ? (await database.getContractingState()).contracts.filter((row) => row.division.id === division.id && row.payee.id === owner.id && row.payee.type === owner.type).map((row) => ({ id: row.id, number: row.number, status: row.status, effectiveDate: row.effectiveDate, contractor: row.contractor, profileSync: row.profileSync })) : [];
       response.json({ ...context, contracts, owner: owner || null, status: owner ? contractStatus(library, revisions, division, owner, on) : null,
+        hoursAmendments: owner?.type === 'provider' && division.serviceType !== 'uber' ? contractHoursView(revisions, division.id, owner.id, on) : null,
         view: owner ? calculationEngineView(library, division, { revisions, on, today, providerId: owner.type === 'provider' ? owner.id : null, operatorId: owner.type === 'operator' ? owner.id : null }) : null });
     } catch (error) { response.status(error instanceof RevisionError ? error.status : 503).json({ message: error instanceof RevisionError ? error.message : 'Profile contracts are temporarily unavailable.' }); }
+  });
+  app.post('/api/staff/divisions/:divisionId/profiles/providers/:recordId/contracts/hours', requireStaff, async (request, response) => {
+    if (!request.is('application/json') || untrustedCrossSite(request)) return response.status(403).json({ message: 'Save changes from the Compass Finance staff portal.' });
+    try {
+      const { divisionId, recordId } = request.params;
+      if (![divisionId, recordId].every(value => /^[a-f\d]{24}$/i.test(value))) throw new RevisionError('Choose a valid provider profile.');
+      const division = (await divisionDirectory.listDivisions()).find(row => row.id === divisionId.toLowerCase());
+      if (!division) throw new RevisionError('This division is unavailable.', 404);
+      const period = reportingPeriod({}, now(), division.serviceType);
+      const directory = await warehouse.directory(division.id, period, period);
+      const context = directory && profileOwners(directory, division, 'providers', recordId.toLowerCase());
+      const owner = context?.owners.find(row => row.type === 'provider' && row.id === recordId.toLowerCase());
+      if (!owner) throw new RevisionError('This provider is unavailable in this division. Group hours cannot be assigned to independent operators.', 404);
+      const saved = await database.saveContractHoursAmendment({ division, providerId: owner.id, input: request.body, actor: request.session.user, now: now() });
+      response.status(201).json({ revisionId: saved.id, effectiveFrom: saved.effectiveFrom });
+    } catch (error) {
+      response.status(error instanceof RevisionError ? error.status : 503).json({ message: error instanceof RevisionError ? error.message : 'The amendment could not be saved. Existing history was retained. Please try again.' });
+    }
   });
   app.get('/api/staff/divisions/:divisionId/calculation-engine/fuel-prices', requireStaff, async (request, response) => {
     try {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { hasStatementData } from '../domain/statement-activity.js';
 
-export const STATEMENT_SUMMARY_VERSION = 2;
+export const STATEMENT_SUMMARY_VERSION = 3;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -13,6 +13,7 @@ export function statementRecordMetadata(statement) {
   if (!statement?.division?.id || !statement?.cycle?.id) return {};
   const { id, version, status, createdAt, contentHash, division, provider, payee, cycle, calculation } = statement;
   const summaryJson = JSON.stringify({ id, version, status, createdAt, contentHash, division, provider, payee, cycle, hasStatementData: hasStatementData(statement),
+    weekly: (statement.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })),
     ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {
     statementScope: { divisionId: division.id, cycleId: cycle.id, payeeType: payee?.type || 'provider', payeeId: payee?.id || provider?.id },

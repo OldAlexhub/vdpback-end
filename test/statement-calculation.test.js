@@ -271,6 +271,35 @@ test('independent operators retain their dated personal target without receiving
   assert.equal(result.weekly[0].availableTuiAttainment, .5);
   assert.ok(!result.calculation.gaps.some(row => row.code === 'orion_contract_hours'));
 });
+
+test('a recorded hours amendment applies from its exact Monday, overrides stale Orion and preserves weekly TUI calculations', () => {
+  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
+    routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
+  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(275), hoursAmendments: [] };
+  inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
+  const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T23:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const run = () => calculate([worked(period.from), worked('2026-11-23')], [contracted], inputs, 'standard', null, 'DIV_13');
+  const original = run(), originalCopy = structuredClone(original);
+  const amendment = { id: 'hours-1', kind: 'contract_hours', divisionId: 'division', providerId, effectiveFrom: '2026-11-23', weeklyHours: 242.5, reason: 'Run-cut change', createdAt: '2026-12-13T17:00:00Z', createdBy: { id: 'staff' } };
+  inputs.hoursAmendments.push(amendment);
+  const amended = run();
+  assert.deepEqual(amended.weekly.map(row => row.contractedHours), [275, 242.5]);
+  assert.deepEqual(amended.weekly.map(row => row.attainment), [9 / 275, 9 / 242.5]);
+  assert.equal(amended.weekly[1].commitment.amendment.id, 'hours-1');
+  assert.equal(amended.weekly[1].commitment.orionComparison.status, 'different');
+  assert.equal(amended.calculation.estimatedCoreCents, original.calculation.estimatedCoreCents);
+  inputs.hoursAmendments.push({ ...amendment, id: 'hours-2', weeklyHours: 10 });
+  const tierChange = run();
+  assert.deepEqual(tierChange.weekly.map(row => row.tier), ['Core rate', '90% TUI tier']);
+  assert.equal(tierChange.calculation.earnedIncentiveCents, 338);
+  inputs.orionCommitments.available = false;
+  assert.deepEqual(run().weekly.map(row => row.contractedHours), [null, 10]);
+  assert.equal(run().sourceChecks.orionContractHours, false);
+  inputs.hoursAmendments.push({ ...amendment, id: 'earlier-hours', effectiveFrom: '2026-11-16', weeklyHours: 275 });
+  assert.equal(run().sourceChecks.orionContractHours, true);
+  assert.deepEqual(original, originalCopy);
+});
 test('Division 13 lists one missing imported duty without cascading TUI notices on complete duties', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '16:00' }] } });

@@ -5,6 +5,7 @@ import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
 import { isIndependentGroup } from '../domain/payees.js';
 import { hasStatementData } from '../domain/statement-activity.js';
+import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
 
 const fail = (message, status = 400) => { throw new StatementError(message, status); };
 const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
@@ -13,6 +14,7 @@ const releaseFor = (data, stream) => (data.statementReleases || []).filter(row =
 const approvalFor = (data, id) => (data.statementApprovals || []).find(row => row.releaseId === id) || null;
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
 const assertCurrent = (data, statement) => {
+  if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
   if (data.calculationLibrary && statement.selection) {
     const payee = statementPayee(statement);
@@ -62,13 +64,15 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
       return currentStatements(data, divisionId, cycleId).filter(statement => hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement))).map(statement => {
-        const stream = statementStream(statement), review = reviewFor(data, statement.id), release = releaseFor(data, stream);
+        const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []);
+        const stream = statementStream(statement), review = hoursChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
+        if (hoursChanged) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
-          readiness, review, release: release ? { ...release, approval: approvalFor(data, release.id), current: release.statementId === statement.id } : null,
+          readiness, review, hoursChanged, release: release ? { ...release, approval: approvalFor(data, release.id), current: release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
-          status: release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
+          status: hoursChanged ? 'needs_refresh' : release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
         };
       }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
     },
