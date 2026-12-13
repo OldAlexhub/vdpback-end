@@ -5,6 +5,7 @@ import { operationsCommitment } from '../domain/operations-commitment.js';
 import { calculateStatement } from '../domain/statement-calculation.js';
 import { providerStatementData } from '../domain/provider-statements.js';
 import { initialCalculationLibrary } from '../domain/calculation-engine.js';
+import { orionHistory } from './fixtures/orion-hours.js';
 
 const period = { from: '2026-11-16', to: '2026-11-22' };
 const assignment = (patch = {}) => ({ runCutDay: 'duty', runCut: 'cut', operator: 'operator', provider: 'provider',
@@ -20,7 +21,7 @@ const raw = entries => ({ division: { _id: 'division', type: 'standard', code: '
   vehicles: [], uberDays: [], issues: [], routes: [{ _id: 'route', code: '101' }], entries });
 const snapshot = entries => buildWarehouseSnapshot(raw(entries), period);
 const payee = { type: 'provider', id: 'provider' };
-const inputs = days => ({ scheduledDays: days, master: { routes: [] }, revisions: [] });
+const inputs = days => ({ scheduledDays: days, master: { routes: [] }, revisions: [], orionCommitments: orionHistory(16) });
 const scheduled = (patch = {}) => ({ _id: 'unworked', division: 'division', date: new Date('2026-11-17'), route: 'route', runCut: 'cut', operator: 'operator',
   startTime: '08:00', endTime: '16:00', revenueHours: 8, serviceHours: 8, status: 'suspended', disposition: 'closed_suspended', ...patch });
 const commitment = (snap, input = inputs([]), owner = payee, ownership = null) => operationsCommitment(snap, input, owner, period.from, period.to, ownership);
@@ -158,7 +159,7 @@ test('statement attainment uses dated schedule and clipped attendance; cancellat
   assert.ok(incomplete.calculation.gaps.some(row => row.code === 'tui_attendance' && row.records[0].dutyId === 'duty'));
 });
 
-test('TUI uses the signed weekly core target once, never the revenue-hour factor or number of operators', () => {
+test('provider TUI uses the Orion weekly target once, independently of Schedule A reference hours and revenue factors', () => {
   const entries = [16, 17, 18, 19, 20].map(day => {
     const date = `2026-11-${day}`, row = entry({ _id: `entry-${day}`, date });
     const shift = assignment({ runCutDay: `duty-${day}`, startTime: '06:00', endTime: '18:00', scheduledRevenueHours: 10.35 });
@@ -170,7 +171,8 @@ test('TUI uses the signed weekly core target once, never the revenue-hour factor
   const snap = snapshot(entries);
   const terms = [{ from: period.from, through: period.to, schedule: { ...initialCalculationLibrary().schedules.find(row => row.id === 'div13-provider'),
     contractCore: { weeklyHours: 57.5, timezone: 'America/New_York', routes: [{ route: '101', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '06:00', end: '18:00' }] } } }];
-  const calculate = () => calculateStatement(providerStatementData(snap, payee.id, { status: 'available', operators: [] }), snap, inputs([]), terms);
+  const input = { ...inputs([]), orionCommitments: orionHistory(57.5) };
+  const calculate = () => calculateStatement(providerStatementData(snap, payee.id, { status: 'available', operators: [] }), snap, input, terms);
   const result = calculate();
   assert.equal(result.weekly[0].operationsSchedule.hours, 51.75);
   assert.equal(result.weekly[0].contractedHours, 57.5);
@@ -180,8 +182,11 @@ test('TUI uses the signed weekly core target once, never the revenue-hour factor
   snap.scheduledDuties[0].hours = null;
   assert.equal(calculate().weekly[0].attainment, 52 / 57.5);
   terms[0].schedule.contractCore.weeklyHours = null;
+  assert.equal(calculate().weekly[0].attainment, 52 / 57.5);
+  input.orionCommitments.available = false;
   const unconfigured = calculate();
   assert.equal(unconfigured.weekly[0].attainment, null);
   assert.equal(unconfigured.weekly[0].contractedHours, null);
-  assert.ok(unconfigured.calculation.gaps.some(row => row.code === 'contract_core'));
+  assert.equal(unconfigured.weekly[0].qualifyingHours, 52);
+  assert.ok(unconfigured.calculation.gaps.some(row => row.code === 'orion_contract_hours'));
 });

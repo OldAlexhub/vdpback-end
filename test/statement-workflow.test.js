@@ -197,6 +197,24 @@ test('automatic drafts coalesce, retain unchanged versions, preserve releases an
   assert.equal((await database.listStatements(division.id)).length, 2);
 });
 
+test('an incomplete Orion check cannot replace the saved VDP with a missing weekly target', async t => {
+  const { database } = await fixture(t);
+  let time = now, checked = true, hours = 40;
+  const warehouse = { directory: async () => ({ providers: [provider] }), statement: async () => ({ ...data(),
+    sourceChecks: { orionContractHours: checked }, weekly: [{ from: cycle.startDate, contractedHours: checked ? hours : null }] }) };
+  const app = createApp({ database, warehouse, divisionDirectory: { listDivisions: async () => [division] }, sessionSecret: 'orion-vdp-fixture-secret-very-long', now: () => time });
+  await app.locals.statementAutomation.tick();
+  const original = (await database.statementQueue(division.id, cycle.id))[0];
+  checked = false; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
+  assert.equal((await database.listStatements(division.id)).length, 1);
+  assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 40);
+  checked = true; hours = 50; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  assert.notEqual((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
+  assert.equal((await database.listStatements(division.id)).length, 2);
+  assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 40);
+});
+
 test('manual VDP sync queues a fresh scoped calculation behind automation, coalesces clicks and retains saved versions on failure', async t => {
   const { database } = await fixture(t);
   const original = await database.saveStatement(statement(), actor, now);

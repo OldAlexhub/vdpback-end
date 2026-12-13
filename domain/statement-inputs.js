@@ -71,7 +71,7 @@ export function weeklyCommitment(inputs, providerId, from) {
   }
   // No assignment is an unknown commitment, not a zero-hour contract.
   return { hours: missing || total === 0 ? null : round(total), historical: historical && !missing,
-    basis: historical && !missing ? 'Historical master scheduled revenue hours' : 'Dated master assignments are incomplete; current hours are an estimate', masterSequences: [...sequences] };
+    basis: historical && !missing ? 'Historical master scheduled system utilization hours' : 'Dated master assignments are incomplete; current hours are an estimate', masterSequences: [...sequences] };
 }
 
 export function observedHours(facts, uber = false) {
@@ -81,7 +81,7 @@ export function observedHours(facts, uber = false) {
   return { hours: usable.length ? round(usable.reduce((sum, fact) => sum + field(fact), 0)) : null,
     serviceHours: service.length ? round(service.reduce((sum, fact) => sum + fact.serviceHours, 0)) : null,
     missing: facts.length - usable.length, records: facts.length, provisional: facts.filter((fact) => fact.provisional).length,
-    basis: uber ? 'Reported Uber online hours' : 'Reported revenue hours',
+    basis: uber ? 'Reported Uber online hours' : 'Reported system utilization hours',
     derived: usable.filter((fact) => !uber && fact.hoursBasis !== 'source_reported' && fact.hoursBasis !== 'cancelled').length };
 }
 

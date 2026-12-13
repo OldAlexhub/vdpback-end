@@ -11,7 +11,7 @@ export const BILLING_FIELDS = [
 ];
 export const METRIC_FIELDS = [
   ['offered',7,'Total offered trips','count'], ['accepted',8,'Total accepted trips','count'], ['fulfilled',9,'Total fulfilled trips','count'],
-  ['passengers',11,'Passengers transported','count'], ['revenueHours',12,'Revenue hours','decimal'], ['revenueMiles',13,'Revenue miles','decimal'],
+  ['passengers',11,'Passengers transported','count'], ['revenueHours',12,'System utilization hours','decimal'], ['revenueMiles',13,'Revenue miles','decimal'],
   ['lateTrips',14,'Pickups more than 15 minutes late','count'], ['noRiderFault',16,'No-show / cancelled / missed trips, no rider fault','count'],
   ['satisfaction',17,'Customer satisfaction score','decimal'], ['complaints',18,'Customer complaints','count'], ['compliments',20,'Customer compliments','count'],
   ['accidents',21,'Vehicle accidents','count'], ['lateIncidents',23,'Accidents / incidents reported after 24 hours','count'],

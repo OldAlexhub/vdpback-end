@@ -1,4 +1,5 @@
 import { currentCalendarDate } from './pay-cycles.js';
+import { compassOtpReader, compassPickupOutcome, compassOtpIncluded } from './compass-otp.js';
 import { summarizeUber, UBER_FIELDS } from './uber-performance.js';
 import { connectReportedVehicles, vehicleBelongsToProvider } from './vehicle-connections.js';
 import { publishedSchedules } from './operations-commitment.js';
@@ -47,10 +48,19 @@ export function publishedOtp(facts) {
   const estimated = reported.some(fact => fact.otp.estimated);
   const expectedTrips = facts.every(fact => number(fact.completedTrips) !== null) ? sum(facts, 'completedTrips') : null;
   const repairPendingTrips = sum(facts, 'otpRepairPendingTrips');
+  const bases = [...new Set(facts.map(fact => fact.otpBasis).filter(Boolean))].sort();
+  const populations = [...new Set(facts.map(fact => fact.otpPopulation).filter(Boolean))].sort();
+  const missingTrips = facts.reduce((total, fact) => total + (fact.otp?.missingTrips || 0), 0);
+  const excludedTrips = facts.reduce((total, fact) => total + (fact.otp?.excludedTrips || 0), 0);
+  const definitions = [...new Map(facts.filter(fact => fact.otp?.policy).map(fact => {
+    const value = { policy: fact.otp.policy, pickupWindowMinutes: fact.otp.evidence.pickupWindowMinutes, sparePickupOtpPopulation: fact.otp.evidence.sparePickupOtpPopulation };
+    return [JSON.stringify(value), value];
+  })).values()];
   return { value: denominator > 0 ? numerator / denominator : null, numerator, denominator, estimated,
-    expectedTrips, reportedDuties: reported.length, totalDuties: facts.length, repairPendingTrips,
+    expectedTrips, expectedEligibleTrips: facts.every(fact => fact.otp?.policy) ? denominator + missingTrips : expectedTrips,
+    reportedDuties: reported.length, totalDuties: facts.length, repairPendingTrips, missingTrips, excludedTrips, bases, populations, definitions,
     complete: facts.length > 0 && reported.length === facts.length && !estimated && !repairPendingTrips && expectedTrips !== null
-      && facts.every(fact => fact.otp.denominator === fact.completedTrips) };
+      && facts.every(fact => fact.otp.complete ?? fact.otp.denominator === fact.completedTrips) };
 }
 
 function uploadedDriver(source, component) {
@@ -103,7 +113,11 @@ export function summarizePerformance(facts, events) {
     completedTrips: knownTrips.length ? sum(knownTrips, 'completedTrips') : null,
     otpPct: otp.value,
     otpEligible: otp.denominator, otpEstimated: otp.estimated,
-    otpMissingRecords: facts.filter((fact) => fact.completedTrips > 0 && !fact.otp?.denominator).length,
+    otpOnTime: otp.numerator, otpBasis: otp.bases, otpPopulation: otp.populations,
+    otpSource: observed ? 'Compass' : null,
+    otpDefinitions: otp.definitions,
+    otpCoverage: { complete: otp.complete, reportedDuties: otp.reportedDuties, totalDuties: otp.totalDuties, missingTrips: otp.missingTrips, excludedTrips: otp.excludedTrips },
+    otpMissingRecords: facts.filter((fact) => fact.completedTrips > 0 && fact.otp?.complete !== true && (!fact.otp?.denominator || fact.otp?.missingTrips > 0)).length,
     otpRepairPendingTrips: sum(facts, 'otpRepairPendingTrips'),
     missingTripRecords: facts.length - knownTrips.length,
     lateToFirst: eventCount('lateToFirst') || (observed ? 0 : null),
@@ -116,6 +130,7 @@ export function summarizePerformance(facts, events) {
 
 export function buildWarehouseSnapshot(raw, period) {
   const divisionId = id(raw.division);
+  const readCompassOtp = compassOtpReader(raw, period);
   const resolveOperator = resolver(raw.operators);
   const resolveVehicle = resolver(raw.vehicles);
   const vehicleIdentity = (value) => String(value || '').trim().toLowerCase();
@@ -170,6 +185,7 @@ export function buildWarehouseSnapshot(raw, period) {
         lateToFirst: component.assignment?.lateToFirst === true,
         lateDeploy: component.assignment?.lateDeploy === true,
         submissionId: id(operations.submission), provisional: false,
+        ...readCompassOtp(entry, component),
       };
       // Route-level late totals belong to a person only when attribution is unique.
       if (assignments.size === 1 && duties.size <= 1) {
@@ -301,35 +317,9 @@ export function buildWarehouseSnapshot(raw, period) {
   };
 }
 
-// These decisions mirror the warehouse's source-specific pickup rules. A
-// missing source outcome remains unknown, including legacy Spare OTP repairs.
+// The ledger and report totals use the same current Compass pickup rules.
 export function pickupTiming(trip, division) {
-  const status = trip.tripStatus || trip.status;
-  if (['cancelled', 'no_show', 'scheduled', 'rejected', 'deleted'].includes(status)) return 'unavailable';
-  const actual = trip.actualPickupAt ? Date.parse(trip.actualPickupAt) : NaN;
-  const scheduled = trip.scheduledPickupAt ? Date.parse(trip.scheduledPickupAt) : NaN;
-  const spare = ['spare_pickup_otp', 'spare_pickup_window_end'].includes(trip.pickupTimingBasis) || trip.scheduledPickupSource === 'Spare Scheduled Pickup Time';
-  const pivit = ['pivit_pickup_window', 'pivit_requested_pickup_window'].includes(trip.pickupTimingBasis) || trip.scheduledPickupSource === 'Pivit scheduled pickup';
-  if (division.code === 'DIV_13' && (spare || pivit)) {
-    const requested = trip.requestedPickupAt ? Date.parse(trip.requestedPickupAt) : NaN;
-    const deadline = spare ? (trip.pickupWindowEndAt ? Date.parse(trip.pickupWindowEndAt) : NaN)
-      : requested + (number(division.pickupWindowMinutes) ?? 30) * 60000;
-    // Match Compass Division 13: Spare's exported window end; Pivit's requested
-    // pickup plus the division window, both compared at whole-minute precision.
-    return status === 'performed' && Number.isFinite(actual) && Number.isFinite(deadline)
-      ? Math.floor(actual / 60000) > Math.floor(deadline / 60000) ? 'late' : 'on_time' : 'unavailable';
-  }
-  if (trip.pickupTimingBasis === 'spare_pickup_otp' || trip.scheduledPickupSource === 'Spare Scheduled Pickup Time') {
-    return status === 'performed' && Number.isFinite(actual) && number(trip.sparePickupLatenessSeconds) !== null ? trip.sparePickupLatenessSeconds > 0 ? 'late' : 'on_time' : 'unavailable';
-  }
-  if (typeof trip.visionPickupLate === 'boolean') return status === 'performed' && Number.isFinite(actual) && Number.isFinite(scheduled) ? trip.visionPickupLate ? 'late' : 'on_time' : 'unavailable';
-  const deadline = trip.pickupWindowEndAt ? Date.parse(trip.pickupWindowEndAt) : NaN;
-  if (trip.pickupTimingBasis === 'pivit_pickup_window' || trip.scheduledPickupSource === 'Pivit scheduled pickup') {
-    const start = trip.pickupWindowStartAt ? Date.parse(trip.pickupWindowStartAt) : NaN;
-    if (Number.isFinite(deadline)) return Number.isFinite(actual) && (!Number.isFinite(start) || deadline >= start) ? actual > deadline ? 'late' : 'on_time' : 'unavailable';
-  }
-  const variance = Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : (actual - scheduled) / 60000;
-  return Number.isFinite(actual) && Number.isFinite(scheduled) && Number.isFinite(variance) ? variance > (number(division.pickupWindowMinutes) ?? 30) ? 'late' : 'on_time' : 'unavailable';
+  return compassPickupOutcome(trip, division).status;
 }
 
 export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEntries = [] }) {
@@ -343,7 +333,7 @@ export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEnt
       requestedPickupAt: instant(trip.requestedPickupAt), scheduledPickupAt: instant(trip.scheduledPickupAt), actualPickupAt: instant(trip.actualPickupAt), actualDropoffAt: instant(trip.actualDropoffAt),
       scheduledPickupTime: trip.scheduledPickupTime || null, actualPickupTime: trip.actualPickupTime || null, actualDropoffTime: trip.actualDropoffTime || null,
       pickupVarianceMinutes: Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : null,
-      timing: pickupTiming(trip, snapshot.division),
+      timing: pickupTiming(trip, snapshot.division), otpIncluded: compassOtpIncluded(trip, snapshot.division),
       miles: number(trip.googleCalculatedMileage),
     });
   });

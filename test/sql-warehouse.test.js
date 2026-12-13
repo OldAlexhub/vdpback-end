@@ -75,6 +75,26 @@ test('provider registrations and contract commitments use the configured endpoin
   assert.ok(f.calls.every(call => !/bank|email|address|SELECT\s+\*/i.test(call.query)));
 });
 
+test('contract history retains dated parent markers and ranks full provider imports before any eligibility filters', async () => {
+  const f = sqlFixture({ respond: query => query.includes('bronze_orion_providerslists') ? [{ providerId: 'fixture', eligibility_count: 0 }] : [] });
+  const source = createOrionContractsSource({ env, ...f });
+  const history = await source.loadContractHourHistory(["provider'--"]);
+  assert.deepEqual(history, { snapshots: [{ providerId: 'fixture', eligibility_count: 0 }], eligibilities: [] });
+  assert.equal(f.calls.length, 2);
+  for (const { query, inputs, settings } of f.calls) {
+    assert.equal(inputs.provider0, "provider'--"); assert.ok(!query.includes("provider'--"));
+    assert.match(query, /PARTITION BY providerId,TRY_CONVERT\(date,request_date\) ORDER BY ingestion_date DESC/);
+    assert.ok(!/\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|EXEC)\b|SELECT\s+\*|bank|email|address/i.test(query));
+    assert.ok(!/eligibility_division_id\s*=|request_date\s*[<>]=|isArchived\s*=/.test(query));
+    assert.equal(settings.options.readOnlyIntent, true); assert.equal(settings.server, env.SQL_endpoint);
+  }
+  assert.match(f.calls[0].query, /OPENJSON\(eligibilities\)/);
+  assert.ok(f.pools.every(pool => pool.closed));
+  const fail = sqlFixture({ fail: query => query.includes('bronze_orion_provider_eligibilities') });
+  await assert.rejects(createOrionContractsSource({ env, ...fail }).loadContractHourHistory(['fixture']), /history unavailable/);
+  assert.ok(fail.pools.every(pool => pool.closed));
+});
+
 test('endpoint fingerprints isolate saved feeds after replacing SQL_endpoint and never contain credentials', async () => {
   const before = sqlSourceNamespace(env, 'finance');
   assert.notEqual(before, sqlSourceNamespace({ ...env, SQL_endpoint: 'replacement.fixture' }, 'finance'));

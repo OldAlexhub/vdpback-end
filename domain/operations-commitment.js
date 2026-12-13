@@ -142,7 +142,7 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
     row.operatorName = snapshot.operators.find(operator => operator.id === row.operatorId)?.name || 'Unassigned operator';
     if (matchesReportedDuty(row)) {
       if (row.reason) issue(row, row.reason);
-      else if (!known(row.hours)) issue(row, 'Scheduled revenue hours are missing from this duty.', false);
+      else if (!known(row.hours)) issue(row, 'Scheduled system utilization hours are missing from this duty.', false);
     }
   }
   for (const fact of facts.filter(fact => payeeOwnsFact(payee, fact) && (includeAdditionalService || !fact.attendance?.isExtra) && fact.attendance?.status !== 'off')) {
@@ -154,6 +154,6 @@ export function operationsCommitment(snapshot, inputs, payee, from, to, ownershi
   const missingAttendance = selected.filter(row => !row.reason).filter(row => !facts.some(fact => fact.date === row.date && fact.operatorId === row.operatorId
     && (fact.dutyId && row.dutyId ? fact.dutyId === row.dutyId : fact.runCutId && row.runCutId ? fact.runCutId === row.runCutId : fact.routeId === row.routeId)));
   return { hours: usable.length ? Math.round(usable.reduce((sum, row) => sum + row.hours, 0) * 1e6) / 1e6 : null,
-    historical: selected.length > 0 && selected.every(row => !row.reason && known(row.hours)) && !issues.length, attendanceComplete: !issues.some(row => row.blocksAttendance), basis: 'Dated operations scheduled revenue hours', source: 'operations',
+    historical: selected.length > 0 && selected.every(row => !row.reason && known(row.hours)) && !issues.length, attendanceComplete: !issues.some(row => row.blocksAttendance), basis: 'Dated operations scheduled system utilization hours', source: 'operations',
     rows: selected, issues, missingAttendance };
 }

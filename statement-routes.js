@@ -48,6 +48,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null);
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
+    if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
   }
   const runKey = (division, cycleId) => `${division.id}:${cycleId}`;

@@ -99,8 +99,8 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   // The workbook's >15-minute measure is separate from the published OTP rule.
   // Store both without deriving late counts from rounded percentages or using
   // fulfilled trips in place of the source OTP denominator.
-  fieldCoverage.publishedOtp = { known: performance.otp.denominator, total: performance.otp.expectedTrips, unit: 'trips',
-    complete: performance.otp.complete, basis: 'Published performance' };
+  fieldCoverage.publishedOtp = { known: performance.otp.denominator, total: performance.otp.expectedEligibleTrips, unit: 'trips',
+    complete: performance.otp.complete, basis: 'Compass operational OTP' };
   const withHours = facts.filter(f => number(f.revenueHours) !== null);
   coverage(metrics, 'revenueHours', withHours.length ? round(sum(withHours, 'revenueHours')) : null, withHours.length, facts.length, 'duties', withHours.length === facts.length && facts.length > 0);
   const working = facts.filter(f => f.completedTrips > 0), linked = working.filter(f => f.operatorId);
@@ -120,8 +120,8 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   coverage(metrics, 'accepted', accepted.length ? accepted.length : null, accepted.length, statuses.size, 'trip records', reconciled && trips.length > 0 && statuses.size === trips.length && accepted.length === trips.length, 'Recorded acceptances');
   notes.offered = 'The published trip ledger does not establish the complete number of offers.';
   notes.eligibleUnfulfilled = 'Cancellation status does not establish fault or billable eligibility.';
-  notes.revenueHours = 'Published duty revenue hours; confirm the invoice reporting definition.';
-  notes.lateTrips = 'This workbook measure compares scheduled pickup and arrival with a strict 15-minute threshold. Published OTP uses the warehouse pickup rules and eligible population.';
+  notes.revenueHours = 'Published duty system utilization hours; confirm the invoice reporting definition.';
+  notes.lateTrips = 'This workbook measure compares scheduled pickup and arrival with a strict 15-minute threshold. Operational OTP uses Compass pickup rules and its eligible population.';
   notes.fares = 'Pivit fare collection amounts and media types are imported when published. Ticket quantities are not supplied by this API.';
   const byDuty = new Map();
   for (const trip of completed.filter(t => t.source === 'pivit')) {

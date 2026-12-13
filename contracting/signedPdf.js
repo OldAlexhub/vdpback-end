@@ -94,7 +94,7 @@ function addTerms(pdf, { font, bold, doc, contract }) {
   line('These payee-specific terms accompany the reference document and are included in the electronic signature.'); y -= 10;
   const terms = doc.finance.terms;
   if (terms.rates) {
-    const method = { hour:'Revenue hours',trip:'Completed trips',distance:'Trip mileage bands','online hour':'Uber online hours',review:'Requires configuration' }[terms.rules?.model] || terms.paymentBasis;
+    const method = { hour:'System utilization hours',trip:'Completed trips',distance:'Trip mileage bands','online hour':'Uber online hours',review:'Requires configuration' }[terms.rules?.model] || terms.paymentBasis;
     line(`Payment basis: ${method}. ${terms.tuiMode === 'tui' ? 'TUI' : 'Non-TUI'}.`,true);
     line('The rates below are the entered rates for this contract, including any differences from the printed reference rates.');
     for (const rate of terms.rates.filter(rate => !(terms.tui?.method === 'distance_bands' && (rate.role === 'incentive' || rate.role === 'reference' && /top.?up/i.test(rate.label))))) {

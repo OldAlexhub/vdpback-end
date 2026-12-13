@@ -41,5 +41,27 @@ export function createOrionContractsSource({ env, fetchImpl = fetch, sqlModule =
           eligibility_contract_hours, eligibility_operator_id, eligibility_fleet_id, isArchived, ingestion_date
           FROM latest WHERE latest_rank=1`, 'Orion contract hours unavailable.');
     },
+    async loadContractHourHistory(providerIds) {
+      // Keep every reporting-day snapshot. Rank whole provider imports before
+      // selecting dates or eligibilities so removals and corrections survive.
+      // Parent snapshot markers also expose a later empty eligibility set.
+      const snapshots = await read(providerIds, `WITH latest AS (
+        SELECT providerId,divisionId,isArchived,eligibilities,request_date,ingestion_date,
+          DENSE_RANK() OVER(PARTITION BY providerId,TRY_CONVERT(date,request_date) ORDER BY ingestion_date DESC) AS latest_rank
+        FROM DWH_LH.orion.bronze_orion_providerslists WHERE providerId IN (/*providers*/)
+      ) SELECT TOP (10001) providerId,divisionId,isArchived,request_date,ingestion_date,
+        CASE WHEN ISJSON(eligibilities)=1 THEN (SELECT COUNT(*) FROM OPENJSON(eligibilities)) END AS eligibility_count
+        FROM latest WHERE latest_rank=1`, 'Orion contracted-hours history unavailable.');
+      const eligibilities = await read(providerIds, `WITH latest AS (
+        SELECT providerId,eligibility_id,eligibility_title,eligibility_description,eligibility_division_id,
+          eligibility_contract_hours,eligibility_operator_id,eligibility_provider_id,eligibility_fleet_id,
+          isArchived,request_date,ingestion_date,
+          DENSE_RANK() OVER(PARTITION BY providerId,TRY_CONVERT(date,request_date) ORDER BY ingestion_date DESC) AS latest_rank
+        FROM DWH_LH.orion.bronze_orion_provider_eligibilities WHERE providerId IN (/*providers*/)
+      ) SELECT TOP (10001) providerId,eligibility_id,eligibility_title,eligibility_description,eligibility_division_id,
+        eligibility_contract_hours,eligibility_operator_id,eligibility_provider_id,eligibility_fleet_id,
+        isArchived,request_date,ingestion_date FROM latest WHERE latest_rank=1`, 'Orion contracted-hours history unavailable.');
+      return { snapshots, eligibilities };
+    },
   });
 }

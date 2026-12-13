@@ -52,7 +52,7 @@ async function start() {
   const fuelPrices = createFuelPriceSource();
   const rawContracts = createOrionContractsSource({ env: process.env });
   const rawFinance = createOrionFinanceSource({ env: process.env });
-  const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours']) : rawContracts;
+  const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours', 'loadContractHourHistory']) : rawContracts;
   const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v3'), rawFinance, ['load']) : rawFinance;
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);

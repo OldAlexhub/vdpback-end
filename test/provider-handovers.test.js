@@ -91,7 +91,8 @@ test('the first Contracting, report, profile, engine or statement read applies c
     const database = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
     await database.seedStaff({ username: 'tester', password: 'test-password' });
     await database.updateContracting(state => { state.revisions.push(...structuredClone(revisions)); });
-    const warehouse = createWarehouseService({ source: { loadSnapshot: async () => rawFixture(), loadCalculationInputs: async () => null } });
+    const warehouse = createWarehouseService({ source: { loadSnapshot: async () => rawFixture(), loadCalculationInputs: async () => null, loadProviderLinks: async () => [] },
+      identitySource: { loadContractHourHistory: async () => ({ snapshots: [], eligibilities: [] }) } });
     const server = createApp({ database, sessionSecret: 'provider-handover-test-secret-32-chars', warehouse,
       divisionDirectory: { listDivisions: async () => [division] }, now: () => now }).listen(0, '127.0.0.1');
     await once(server, 'listening'); t.after(() => new Promise(resolve => server.close(resolve)));

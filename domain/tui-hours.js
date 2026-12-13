@@ -49,7 +49,8 @@ const subtract = (intervals, breaks) => mergeIntervals(breaks).reduce((result, [
 function contractWindows(fact, start, end) {
   const core = fact.contractCore;
   if (core === undefined) return { intervals: [[start, end]] }; // Attendance-only consumers.
-  if (!(core.weeklyHours > 0) || !core.routes?.length || !core.timezone) return { error: 'The dated Schedule A needs contracted core hours and route incentive windows.' };
+  if ((core.targetSource !== 'orion' && !(core.weeklyHours > 0)) || !core.routes?.length || !core.timezone) return {
+    error: core.targetSource === 'orion' ? 'The dated Schedule A needs route incentive windows and their timezone.' : 'The dated Schedule A needs contracted core hours and route incentive windows.' };
   const normalize = value => String(value || '').trim().toUpperCase();
   const route = normalize(fact.contractRoute || fact.route);
   if (!route || route === 'UNREPORTED ROUTE' || route.includes(',')) return { error: 'The dated route identity is missing or ambiguous; its contracted incentive window cannot be matched.' };

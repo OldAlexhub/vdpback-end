@@ -2,12 +2,13 @@ import mongoose from 'mongoose';
 import { id } from '../domain/warehouse-performance.js';
 import { UBER_FIELDS } from '../domain/uber-performance.js';
 import { selectSqlRoster } from '../domain/warehouse-roster.js';
+import { OTP_TRIP_FIELDS } from '../domain/compass-otp.js';
 
 const fields = (paths) => Object.fromEntries(['_id', ...paths.split(/\s+/).filter(Boolean)].map((path) => [path, 1]));
 const operatorFields = fields('name division provider employeeId mobile eligibilities active mergedInto');
 const vehicleFields = fields('code division provider vin year make model plate active mergedInto uberVehicleUuid');
 const assignmentFields = 'operator provider vehicle runCut runCutDay startTime endTime isExtra status lateToFirst lateDeploy scheduledServiceHours scheduledRevenueHours plannedRevenueHours providerWarning';
-const actualFields = 'submission runCutDay dutyStatus isExtra actualStartAt actualEndAt actualStartTime actualEndTime actualServiceHours actualRevenueHours actualLunchHours serviceHoursBasis revenueHoursBasis sourceFields.actualStartLocal sourceFields.actualEndLocal sourceFields.visionLunch.intervals.startAt sourceFields.visionLunch.intervals.endAt';
+const actualFields = 'submission sourceDutyId runCutDay dutyStatus isExtra actualStartAt actualEndAt actualStartTime actualEndTime actualServiceHours actualRevenueHours actualLunchHours serviceHoursBasis revenueHoursBasis sourceFields.actualStartLocal sourceFields.actualEndLocal sourceFields.visionLunch.intervals.startAt sourceFields.visionLunch.intervals.endAt';
 const metricFields = 'completedTrips reportedServiceHours reportedRevenueHours otpPct otpOnTimeCount otpEligibleCount otpOnTimeRequests otpEligibleRequests otpRepairPendingTrips otpBasis otpPopulation';
 const componentFields = 'sourceRecordKey sourceDutyId sourceRow sourceRoute sourceFormat assignmentMode sourceServiceCompany sourceProvider matchedOperator matchedProvider matchedVehicle operationalOutcome';
 const nested = (prefix, names) => names.split(' ').map((name) => `${prefix}.${name}`).join(' ');
@@ -16,8 +17,9 @@ const entryFields = fields(`division date source route sourceRouteCodes operatio
   ${nested('assignmentOverride', 'operator provider')} ${nested('components.assignmentOverride', 'operator provider')}
   ${nested('deployment', `${assignmentFields} canonicalRoute routeType runCutDays`)} ${nested('components.assignment', assignmentFields)}
   ${nested('deployment.assignments', `${assignmentFields} ${actualFields}`)}
-  ${nested('actualOperations', actualFields)} ${nested('components.actualOperations', actualFields)}`);
-const tripFields = 'sourceTripId sourceRow sequence tripStatus requestedPickupAt scheduledPickupAt actualPickupAt actualDropoffAt scheduledPickupTime actualPickupTime actualDropoffTime pickupVarianceMinutes pickupTimingBasis scheduledPickupSource visionPickupLate sparePickupLatenessSeconds pickupWindowStartAt pickupWindowEndAt googleCalculatedMileage';
+  ${nested('actualOperations', actualFields)} ${nested('components.actualOperations', actualFields)}
+  components.sourceFields.pivitDriverId ${nested('components.sourceFields.tripRecords', OTP_TRIP_FIELDS)}`);
+const tripFields = `${OTP_TRIP_FIELDS} actualDropoffAt actualDropoffTime googleCalculatedMileage`;
 
 // Native driver reads only. No models, commands, indexes, writes, or raw client
 // escape hatch. Every operational query includes the selected division.
@@ -133,7 +135,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     },
     async loadSnapshot(divisionId, period) {
       const division = objectId(divisionId);
-      const divisions = await read('divisions', { _id: division }, fields('name code type timezone active pickupWindowMinutes'), 1);
+      const divisions = await read('divisions', { _id: division }, fields('name code type timezone active pickupWindowMinutes sparePickupOtpPopulation'), 1);
       if (!divisions.length) return null;
       const dateRange = { $gte: period.from, $lte: period.to };
       const end = new Date(period.to); end.setUTCDate(end.getUTCDate() + 1);
@@ -151,7 +153,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
         relatedRoster('operators', operators, [...assignments.map((assignment) => assignment.operator), ...uberDays.map((record) => record.operator), ...issues.map((record) => record.operator)], operatorFields),
         relatedRoster('vehicles', vehicles, assignments.map((assignment) => assignment.vehicle), vehicleFields),
         submissionIds.length ? read('actualoperationssubmissions', { _id: { $in: submissionIds }, division, status: 'confirmed', removedAt: null },
-          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator vehicle confirmedAction matchStatus supersededBy')} rows.tripRecords.sourceRow`), 1500) : [],
+          fields(`division source status removedAt confirmedAt ${nested('rows', 'date route sourceRoute matchedRouteCode sourceDutyId runCutDay operator vehicle confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', OTP_TRIP_FIELDS)}`), 1500) : [],
       ]);
       const allVehicles = await relatedRoster('vehicles', initialVehicles, tripActivity.flatMap((submission) => (submission.rows || []).map((row) => row.vehicle)), vehicleFields);
       const providerIds = objectIds([...allOperators, ...allVehicles, ...assignments, ...uberDays].map((record) => record.provider).concat(rosterStates.filter(row => row.kind === 'provider').map(row => row.entityId)));

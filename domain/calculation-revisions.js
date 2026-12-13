@@ -102,7 +102,7 @@ export function createCalculationRevision({ library, revisions, division, docume
       : validateCore(source.contractCore, (message) => { throw new RevisionError(message); });
     terms.tui = source.tui === undefined ? engineFields({ ...document, ...priorTerms }).tui
       : validateTui(source.tui, fields.rules, fields.rates, (message) => { throw new RevisionError(message); });
-    if (terms.rules && ((division.serviceType === 'uber' && terms.rules.model === 'hour') || (division.serviceType !== 'uber' && terms.rules.model === 'online hour'))) throw new RevisionError('Use online hours for Uber divisions and revenue hours for standard divisions.');
+    if (terms.rules && ((division.serviceType === 'uber' && terms.rules.model === 'hour') || (division.serviceType !== 'uber' && terms.rules.model === 'online hour'))) throw new RevisionError('Use online hours for Uber divisions and system utilization hours for standard divisions.');
     if (source.profileContract) {
       const prior = priorVersion?.id !== 'original' ? priorVersion : effectiveRevision(revisionTimeline(document, kind, revisions, division.id), effectiveFrom);
       const shape = (value) => { const fields = engineFields({ id: documentId, ...value }); return JSON.stringify({ tuiMode: value.tuiMode, rules: fields.rules, rates: fields.rates.map(({ role, unit, label }) => ({ role, unit, label })) }); };

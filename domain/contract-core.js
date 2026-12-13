@@ -24,18 +24,20 @@ export function validateCore(source, fail) {
   return { weeklyHours, timezone, routes };
 }
 
-export function weeklyContractCore(terms, from, to) {
+export function weeklyContractCore(terms, from, to, target = null) {
   const segments = terms.filter(term => term.from <= to && term.through >= from).sort((a, b) => a.from.localeCompare(b.from));
   const active = segments.filter(term => term.schedule.tuiMode === 'tui' && term.schedule.tui?.enabled !== false);
   if (!active.length) return null;
   const settings = active.map(term => coreSettings(term.schedule));
   const first = settings[0];
   let reason = null;
-  if (settings.some(value => !(value.weeklyHours > 0))) reason = 'Contracted weekly core hours are not configured in the dated Schedule A.';
+  if (!target && settings.some(value => !(value.weeklyHours > 0))) reason = 'Contracted weekly core hours are not configured in the dated Schedule A.';
   else if (settings.some(value => !value.routes.length || !value.timezone)) reason = 'Contracted route IDs, days, hours or timezone are not configured.';
-  else if (new Set(settings.map(value => value.weeklyHours)).size !== 1) reason = 'The contracted core hours change within this week; a weekly allocation rule is needed.';
+  else if (!target && new Set(settings.map(value => value.weeklyHours)).size !== 1) reason = 'The contracted core hours change within this week; a weekly allocation rule is needed.';
   else if (active[0].from > from || active.at(-1).through < to || active.length !== segments.length
     || active.some((term, index) => index > 0 && Date.parse(term.from) - Date.parse(active[index - 1].through) > 86400000)) reason = 'The TUI contract does not cover the full week; a partial-week commitment is not established.';
-  return { hours: first.weeklyHours, historical: !reason, source: 'contract', basis: 'Contracted core hours · dated Schedule A',
+  return { ...(target || {}), hours: target ? target.hours : first.weeklyHours, historical: !reason && (!target || target.historical),
+    source: target ? target.source : 'contract', basis: target ? target.basis : 'Contracted core hours · dated Schedule A',
+    ...(target?.reason ? { targetReason: target.reason } : {}),
     reason, timezone: first.timezone, routes: first.routes, versions: active.map(term => ({ id: term.schedule.id, revisionId: term.schedule.revisionId, from: term.from, through: term.through })) };
 }

@@ -131,6 +131,15 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       } catch { /* Keep service activity available; missing financial data is never zero. */ }
       let inputs = null;
       try { inputs = await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
+      if (data.division.type !== 'uber' && payee.type === 'provider') {
+        let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
+        try {
+          if (!leaseInput.linksAvailable || !identitySource?.loadContractHourHistory) throw new Error();
+          const ids = providerRegistrationIds(providerIdentityLinks(leaseInput.providerLinks, divisionId, providerId));
+          orionCommitments = { ...orionCommitments, ...await identitySource.loadContractHourHistory(ids), available: true };
+        } catch { /* Keep reported activity and known money; missing weekly targets block only dependent calculations. */ }
+        inputs = { ...inputs, orionCommitments };
+      }
       const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await fuelPrices?.load(benchmark, period.from, period.to); } catch { return null; }

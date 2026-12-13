@@ -15,6 +15,10 @@ function matchesDivision(row, division) {
   return [row.eligibility_title, row.eligibility_description].some((value) => eligibilityByCode[division.code]?.test(label(value)));
 }
 
+export { matchesDivision as orionEligibilityMatchesDivision };
+export const orionLocationMatchesDivision = (location, division) => [division.code, locationByCode[division.code]]
+  .filter(Boolean).some(value => key(value).replace(/\s/g, '') === key(location).replace(/\s/g, ''));
+
 export function buildContractHours(raw, eligibilityRows, asOf) {
   const { division, providers } = raw;
   const master = new Map(), incomplete = new Set(), seen = new Set();
@@ -83,7 +87,7 @@ export function buildContractHours(raw, eligibilityRows, asOf) {
     const status = conflicts.has(providerId) || incomplete.has(providerId) ? 'review' : difference === null ? 'missing' : difference === 0 ? 'matched' : 'different';
     return { providerId, providerName: provider.name || 'Unnamed provider', compassHours, orionHours, difference, status };
   }).sort((a, b) => a.providerName.localeCompare(b.providerName));
-  return { divisionId: id(division), asOf, basis: division.type === 'uber' ? 'Master weekly supply commitment' : 'Master scheduled revenue hours per recurring week', rows, unownedAssignments,
+  return { divisionId: id(division), asOf, basis: division.type === 'uber' ? 'Master weekly supply commitment' : 'Master scheduled system utilization hours per recurring week', rows, unownedAssignments,
     latestOrionImport: sourceDates.sort().at(-1) || null, counts: Object.fromEntries(['matched', 'different', 'missing', 'review'].map((status) => [status, rows.filter((row) => row.status === status).length])) };
 }
 

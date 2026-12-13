@@ -6,6 +6,7 @@ import { createWarehouseService } from '../domain/warehouse-service.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
 import { createApp } from '../app.js';
 import { hashPassword } from '../auth/passwords.js';
+import { orionHistory, appendOrionSnapshot } from './fixtures/orion-hours.js';
 
 const ids = Object.fromEntries(['division', 'other', 'operator', 'operator2', 'provider', 'provider2', 'vehicle', 'duty', 'route', 'submission', 'entry', 'alias'].map((key, index) => [key, (index + 1).toString(16).padStart(24, '0')]));
 const period = { from: '2026-11-30', to: '2026-12-13' };
@@ -21,6 +22,33 @@ function rawFixture() {
     uberDays: [], issues: [], routes: [],
   };
 }
+
+test('standard provider statements load exact Orion history separately from financial outages; independent and Uber statements do not', async () => {
+  const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_13', timezone: 'America/Chicago' };
+  const history = orionHistory(40, 'DIV_13', '2026-11-29', ids.provider, ids.division);
+  appendOrionSnapshot(history, 50, '2026-12-02');
+  let calls = 0, failed = false;
+  const source = { loadSnapshot: async () => raw, loadProviderLinks: async () => history.links, loadCalculationInputs: async () => ({}) };
+  const identitySource = { async loadContractHourHistory(sourceIds) {
+    calls++; assert.deepEqual(sourceIds, ['orion-provider']); if (failed) throw new Error('private source failure');
+    return { snapshots: history.snapshots, eligibilities: history.eligibilities };
+  } };
+  const warehouse = createWarehouseService({ source, identitySource });
+  const result = await warehouse.statement(ids.division, ids.provider, period);
+  assert.equal(calls, 1); assert.deepEqual(result.weekly.map(row => row.contractedHours), [40, 50]);
+  assert.equal(result.summary.completedTrips, 100);
+  assert.equal(result.weekly[0].commitment.policy, 'orion_following_monday_v1');
+  failed = true;
+  const unavailable = await warehouse.statement(ids.division, ids.provider, period);
+  assert.equal(unavailable.weekly[0].contractedHours, null); assert.equal(unavailable.summary.completedTrips, 100);
+  assert.ok(!JSON.stringify(unavailable).includes('private source failure'));
+  raw.providers[0].name = 'BIG STAR-13'; calls = 0;
+  const independent = await createWarehouseService({ source, identitySource }).statement(ids.division, ids.provider, period, period, [], ids.operator);
+  assert.equal(independent.payee.type, 'operator'); assert.equal(calls, 0);
+  raw.providers[0].name = 'Provider A'; raw.division.type = 'uber';
+  const uber = await createWarehouseService({ source, identitySource }).statement(ids.division, ids.provider, period);
+  assert.ok(uber); assert.equal(calls, 0);
+});
 
 test('reporting history defaults to Oct 1 for standard divisions and Sep 28 for Uber through today in New York', () => {
   const now = new Date('2026-12-03T15:00:00Z');
@@ -41,7 +69,7 @@ test('confirmed trip matching indexes submission/source/date without repeatedly 
   const snapshot = buildWarehouseSnapshot(raw, period);
   assert.equal(snapshot.facts.length, 500);
   assert.ok(snapshot.facts.every(fact => fact.hasTripData));
-  assert.equal(submissionLookups, 1);
+  assert.equal(submissionLookups, 2); // One index pass for Compass OTP and one for reported activity.
 });
 
 test('full history retains its start beyond 93 days and across years', () => {
@@ -296,6 +324,9 @@ test('source facade exposes only projected reads; all performance queries are di
   const scheduleProjection = calls.find(call => call.collection === 'networkkpientries').settings.projection;
   for (const path of ['deployment.scheduledRevenueHours', 'deployment.assignments.scheduledRevenueHours', 'components.assignment.scheduledRevenueHours']) assert.equal(scheduleProjection[path], 1);
   for (const path of ['components.otpBasis','components.otpPopulation']) assert.equal(scheduleProjection[path],1);
+  for (const path of ['components.sourceFields.tripRecords.requestedPickupAt', 'components.sourceFields.tripRecords.spareArriveBy']) assert.equal(scheduleProjection[path], 1);
+  assert.equal(calls.find(call => call.collection === 'divisions').settings.projection.sparePickupOtpPopulation, 1);
+  assert.equal(calls.find(call => call.collection === 'actualoperationssubmissions').settings.projection['rows.tripRecords.pickupWindowEndAt'], 1);
   assert.equal(calls.find(call=>call.collection==='networkkpientries'&&call.filter.source==='pivit').settings.projection['components.sourceFields.tripRecords.requestedPickupAt'],1);
   const dated = calls.find(call => call.collection === 'runcutdays');
   assert.equal(String(dated.filter.division), ids.division);
