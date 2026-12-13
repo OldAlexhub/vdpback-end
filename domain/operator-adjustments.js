@@ -258,6 +258,8 @@ export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, 
   });
   return { divisionId: id(division), operatorId, period, rows, ...(providerRows.length ? { providerRows } : {}), totals, review, reviewRecords, orionRecords: orionRecords.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)),
     uberTollSourceAvailable: raw.uberTollSourceAvailable === true,
+    ...(raw.sourceNotices?.length ? { sourceNotices: raw.sourceNotices } : {}),
+    ...(raw.feedAvailability ? { feedAvailability: raw.feedAvailability } : {}),
     identityLinked: identities.some((link) => link.kind === 'operator' && link.entityId === operatorId),
     refreshedAt: raw.readAt, sourceLatestAt: [...rows,...reviewRecords].map((row) => row.sourceUpdatedAt).filter(Boolean).sort().at(-1) || null };
 }

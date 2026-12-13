@@ -90,7 +90,9 @@ test('SQL facade uses projected, parameterized SELECTs and read-only intent, wit
   const sqlModule = { Date: 'date', VarChar: () => 'text', ConnectionPool: class {
     constructor(options) { settings = options; }
     async connect() { return this; }
-    request() { const inputs = {}; return { input(name, type, value) { inputs[name] = value; }, async query(query) { calls.push({ query, inputs }); return { recordset: [] }; } }; }
+    request() { const inputs = {}; return { input(name, type, value) { inputs[name] = value; }, async query(query) {
+      if (query.includes('INFORMATION_SCHEMA.VIEWS')) return { recordset: Object.entries(inputs).filter(([key]) => key.startsWith('view')).map(([,TABLE_NAME]) => ({ TABLE_NAME })) };
+      calls.push({ query, inputs }); return { recordset: [] }; } }; }
     async close() { closed = true; }
   } };
   const env = Object.fromEntries(['tenant_ID', 'Application_client_ID', 'Value_ID', 'SQL_endpoint', 'database'].map((key) => [key, 'fake']));

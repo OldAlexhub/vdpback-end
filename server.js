@@ -4,6 +4,8 @@ import { openProjectDatabase } from './db/project-database.js';
 import { createApp } from './app.js';
 import { createDivisionDirectory } from './db/source-divisions.js';
 import { createWarehouseSource } from './db/source-warehouse.js';
+import { createSqlWarehouseSource } from './db/source-warehouse-sql.js';
+import { sqlSourceNamespace, sqlConfigured } from './db/source-sql.js';
 import { createOrionFinanceSource } from './db/source-orion-finance.js';
 import { createOrionContractsSource } from './db/source-orion-contracts.js';
 import { createContractHoursService } from './domain/contract-hours.js';
@@ -43,13 +45,15 @@ async function start() {
     databaseName: process.env.MONGO_READ_ONLY_DATABASE,
   });
   const divisionDirectory = sourceSync ? sourceSync.wrap('mongo-divisions-v1', sourceDirectory, ['listDivisions']) : sourceDirectory;
-  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync });
+  const rawSqlRoster = sqlConfigured(process.env) ? createSqlWarehouseSource({ env: process.env }) : null;
+  const sqlRoster = rawSqlRoster && (sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'sql-rosters-v1'), rawSqlRoster, ['loadRoster']) : rawSqlRoster);
+  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync, sqlRoster });
   resources.push(divisionDirectory, warehouseSource);
   const fuelPrices = createFuelPriceSource();
   const rawContracts = createOrionContractsSource({ env: process.env });
   const rawFinance = createOrionFinanceSource({ env: process.env });
-  const orionContracts = sourceSync ? sourceSync.wrap('orion-contracts-v1', rawContracts, ['loadProviderRegistrations', 'loadContractHours']) : rawContracts;
-  const financeSource = sourceSync ? sourceSync.wrap('orion-finance-v2', rawFinance, ['load']) : rawFinance;
+  const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours']) : rawContracts;
+  const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v3'), rawFinance, ['load']) : rawFinance;
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);
   const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,

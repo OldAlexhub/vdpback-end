@@ -1,30 +1,30 @@
 import sql from 'mssql';
+import { createReadOnlySqlConnections } from './source-sql.js';
 
 // A separate, SELECT-only facade for the existing SQL warehouse. Credentials,
 // tokens and connection pools never leave this module. No source writes.
 export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = sql }) {
-  const required = ['tenant_ID', 'Application_client_ID', 'Value_ID', 'SQL_endpoint', 'database'];
   return Object.freeze({
     async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false, includeSunpassCoverage = false }) {
-      if (required.some((key) => !env[key])) throw new Error('Orion financial records are not configured.');
-      let pool;
+      const connections = createReadOnlySqlConnections({ env, fetchImpl, sqlModule, appName: 'CompassFinance-read-only-adjustments' });
       try {
-        const response = await fetchImpl(`https://login.microsoftonline.com/${env.tenant_ID}/oauth2/v2.0/token`, {
-          method: 'POST', signal: AbortSignal.timeout(20000),
-          body: new URLSearchParams({ client_id: env.Application_client_ID, client_secret: env.Value_ID, grant_type: 'client_credentials', scope: 'https://database.windows.net/.default' }),
-        });
-        if (!response.ok) throw new Error();
-        const token = await response.json();
-        pool = await new sqlModule.ConnectionPool({
-          server: env.SQL_endpoint, database: env.database,
-          authentication: { type: 'azure-active-directory-access-token', options: { token: token.access_token } },
-          options: { encrypt: true, trustServerCertificate: false, readOnlyIntent: true, appName: 'CompassFinance-read-only-adjustments' },
-          connectionTimeout: 20000, requestTimeout: 45000, pool: { max: 1, min: 0 },
-        }).connect();
+        let viewCatalog;
+        async function hasView(name) {
+          if (!viewCatalog) viewCatalog = (async () => {
+            const request = (await connections.get()).request();
+            request.input('schema', sqlModule.VarChar(32), 'api');
+            const names = ['vw_tolls_sunpass', 'vw_div5_tolls_fastrack', 'vw_brz_div2_tolls', 'vw_brz_div3_tolls', 'vw_brz_div12_tolls'];
+            const params = names.map((value, index) => { request.input(`view${index}`, sqlModule.VarChar(64), value); return `@view${index}`; });
+            const rows = (await request.query(`SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS
+              WHERE TABLE_SCHEMA=@schema AND TABLE_NAME IN (${params.join(',')})`)).recordset;
+            return new Set(rows.map(row => row.TABLE_NAME));
+          })();
+          return (await viewCatalog).has(name);
+        }
         async function read(ids, query, aggregate = false) {
           if (!ids.length && !aggregate) return [];
           if (ids.length > 1000) throw new Error();
-          const request = pool.request();
+          const request = (await connections.get()).request();
           request.input('from', sqlModule.Date, new Date(`${period.from}T00:00:00Z`));
           request.input('to', sqlModule.Date, new Date(`${period.to}T00:00:00Z`));
           request.input('divisionCode', sqlModule.VarChar(128), divisionCode || '');
@@ -62,11 +62,12 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             DENSE_RANK() OVER (PARTITION BY id,request_date ORDER BY ingestion_date DESC) AS latest_rank
           FROM DWH_LH.orion.bronze_orion_fleetlist
         ) SELECT TOP (10001) id,plate,tollPass,request_date,ingestion_date FROM latest WHERE latest_rank=1 AND id IN (/*ids*/)`);
-        const tolls = await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, transaction_number, row_key,
+        const legacySunpassAvailable = vehicleIds.length || includeSunpassCoverage ? await hasView('vw_tolls_sunpass') : null;
+        const tolls = legacySunpassAvailable ? await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, transaction_number, row_key,
           CONVERT(varchar(10),transaction_date,23) AS [date], CONVERT(varchar(8),transaction_time,108) AS transaction_time,
           transponder_license_plate, driver, debit, description_plaza,
           is_within_start_end_time, fleet_match_status, created_at
-          FROM api.vw_tolls_sunpass WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`);
+          FROM api.vw_tolls_sunpass WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`) : [];
         // The daily feeds have no operational division ID or driver/time-match
         // flags. Scope by canonical vehicle identifiers, retain all registration
         // versions for matching candidates, and never interpret import periods
@@ -102,10 +103,11 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             OR CONCAT('transaction:',LTRIM(RTRIM(transaction_number))) IN (/*ids*/))`);
         // Fastrak currently identifies a vehicle, not its driver. Include these
         // as review candidates; do not turn today's vehicle assignment into a charge.
-        const fastrak = await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, row_key,
+        const legacyFastrakAvailable = vehicleIds.length ? await hasView('vw_div5_tolls_fastrack') : null;
+        const fastrak = legacyFastrakAvailable ? await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, row_key,
           CONVERT(varchar(10),transaction_date,23) AS [date],CONVERT(varchar(8),transaction_time,108) AS transaction_time,
           toll_tag_plate,entry_date_time,entry_plaza,entry_lane,exit_lane,debit,credit,exit_plaza,created_at
-          FROM api.vw_div5_tolls_fastrack WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`);
+          FROM api.vw_div5_tolls_fastrack WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`) : [];
         const fastrakKeys = [...vehiclePlates,...tollVehicles.map(row=>row.plate),...tollVehicles.map(row=>row.tollPass),...fastrak.map(row=>row.toll_tag_plate)]
           .map(plateKey).filter(Boolean);
         const fastrakTransactions = await readBatches(fastrakKeys, `WITH latest AS (
@@ -124,7 +126,8 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         // Uber refunds are DRIVER report-period credits, not vehicle toll costs.
         // Table names are a fixed allowlist. Do not mix DIV_3U with ADA/GoLink.
         const uberTollTable = { DIV_2: 'api.vw_brz_div2_tolls', DIV_3U: 'api.vw_brz_div3_tolls', DIV_12: 'api.vw_brz_div12_tolls' }[divisionCode];
-        const uberTolls = uberTollTable ? await read(uberDriverIds, `WITH latest AS (
+        const uberTollSourceAvailable = Boolean(uberTollTable) && await hasView(uberTollTable.slice(4));
+        const uberTolls = uberTollSourceAvailable ? await read(uberDriverIds, `WITH latest AS (
           SELECT driver_uuid, div_id, cycle_id, period_start, period_end, refunds_expenses_refunds_toll, ingested_at, master_loaded_at,
             DENSE_RANK() OVER (PARTITION BY div_id, cycle_id, period_start, period_end, driver_uuid ORDER BY ingested_at DESC, master_loaded_at DESC) AS latest_rank
           FROM ${uberTollTable}
@@ -138,9 +141,10 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         if (includeLeaseReferences) {
           try {
             leaseReferences = await read(vehicleCodes, `WITH latest AS (
-              SELECT division_id, unit_id, lease_amount, in_date, out_date, is_archived, ingestion_date,
-                DENSE_RANK() OVER (PARTITION BY unit_id ORDER BY ingestion_date DESC) AS latest_rank
-              FROM orion.silver_orion_fleetlist
+              SELECT id,divisionID AS division_id,unitID AS unit_id,leaseAmount AS lease_amount,
+                inDate AS in_date,outDate AS out_date,isArchived AS is_archived,ingestion_date,
+                DENSE_RANK() OVER (PARTITION BY id ORDER BY ingestion_date DESC) AS latest_rank
+              FROM DWH_LH.orion.bronze_orion_fleetlist
             ) SELECT TOP (10001) division_id, unit_id, lease_amount, in_date, out_date, ingestion_date
               FROM latest WHERE latest_rank=1 AND ISNULL(is_archived,0)=0
               AND division_id IN (@divisionCode,@sourceDivision,@leaseDivision)
@@ -166,7 +170,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         }
         // Optional feed-wide freshness evidence for read-only diagnostics. Only
         // dates and distinct transaction counts leave this aggregate query.
-        const sunpassCoverage = includeSunpassCoverage ? await read([], `WITH latest AS (
+        const sunpassCoverage = includeSunpassCoverage ? [...await read([], `WITH latest AS (
           SELECT transaction_number,transaction_date,posted_date,ingested_at,master_loaded_at,
             DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
           FROM api.vw_sunpass_transactions
@@ -177,18 +181,23 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           COUNT(DISTINCT CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN transaction_number END) AS period_transactions,
           CONVERT(varchar(10),MIN(CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN TRY_CONVERT(date,transaction_date,101) END),23) AS period_first_date,
           CONVERT(varchar(10),MAX(CASE WHEN TRY_CONVERT(date,transaction_date,101) BETWEEN @from AND @to THEN TRY_CONVERT(date,transaction_date,101) END),23) AS period_last_date
-          FROM latest WHERE latest_rank=1
-        UNION ALL SELECT 'api.vw_tolls_sunpass' AS feed,
+          FROM latest WHERE latest_rank=1`, true), ...legacySunpassAvailable ? await read([], `SELECT 'api.vw_tolls_sunpass' AS feed,
           CONVERT(varchar(10),MAX(transaction_date),23) AS latest_transaction_date,
           NULL AS latest_posted_date,MAX(TRY_CONVERT(datetime2,created_at)) AS latest_import,
           COUNT(DISTINCT CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_number END) AS period_transactions,
           CONVERT(varchar(10),MIN(CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_date END),23) AS period_first_date,
           CONVERT(varchar(10),MAX(CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_date END),23) AS period_last_date
-          FROM api.vw_tolls_sunpass`, true) : undefined;
-        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable: Boolean(uberTollTable), leaseReferences, leaseReferencesAvailable, leaseCharges, ...(sunpassCoverage ? { sunpassCoverage } : {}), readAt: new Date().toISOString() };
+          FROM api.vw_tolls_sunpass`, true) : []] : undefined;
+        const sourceNotices = [
+          ...(legacySunpassAvailable === false ? ['Historical SunPass matching records are unavailable; only the available daily feed is included.'] : []),
+          ...(legacyFastrakAvailable === false ? ['Historical FasTrak matching records are unavailable; only the available daily feed is included.'] : []),
+        ];
+        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable,
+          feedAvailability: { legacySunpass: legacySunpassAvailable, legacyFastrak: legacyFastrakAvailable }, sourceNotices,
+          leaseReferences, leaseReferencesAvailable, leaseCharges, ...(sunpassCoverage ? { sunpassCoverage } : {}), readAt: new Date().toISOString() };
       } catch {
         throw new Error('Orion financial records are unavailable. Please try again shortly.');
-      } finally { await pool?.close(); }
+      } finally { await connections.close(); }
     },
   });
 }

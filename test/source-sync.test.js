@@ -4,6 +4,22 @@ import mongoose from 'mongoose';
 import { createMongoSourceSyncStore, encodeSourceValue, decodeSourceValue, packSourceResult } from '../db/source-sync-store.js';
 import { createSourceSync, SOURCE_SYNC_INTERVAL_MS } from '../domain/source-sync.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
+import { sqlSourceNamespace } from '../db/source-sql.js';
+
+test('replacing the SQL endpoint isolates its saved records and failed checks retain the last complete result', async () => {
+  const fixture=fixtureStore(),store=await fixture.store,base={database:'fixture',tenant_ID:'tenant',Application_client_ID:'client'};
+  const first=createSourceSync({store});
+  const oldRead=first.reader(sqlSourceNamespace({...base,SQL_endpoint:'old.fixture'},'finance'),async()=>[{id:'one',amount:100}]);
+  await oldRead({division:'one'});await first.close();
+  const second=createSourceSync({store});let fails=true,calls=0;
+  const read=second.reader(sqlSourceNamespace({...base,SQL_endpoint:'new.fixture'},'finance'),async()=>{calls++;if(fails)throw new Error('outage');return [{id:'one',amount:200}];});
+  await assert.rejects(read({division:'one'}),/outage/);assert.equal(calls,1);
+  fails=false;assert.equal((await read({division:'one'}))[0].amount,200);
+  fails=true;await assert.rejects(second.fresh(()=>read({division:'one'})),/outage/);
+  assert.equal((await read({division:'one'}))[0].amount,200);
+  assert.equal((await store.listFeeds()).length,2);assert.equal(fixture.tables.get('compass_finance_source_records').size,2);
+  await second.close();
+});
 
 function fixtureStore() {
   const tables = new Map(), writes = [];

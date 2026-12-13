@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { id } from '../domain/warehouse-performance.js';
 import { UBER_FIELDS } from '../domain/uber-performance.js';
+import { selectSqlRoster } from '../domain/warehouse-roster.js';
 
 const fields = (paths) => Object.fromEntries(['_id', ...paths.split(/\s+/).filter(Boolean)].map((path) => [path, 1]));
 const operatorFields = fields('name division provider employeeId mobile eligibilities active mergedInto');
@@ -20,7 +21,7 @@ const tripFields = 'sourceTripId sourceRow sequence tripStatus requestedPickupAt
 
 // Native driver reads only. No models, commands, indexes, writes, or raw client
 // escape hatch. Every operational query includes the selected division.
-export function createWarehouseSource({ uri, databaseName, sourceSync, createClient = (connectionString, options) => new mongoose.mongo.MongoClient(connectionString, options) }) {
+export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster, createClient = (connectionString, options) => new mongoose.mongo.MongoClient(connectionString, options) }) {
   let client;
   const objectId = (value) => new mongoose.mongo.ObjectId(value);
   const objectIds = (values) => [...new Set(values.filter(Boolean).map(id))].filter((value) => /^[a-f\d]{24}$/i.test(value)).map(objectId);
@@ -33,13 +34,38 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
   }
   const syncedRead = sourceSync?.reader('mongo-warehouse-v1', readNative);
   const read = (collection, filter, projection, limit = 25000, sort) => (syncedRead || readNative)({ collection, filter, projection, limit, ...(sort ? { sort } : {}) });
+  async function roster(collection, filter, projection) {
+    if (!sqlRoster) return read(collection, filter, projection);
+    const identities = await read(collection, filter, fields('division provider mergedInto active updatedAt'));
+    if (!identities.length) return [];
+    let selected = new Map();
+    try {
+      const rows = [];
+      if (filter.division) rows.push(...await sqlRoster.loadRoster({ kind: collection, divisionId: id(filter.division) }));
+      else {
+        const ids = identities.map(row => id(row));
+        for (let offset = 0; offset < ids.length; offset += 500) rows.push(...await sqlRoster.loadRoster({ kind: collection, ids: ids.slice(offset, offset + 500).sort() }));
+      }
+      selected = selectSqlRoster(collection, identities, rows);
+    } catch { /* A failed SQL check never blanks canonical assets. */ }
+    const missing = identities.filter(row => !selected.has(id(row))).map(row => row._id);
+    if (missing.length) {
+      // Verify the complete fallback record now, including after a SQL outage.
+      // Do not combine a new identity revision with an old cached full record.
+      const fallback = () => read(collection, { _id: { $in: missing } }, projection);
+      const records = await (sourceSync ? sourceSync.fresh(fallback) : fallback());
+      for (const record of records) selected.set(id(record), record);
+      if (missing.some(value => !selected.has(id(value)))) throw new Error('Canonical roster changed during the read. Please retry.');
+    }
+    return identities.map(row => selected.get(id(row)));
+  }
   async function relatedRoster(collection, base, references, projection) {
     const records = new Map(base.map((record) => [id(record), record]));
     let wanted = [...references, ...base.map((record) => record.mergedInto)];
     for (let depth = 0; depth < 5; depth++) {
       const missing = objectIds(wanted.filter((value) => value && !records.has(id(value))));
       if (!missing.length) break;
-      const related = await read(collection, { _id: { $in: missing } }, projection);
+      const related = await roster(collection, { _id: { $in: missing } }, projection);
       for (const record of related) records.set(id(record), record);
       wanted = related.map((record) => record.mergedInto);
     }
@@ -112,7 +138,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, createCli
       const dateRange = { $gte: period.from, $lte: period.to };
       const end = new Date(period.to); end.setUTCDate(end.getUTCDate() + 1);
       const [operators, vehicles, entries, uberDays, issues, routes, rosterStates] = await Promise.all([
-        read('operators', { division }, operatorFields), read('vehicles', { division }, vehicleFields),
+        roster('operators', { division }, operatorFields), roster('vehicles', { division }, vehicleFields),
         read('networkkpientries', { division, date: dateRange }, entryFields),
         read('uberdriverdays', { division, serviceDate: dateRange }, fields(`division location serviceDate driverUuid operator provider complete metrics.completedTrips ${nested('metrics', UBER_FIELDS.join(' '))} evidence.tripRecords evidence.vehicles.vehicleUuid evidence.vehicles.licensePlate updatedAt`)),
         read('dailyissuelogs', { division, date: { $gte: new Date(period.from), $lt: end } }, fields('division date operator route runCutDay disruptionType')),
