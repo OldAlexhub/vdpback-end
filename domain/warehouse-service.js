@@ -11,7 +11,7 @@ import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 
-export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, cacheMs = 30000 }) {
+export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
   const cache = new Map();
   const snapshotBudget = 8 * 1024 * 1024;
   const snapshots = createWorkGate(), statements = createWorkGate();
@@ -36,8 +36,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
   async function snapshot(divisionId, period, historyPeriod = period) {
     const key = `${divisionId}:${historyPeriod.from}:${historyPeriod.to}`;
     let entry = cache.get(key);
-    if (!entry || entry.completedAt !== null && (clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
-      entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), trips: new Map(), adjustments: new Map() };
+    if (!entry || entry.completedAt !== null && (entry.refreshPending || clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
+      entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), fresh: isFreshRead(), trips: new Map(), adjustments: new Map() };
       entry.promise = snapshots(async () => {
         const raw = await source.loadSnapshot(divisionId, historyPeriod);
         return raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null;
@@ -51,6 +51,12 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     }
     else { cache.delete(key); cache.set(key, entry); }
     const history = await entry.promise;
+    // A cached-data load cannot satisfy a requested source verification. Wait
+    // for it, then coalesce the fresh replacement instead of queuing duplicates.
+    if (entry.refreshPending && isFreshRead()) {
+      if (cache.get(key) === entry) cache.delete(key);
+      return snapshot(divisionId, period, historyPeriod);
+    }
     if (!history || period.from === historyPeriod.from && period.to === historyPeriod.to) return { data: history, entry, history };
     const facts = history.facts.filter((fact) => fact.date >= period.from && fact.date <= period.to);
     const events = history.events.filter((event) => event.date >= period.from && event.date <= period.to);
@@ -72,7 +78,12 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       return buildInvoiceEvidence(data, batches, reports);
     },
     async contractRoutes(divisionId, refresh = false) { return buildContractRouteOptions(await source.loadContractRoutes(divisionId, refresh)); },
-    refresh(divisionId) { for (const key of cache.keys()) if (key.startsWith(`${divisionId}:`)) cache.delete(key); },
+    refresh(divisionId) {
+      for (const [key, entry] of cache) if (key.startsWith(`${divisionId}:`)) {
+        if (entry.completedAt !== null) cache.delete(key);
+        else if (!entry.fresh) entry.refreshPending = true;
+      }
+    },
     async providerIdentity(divisionId, providerId, period) {
       const { data } = await snapshot(divisionId, period);
       const provider = data?.providers.find((row) => row.id === providerId);

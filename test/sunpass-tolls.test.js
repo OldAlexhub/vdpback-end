@@ -95,15 +95,15 @@ test('daily SQL reads use the confirmed view names, projected parameters and lat
   const calls=[];let settings;
   const sqlModule={Date:'date',VarChar:()=> 'text',ConnectionPool:class {
     constructor(value){settings=value;}async connect(){return this;}async close(){}
-    request(){const inputs={};return {input(name,type,value){inputs[name]=value;},async query(query){calls.push({query,inputs});return {recordset:query.includes('FROM api.vw_sunpass_transponder')?[registration]:[]};}};}
+    request(){const inputs={};return {input(name,type,value){inputs[name]=value;},async query(query){calls.push({query,inputs});return {recordset:query.includes('FROM DWH_LH.sunpass.bronze_sunpass_transponder')?[registration]:[]};}};}
   }};
   const env=Object.fromEntries(['tenant_ID','Application_client_ID','Value_ID','SQL_endpoint','database'].map(key=>[key,'fake']));
   const source=createOrionFinanceSource({env,sqlModule,fetchImpl:async()=>({ok:true,json:async()=>({access_token:'fake'})})});
   await source.load({operatorIds:[],vehicleIds:[],vehicleCodes:["4593'--"],vehiclePlates:['ABC-123'],period:snapshot.period,divisionCode:'DIV_13'});
   assert.equal(settings.options.readOnlyIntent,true);assert.equal(calls.length,3);
-  assert.match(calls[2].query,/api\.vw_fastrak_transactions/);
-  assert.match(calls[0].query,/api\.vw_sunpass_transponder/);assert.equal(calls[0].inputs.id0,"unit:4593'--");
-  assert.match(calls[1].query,/api\.vw_sunpass_transactions/);assert.equal(calls[1].inputs.id0,'transponder:0012345');
+  assert.match(calls[2].query,/DWH_LH\.fastrak\.bronze_fastrak_transactions/);
+  assert.match(calls[0].query,/DWH_LH\.sunpass\.bronze_sunpass_transponder/);assert.equal(calls[0].inputs.id0,"unit:4593'--");
+  assert.match(calls[1].query,/DWH_LH\.sunpass\.bronze_sunpass_transactions/);assert.equal(calls[1].inputs.id0,'transponder:0012345');
   assert.ok(calls[1].query.indexOf('DENSE_RANK')<calls[1].query.indexOf('BETWEEN @from AND @to'));
   for(const call of calls){assert.ok(!call.query.includes("4593'--"));assert.ok(!/SELECT\s+\*|\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|EXEC)\b/i.test(call.query));assert.ok(!/source_file|lakehouse_file_path|bank|account_number/i.test(call.query));}
 });

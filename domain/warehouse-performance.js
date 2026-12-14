@@ -222,7 +222,7 @@ export function buildWarehouseSnapshot(raw, period) {
     if (id(submission.division) !== divisionId || submission.status !== 'confirmed' || submission.removedAt) continue;
     const submissionId = id(submission);
     for (const row of submission.rows || []) {
-      if (!row.tripRecords?.length || row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus) || !inPeriod(row.date, period)) continue;
+      if (!(row.hasTripRecords || row.tripRecords?.length) || row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus) || !inPeriod(row.date, period)) continue;
       const operatorId = resolveOperator(row.operator), dutyId = id(row.runCutDay);
       for (const fact of submissionFacts.get(JSON.stringify([submissionId, submission.source, row.date])) || []) {
         if ((!fact.assignmentOverridden && fact.operatorId !== operatorId)

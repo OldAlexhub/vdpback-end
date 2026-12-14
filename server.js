@@ -46,18 +46,18 @@ async function start() {
   });
   const divisionDirectory = sourceSync ? sourceSync.wrap('mongo-divisions-v1', sourceDirectory, ['listDivisions']) : sourceDirectory;
   const rawSqlRoster = sqlConfigured(process.env) ? createSqlWarehouseSource({ env: process.env }) : null;
-  const sqlRoster = rawSqlRoster && (sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'sql-rosters-v1'), rawSqlRoster, ['loadRoster']) : rawSqlRoster);
+  const sqlRoster = rawSqlRoster && (sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'sql-rosters-v1'), rawSqlRoster, ['loadRoster'], { lane: 'sql' }) : rawSqlRoster);
   const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync, sqlRoster });
   resources.push(divisionDirectory, warehouseSource);
   const fuelPrices = createFuelPriceSource();
   const rawContracts = createOrionContractsSource({ env: process.env });
   const rawFinance = createOrionFinanceSource({ env: process.env });
-  const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours', 'loadContractHourHistory']) : rawContracts;
-  const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v3'), rawFinance, ['load']) : rawFinance;
+  const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours', 'loadContractHourHistory'], { lane: 'sql' }) : rawContracts;
+  const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v4'), rawFinance, ['load'], { lane: 'sql' }) : rawFinance;
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);
   const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,
-    compute: computation.compute, ...(sourceSync ? { sourceVersion: sourceSync.version, cacheMs: 60 * 60 * 1000 } : {}) });
+    compute: computation.compute, ...(sourceSync ? { sourceVersion: sourceSync.version, isFreshRead: sourceSync.isFresh, cacheMs: 60 * 60 * 1000 } : {}) });
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });
   // Import the old public .env values once. Settings in the project database
   // control the video after that; changes take effect without a restart.

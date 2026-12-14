@@ -7,6 +7,17 @@ import { payeeDirectory } from '../domain/payees.js';
 import { providerStatementData } from '../domain/provider-statements.js';
 import { calculateStatement } from '../domain/statement-calculation.js';
 import { initialCalculationLibrary } from '../domain/calculation-engine.js';
+import { workerMessage, readWorkerMessage } from '../domain/worker-message.js';
+
+test('worker transport handles inputs larger than the default BSON buffer without corrupting identities', () => {
+  const value = { id: new mongoose.mongo.ObjectId(), date: new Date('2026-12-14'), payload: 'x'.repeat(18 * 1024 * 1024) };
+  const encoded = workerMessage(value), decoded = readWorkerMessage(encoded);
+  assert.equal(decoded.payload.length, value.payload.length);
+  assert.equal(decoded.id.toHexString(), value.id.toHexString());
+  assert.equal(decoded.date.toISOString(), value.date.toISOString());
+  const moved = structuredClone(encoded, { transfer: [encoded.buffer] });
+  assert.equal(encoded.byteLength, 0); assert.equal(readWorkerMessage(moved).payload.length, value.payload.length);
+});
 
 test('worker calculations preserve BSON identities, alias resolution, totals and gaps', async t => {
   const compute = createWarehouseCompute(); t.after(() => compute.close());

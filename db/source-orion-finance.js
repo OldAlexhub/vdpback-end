@@ -68,6 +68,8 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           transponder_license_plate, driver, debit, description_plaza,
           is_within_start_end_time, fleet_match_status, created_at
           FROM api.vw_tolls_sunpass WHERE transaction_date BETWEEN @from AND @to AND fleet_id IN (/*ids*/)`) : [];
+        // The published API/silver feeds lag the bronze imports. Read the fixed
+        // bronze history on this same endpoint and rank before scope filtering.
         // The daily feeds have no operational division ID or driver/time-match
         // flags. Scope by canonical vehicle identifiers, retain all registration
         // versions for matching candidates, and never interpret import periods
@@ -78,11 +80,11 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         const vehicleKeys = [...vehicleCodes.map(unitKey).filter(Boolean).map(value => `unit:${value}`),
           ...plateValues.map(plateKey).filter(Boolean).map(value => `plate:${value}`)];
         const sunpassTransponders = await readBatches(vehicleKeys, `WITH candidates AS (
-          SELECT DISTINCT transponder_number FROM api.vw_sunpass_transponder
+          SELECT DISTINCT transponder_number FROM DWH_LH.sunpass.bronze_sunpass_transponder
           WHERE CONCAT('unit:',UPPER(LTRIM(RTRIM(friendly_name)))) IN (/*ids*/)
              OR CONCAT('plate:',UPPER(REPLACE(REPLACE(LTRIM(RTRIM(associated_plate)),' ',''),'-',''))) IN (/*ids*/)
         ) SELECT TOP (10001) t.transponder_number,t.associated_plate,t.friendly_name,t.transponder_status,
-          t.ingested_at,t.master_loaded_at FROM api.vw_sunpass_transponder t
+          t.ingested_at,t.master_loaded_at FROM DWH_LH.sunpass.bronze_sunpass_transponder t
           INNER JOIN candidates c ON t.transponder_number=c.transponder_number`);
         const transactionKeys = [...sunpassTransponders.map(row => String(row.transponder_number || '').trim()).filter(Boolean).map(value => `transponder:${value}`),
           ...plateValues.map(plateKey).filter(Boolean).map(value => `plate:${value}`),
@@ -91,7 +93,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           SELECT transaction_number,transaction_date,transaction_time,posted_date,transponder_license_plate,
             amount,descrption_plaza,ingested_at,master_loaded_at,
             DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
-          FROM api.vw_sunpass_transactions
+          FROM DWH_LH.sunpass.bronze_sunpass_transactions
         ) SELECT TOP (10001) transaction_number,CONVERT(varchar(10),TRY_CONVERT(date,transaction_date,101),23) AS [date],
           transaction_time,CONVERT(varchar(10),TRY_CONVERT(date,posted_date,101),23) AS posted_date,
           transponder_license_plate,amount,descrption_plaza,ingested_at,master_loaded_at
@@ -115,7 +117,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             exit_plaza,exit_lane,debit,credit,ingested_at,master_loaded_at,
             DENSE_RANK() OVER (PARTITION BY transaction_date,transaction_time,toll_tag_plate,entry_date_time,entry_plaza,entry_lane,exit_plaza,exit_lane
               ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
-          FROM api.vw_fastrak_transactions
+          FROM DWH_LH.fastrak.bronze_fastrak_transactions
         ) SELECT TOP (10001) CONVERT(varchar(10),TRY_CONVERT(date,transaction_date,101),23) AS [date],transaction_time,
           CONVERT(varchar(10),TRY_CONVERT(date,posted_date,101),23) AS posted_date,toll_tag_plate,
           entry_date_time,entry_plaza,entry_lane,exit_plaza,exit_lane,debit,credit,ingested_at,master_loaded_at
@@ -173,8 +175,8 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         const sunpassCoverage = includeSunpassCoverage ? [...await read([], `WITH latest AS (
           SELECT transaction_number,transaction_date,posted_date,ingested_at,master_loaded_at,
             DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
-          FROM api.vw_sunpass_transactions
-        ) SELECT 'api.vw_sunpass_transactions' AS feed,
+          FROM DWH_LH.sunpass.bronze_sunpass_transactions
+        ) SELECT 'DWH_LH.sunpass.bronze_sunpass_transactions' AS feed,
           CONVERT(varchar(10),MAX(TRY_CONVERT(date,transaction_date,101)),23) AS latest_transaction_date,
           CONVERT(varchar(10),MAX(TRY_CONVERT(date,posted_date,101)),23) AS latest_posted_date,
           MAX(TRY_CONVERT(datetime2,ingested_at)) AS latest_import,
@@ -189,8 +191,8 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           CONVERT(varchar(10),MAX(CASE WHEN transaction_date BETWEEN @from AND @to THEN transaction_date END),23) AS period_last_date
           FROM api.vw_tolls_sunpass`, true) : []] : undefined;
         const sourceNotices = [
-          ...(legacySunpassAvailable === false ? ['Historical SunPass matching records are unavailable; only the available daily feed is included.'] : []),
-          ...(legacyFastrakAvailable === false ? ['Historical FasTrak matching records are unavailable; only the available daily feed is included.'] : []),
+          ...(legacySunpassAvailable === false ? ['SunPass transactions come from the current warehouse imports. Historical driver/time matching is not published on this endpoint; unresolved matches remain separate from verified amounts.'] : []),
+          ...(legacyFastrakAvailable === false ? ['FasTrak transactions come from the current warehouse imports. Historical matching is not published on this endpoint; unresolved matches remain separate from verified amounts.'] : []),
         ];
         return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable,
           feedAvailability: { legacySunpass: legacySunpassAvailable, legacyFastrak: legacyFastrakAvailable }, sourceNotices,

@@ -32,7 +32,8 @@ function fixtureStore() {
     return {
       async createIndex() {},
       async findOne(filter) { return structuredClone([...rows.values()].find(row => matches(row, filter)) || null); },
-      find(filter = {}) { return { async toArray() { return structuredClone([...rows.values()].filter(row => matches(row, filter))); } }; },
+      find(filter = {}) { return { async toArray() { return structuredClone([...rows.values()].filter(row => matches(row, filter))); },
+        batchSize(value) { assert.equal(value, 16); return this; }, async *[Symbol.asyncIterator]() { yield* await this.toArray(); }, async close() {} }; },
       async updateOne(filter, update, options = {}) {
         const existing = [...rows.values()].find(row => matches(row, filter));
         if (!existing && !options.upsert) return { matchedCount: 0, upsertedCount: 0 };
@@ -156,4 +157,59 @@ test('feed publication rejects a stale writer without replacing newer data', asy
   const newer = await store.getFeed('feed');
   assert.equal((await store.publish({ ...feed, checkedAt: 'third' }, packSourceResult('fixture', [{ id: 'row', amount: 3 }]), original)).conflict, true);
   assert.deepEqual(await store.getFeed('feed'), newer);
+});
+
+test('slow SQL work cannot starve Mongo profile reads, and hourly/live checks share the SQL refresh', async () => {
+  const store = await fixtureStore().store, sync = createSourceSync({ store });
+  let calls = 0, release;
+  const sql = sync.reader('sql-fixture', async () => { calls++; if (calls > 1) await new Promise(resolve => { release = resolve; }); return [{ id: 'one' }]; }, { lane: 'sql' });
+  const mongo = sync.reader('mongo-fixture', async () => [{ id: 'operator' }]);
+  await sql({});
+  const hourly = sync.run();
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  const live = sync.fresh(() => sql({}));
+  assert.equal((await sync.fresh(() => mongo({})))[0].id, 'operator');
+  assert.equal(calls, 2); release(); await Promise.all([hourly, live]); assert.equal(calls, 2);
+  await sync.close();
+});
+
+test('a verified roster reuse does not re-query SQL inside a live scope; normal fresh financial reads still do', async () => {
+  const store = await fixtureStore().store, sync = createSourceSync({ store }); let calls = 0;
+  const read = sync.reader('sql-fixture', async () => [{ version: ++calls }], { lane: 'sql' });
+  await read({});
+  await sync.fresh(async () => {
+    assert.equal(sync.isFresh(), true);
+    assert.equal((await sync.reuse(() => read({})))[0].version, 1);
+    assert.equal(sync.isFresh(), true);
+    assert.equal((await read({}))[0].version, 2);
+  });
+  assert.equal(sync.isFresh(), false); await sync.close();
+});
+
+test('saved SQL rosters remain readable while a financial SQL request is blocked', async () => {
+  const store = await fixtureStore().store, first = createSourceSync({ store });
+  await first.reader('sql-roster', async () => [{ id: 'operator', revision: 7 }], { lane: 'sql' })({});
+  await first.close();
+  const sync = createSourceSync({ store }); let release;
+  const finance = sync.reader('sql-finance', () => new Promise(resolve => { release = () => resolve([]); }), { lane: 'sql' });
+  const roster = sync.reader('sql-roster', async () => { throw new Error('Do not reload a saved roster'); }, { lane: 'sql' });
+  const blocked = finance({});
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  try {
+    const result = await Promise.race([sync.fresh(() => sync.reuse(() => roster({}))),
+      new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Saved read queued behind SQL')), 1000); timer.unref(); })]);
+    assert.equal(result[0].revision, 7);
+  } finally { release(); await blocked; await sync.close(); }
+});
+
+test('saved large feeds decode through the bounded record iterator and reject missing records', async () => {
+  const fixture = fixtureStore(), store = await fixture.store;
+  const first = createSourceSync({ store }), rows = Array.from({ length: 30 }, (_, index) => ({ index, text: 'x'.repeat(5000) }));
+  await first.reader('fixture', async () => rows)({}); await first.close();
+  const reopened = createSourceSync({ store: { ...store, getRecords() { throw new Error('Bulk decode must not be used'); } } });
+  const read = reopened.reader('fixture', async () => { throw new Error('Saved read must not re-fetch'); });
+  assert.deepEqual(await read({}), rows);
+  const records = fixture.tables.get('compass_finance_source_records'); records.delete(records.keys().next().value);
+  await assert.rejects(read({}), /incomplete/);
+  await reopened.close();
 });

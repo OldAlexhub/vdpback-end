@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compassPickupOutcome, compassTripOtp, compassOtpReader } from '../domain/compass-otp.js';
+import { compassPickupOutcome, compassTripOtp, compassOtpReader, compactPivitOtp, compactSnapshotOtp } from '../domain/compass-otp.js';
 import { buildWarehouseSnapshot, publishedOtp, summarizePerformance, pickupTiming } from '../domain/warehouse-performance.js';
 
 const date = '2026-11-16', period = { from: date, to: date };
@@ -26,6 +26,25 @@ test('Compass current Pivit policy replaces stale import OTP using requested pic
   assert.equal(buildWarehouseSnapshot(source, period).providers[0].summary.otpPct, 1);
   assert.equal(snapshot.providers[0].summary.otpPct, .5); // Existing output stays pinned.
   assert.deepEqual({ ...source, division }, before);
+});
+
+test('compact reporting inputs preserve Compass OTP, coverage and confirmed-trip activity without retaining trip arrays', () => {
+  const source = raw();
+  const before = structuredClone(source);
+  source.entries.push(entry({ _id: 'spare-entry', source: 'spare', components: [component({ sourceDutyId: 'spare-duty', sourceFields: {}, completedTrips: 0,
+    actualOperations: { submission: 'confirmed', runCutDay: 'day' } })] }));
+  source.tripActivity.push({ _id: 'confirmed', division: 'division', status: 'confirmed', source: 'spare', rows: [{ date, route: 'route', sourceRoute: '101',
+    sourceDutyId: 'spare-duty', runCutDay: 'day', operator: 'operator', tripRecords: [trip({ tripStatus: 'cancelled', pickupTimingBasis: 'spare_pickup_otp' })] }] });
+  const original = structuredClone(source);
+  const compact = compactSnapshotOtp({ ...source, entries: compactPivitOtp(source.entries, source.division) }, period);
+  assert.ok(compact.entries.every(row => row.components.every(component => !component.sourceFields?.tripRecords)));
+  assert.ok(compact.tripActivity.every(row => row.rows.every(duty => !duty.tripRecords)));
+  const { refreshedAt: directAt, resolveOperator: directResolve, ...direct } = buildWarehouseSnapshot(source, period);
+  const { refreshedAt: compactAt, resolveOperator: compactResolve, ...reduced } = buildWarehouseSnapshot(compact, period);
+  assert.deepEqual(reduced, direct);
+  assert.deepEqual(source, original);
+  assert.equal(source.entries[0].components[0].sourceFields.tripRecords.length, before.entries[0].components[0].sourceFields.tripRecords.length);
+  assert.equal(reduced.facts.find(row => row.source === 'spare').hasTripData, true);
 });
 
 test('Spare uses the Compass-selected arrive-by population without substituting all completed trips', () => {

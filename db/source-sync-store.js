@@ -21,11 +21,14 @@ export function packSourceResult(namespace, result) {
 }
 export function unpackSourceResult(shape, records) {
   const byId = new Map(records.map(row => [row._id, row.json]));
+  return unpackSourceValues(shape, id => {
+    if (!byId.has(id)) throw new Error('The saved source feed is incomplete.');
+    return decodeSourceValue(byId.get(id));
+  });
+}
+export function unpackSourceValues(shape, valueFor) {
   const unpack = node => {
-    if (node.kind === 'rows') return node.ids.map(id => {
-      if (!byId.has(id)) throw new Error('The saved source feed is incomplete.');
-      return decodeSourceValue(byId.get(id));
-    });
+    if (node.kind === 'rows') return node.ids.map(valueFor);
     if (node.kind === 'object') return Object.fromEntries(Object.entries(node.fields).map(([key, item]) => [key, unpack(item)]));
     return decodeSourceValue(node.json);
   };
@@ -49,6 +52,14 @@ export async function createMongoSourceSyncStore(db) {
       const rows = [], unique = [...new Set(ids)];
       for (let i = 0; i < unique.length; i += 500) rows.push(...await records.find({ _id: { $in: unique.slice(i, i + 500) } }).toArray());
       return rows;
+    },
+    async *iterateRecords(ids) {
+      const unique = [...new Set(ids)];
+      for (let i = 0; i < unique.length; i += 500) {
+        const cursor = records.find({ _id: { $in: unique.slice(i, i + 500) } }).batchSize(16);
+        try { for await (const row of cursor) yield row; }
+        finally { await cursor.close(); }
+      }
     },
     async publish(feed, packed, previous) {
       if (previous?.hash === packed.hash) {

@@ -34,8 +34,8 @@ function sqlFixture({ available = [], respond = () => [], fail = () => false } =
 
 test('all financial reads use the one configured endpoint; missing compatibility feeds preserve daily records and explicit availability', async () => {
   const f = sqlFixture({ respond: query => query.includes('bronze_orion_providerperformance') ? [{ id: 'adjustment', bonusAmount: '25.00' }]
-    : query.includes('FROM api.vw_sunpass_transponder') ? [{ transponder_number: '001' }]
-      : query.includes('FROM api.vw_sunpass_transactions') ? [{ transaction_number: '001', amount: '($1.53)' }] : [] });
+    : query.includes('FROM DWH_LH.sunpass.bronze_sunpass_transponder') ? [{ transponder_number: '001' }]
+      : query.includes('FROM DWH_LH.sunpass.bronze_sunpass_transactions') ? [{ transaction_number: '001', amount: '($1.53)' }] : [] });
   const result = await createOrionFinanceSource({ env, ...f }).load({ operatorIds: ['operator'], vehicleIds: ['vehicle'], uberDriverIds: ['driver'],
     vehicleCodes: ['123'], vehiclePlates: ['PLATE'], divisionCode: 'DIV_2', period, includeLeaseReferences: true, includeLeaseCharges: true, leaseProviderIds: ['provider'], leaseOperatorIds: ['operator'] });
   assert.equal(f.pools.length, 1); assert.equal(f.authCalls(), 1);

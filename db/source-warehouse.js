@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { id } from '../domain/warehouse-performance.js';
 import { UBER_FIELDS } from '../domain/uber-performance.js';
 import { selectSqlRoster } from '../domain/warehouse-roster.js';
-import { OTP_TRIP_FIELDS } from '../domain/compass-otp.js';
+import { OTP_TRIP_FIELDS, compactPivitOtp, compactSnapshotOtp } from '../domain/compass-otp.js';
 
 const fields = (paths) => Object.fromEntries(['_id', ...paths.split(/\s+/).filter(Boolean)].map((path) => [path, 1]));
 const operatorFields = fields('name division provider employeeId mobile eligibilities active mergedInto');
@@ -43,10 +43,11 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     let selected = new Map();
     try {
       const rows = [];
-      if (filter.division) rows.push(...await sqlRoster.loadRoster({ kind: collection, divisionId: id(filter.division) }));
+      const sqlRows = input => sourceSync?.reuse ? sourceSync.reuse(() => sqlRoster.loadRoster(input)) : sqlRoster.loadRoster(input);
+      if (filter.division) rows.push(...await sqlRows({ kind: collection, divisionId: id(filter.division) }));
       else {
         const ids = identities.map(row => id(row));
-        for (let offset = 0; offset < ids.length; offset += 500) rows.push(...await sqlRoster.loadRoster({ kind: collection, ids: ids.slice(offset, offset + 500).sort() }));
+        for (let offset = 0; offset < ids.length; offset += 500) rows.push(...await sqlRows({ kind: collection, ids: ids.slice(offset, offset + 500).sort() }));
       }
       selected = selectSqlRoster(collection, identities, rows);
     } catch { /* A failed SQL check never blanks canonical assets. */ }
@@ -141,7 +142,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       const end = new Date(period.to); end.setUTCDate(end.getUTCDate() + 1);
       const [operators, vehicles, entries, uberDays, issues, routes, rosterStates] = await Promise.all([
         roster('operators', { division }, operatorFields), roster('vehicles', { division }, vehicleFields),
-        read('networkkpientries', { division, date: dateRange }, entryFields),
+        read('networkkpientries', { division, date: dateRange }, entryFields).then(rows => compactPivitOtp(rows, divisions[0])),
         read('uberdriverdays', { division, serviceDate: dateRange }, fields(`division location serviceDate driverUuid operator provider complete metrics.completedTrips ${nested('metrics', UBER_FIELDS.join(' '))} evidence.tripRecords evidence.vehicles.vehicleUuid evidence.vehicles.licensePlate updatedAt`)),
         read('dailyissuelogs', { division, date: { $gte: new Date(period.from), $lt: end } }, fields('division date operator route runCutDay disruptionType')),
         read('routes', { division }, fields('code')),
@@ -158,7 +159,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       const allVehicles = await relatedRoster('vehicles', initialVehicles, tripActivity.flatMap((submission) => (submission.rows || []).map((row) => row.vehicle)), vehicleFields);
       const providerIds = objectIds([...allOperators, ...allVehicles, ...assignments, ...uberDays].map((record) => record.provider).concat(rosterStates.filter(row => row.kind === 'provider').map(row => row.entityId)));
       const providers = await read('providers', { $or: [{ _id: { $in: providerIds } }, { 'uberRegistrations.division': division }] }, fields('name manager active uberRegistrations.division'));
-      return { division: divisions[0], operators: allOperators, vehicles: allVehicles, providers, entries, uberDays, issues, routes, tripActivity, rosterStates };
+      return compactSnapshotOtp({ division: divisions[0], operators: allOperators, vehicles: allVehicles, providers, entries, uberDays, issues, routes, tripActivity, rosterStates }, period);
     },
     async loadTrips(snapshot, operatorId) {
       const facts = snapshot.facts.filter((fact) => fact.operatorId === operatorId);

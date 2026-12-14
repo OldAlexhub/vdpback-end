@@ -92,6 +92,9 @@ export function compassOtpReader(raw, period) {
     }
   }
   return (entry, component) => {
+    // The facade can reduce trip detail after its projected source records have
+    // been synchronized. This is the same calculation, with its evidence pinned.
+    if (Object.hasOwn(component, 'compassOtp')) return component.compassOtp;
     const evidence = { entryId: id(entry), componentKey: component.sourceRecordKey || component.sourceDutyId || null,
       entryUpdatedAt: entry.updatedAt || null, expectedCompletedTrips: component.completedTrips ?? null,
       pickupWindowMinutes: windowMinutes(division), sparePickupOtpPopulation: division.sparePickupOtpPopulation || 'all_pickups' };
@@ -122,4 +125,29 @@ export function compassOtpReader(raw, period) {
     // Compass excludes summary-only Vision OTP on dates with confirmed manifests.
     return entry.source === 'vision' && visionDates.has(entry.date) ? compassTripOtp([], division, { ...evidence, expectedCompletedTrips: 0, summaryExcluded: true }) : null;
   };
+}
+
+function compactEntry(entry, readOtp) {
+  const compact = component => {
+    const { tripRecords, ...sourceFields } = component.sourceFields || {};
+    return { ...component, ...(component.sourceFields ? { sourceFields } : {}), compassOtp: readOtp(entry, component) };
+  };
+  return entry.components?.length ? { ...entry, components: entry.components.map(compact) }
+    : { ...entry, metrics: compact(entry.metrics || {}) };
+}
+
+// Pivit embeds every trip in its duty entry. Reduce those arrays before loading
+// the separate confirmed manifests; the sync store still retains the originals.
+export function compactPivitOtp(entries, division) {
+  const readOtp = compassOtpReader({ division }, { from: '', to: '9999-12-31' });
+  return entries.map(entry => entry.source === 'pivit' ? compactEntry(entry, readOtp) : entry);
+}
+
+export function compactSnapshotOtp(raw, period) {
+  const readOtp = compassOtpReader(raw, period);
+  return { ...raw, entries: raw.entries.map(entry => compactEntry(entry, readOtp)),
+    tripActivity: (raw.tripActivity || []).map(submission => ({ ...submission, rows: (submission.rows || []).map(row => {
+      const { tripRecords, ...rest } = row;
+      return { ...rest, hasTripRecords: row.hasTripRecords || !!tripRecords?.length };
+    }) })) };
 }

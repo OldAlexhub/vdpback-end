@@ -119,7 +119,7 @@ test('SQL facade uses projected, parameterized SELECTs and read-only intent, wit
   const lease = await source.load({ operatorIds: [], vehicleIds: [], divisionCode: 'DIV_13', vehicleCodes: ["123'--"], includeLeaseReferences: true, period });
   assert.equal(lease.leaseReferencesAvailable, true);
   assert.equal(calls.length, before + 2);
-  assert.match(calls.at(-2).query, /api\.vw_sunpass_transponder/);
+  assert.match(calls.at(-2).query, /DWH_LH\.sunpass\.bronze_sunpass_transponder/);
   const query = calls.at(-1);
   assert.match(query.query, /division_id IN \(@divisionCode,@sourceDivision,@leaseDivision\)/);
   assert.equal(query.inputs.sourceDivision, '13 - ATX');

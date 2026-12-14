@@ -7,9 +7,24 @@ import { createWarehouseSource } from '../db/source-warehouse.js';
 import { createApp } from '../app.js';
 import { hashPassword } from '../auth/passwords.js';
 import { orionHistory, appendOrionSnapshot } from './fixtures/orion-hours.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const ids = Object.fromEntries(['division', 'other', 'operator', 'operator2', 'provider', 'provider2', 'vehicle', 'duty', 'route', 'submission', 'entry', 'alias'].map((key, index) => [key, (index + 1).toString(16).padStart(24, '0')]));
 const period = { from: '2026-11-30', to: '2026-12-13' };
+
+test('overlapping verified page loads share a snapshot, but never adopt an unverified in-flight load', async () => {
+  const scope = new AsyncLocalStorage(); let calls = 0, release;
+  const warehouse = createWarehouseService({ isFreshRead: () => !!scope.getStore(), source: { async loadSnapshot() {
+    calls++; await new Promise(resolve => { release = resolve; }); return rawFixture();
+  } } });
+  const waitForRead = async count => { while (calls < count) await new Promise(resolve => setImmediate(resolve)); };
+  const first = warehouse.directory(ids.division, period); await waitForRead(1);
+  const fresh = () => scope.run(true, () => { warehouse.refresh(ids.division); return warehouse.directory(ids.division, period); });
+  const second = fresh(), third = fresh(); release();
+  await first; await waitForRead(2);
+  const fourth = fresh(); assert.equal(calls, 2);
+  release(); await Promise.all([second, third, fourth]); assert.equal(calls, 2);
+});
 const baseComponent = () => ({ sourceRecordKey: 'duty-1', sourceDutyId: 'duty-1', sourceRoute: 'R1', completedTrips: 100, otpOnTimeCount: 99, otpEligibleCount: 100,
   matchedOperator: ids.operator, matchedProvider: ids.provider, matchedVehicle: ids.vehicle, assignment: { operator: ids.operator, provider: ids.provider, runCutDay: ids.duty, lateToFirst: true },
   actualOperations: { runCutDay: ids.duty, submission: ids.submission } });
