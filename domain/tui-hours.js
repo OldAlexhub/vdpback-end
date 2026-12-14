@@ -107,6 +107,7 @@ export function dutyTui(fact, zone) {
     'pivit_timing_import');
   if (login === null || logout === null) return missing(`${[login === null ? 'Actual login time' : null, logout === null ? 'actual logout time' : null].filter(Boolean).join(' and ')} missing or invalid.`);
   if (logout <= login || logout - login > 2 * DAY) return missing('Actual logout is not after login or the service interval exceeds two days.');
+  if (attendance.breakIntervalsUnavailable) return missing('Reported break times are unavailable for the current performance revision.');
   const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);
   if (breaks.some(([a, b]) => a === null || b === null || b <= a)) return missing('A reported break interval is invalid.');
   const overlap = contractual.intervals.flatMap(([a, b]) => Math.min(b, logout) > Math.max(a, login) ? [[Math.max(a, login), Math.min(b, logout)]] : []);

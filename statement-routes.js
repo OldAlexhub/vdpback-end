@@ -72,15 +72,14 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       }
       if (previous.force && (!previous.selection || sameSelection(previous.selection, selection))) return previous;
     }
-    if (!force && previous?.completedAt && +now() - Date.parse(previous.completedAt) < 60000) return previous;
     const run = { id: randomUUID(), running: true, queued: !!previous?.running, force, selection, startedAt: now().toISOString(), completedAt: null,
       errors: [], total: 0, processed: 0, changed: 0, unchanged: 0, ready: 0, pending: 0, completed: previous?.completed || [] };
     runs.set(key, run);
     const calculate = async () => {
       try {
-        // Division 13 automatic generation also checks the warehouse. Only an
-        // explicit Sync now requests Pivit recollection; normal checks read it.
-        if (force || division.code === 'DIV_13') warehouse.refresh?.(division.id);
+        // Scheduled generation follows reconciliation; only explicit Sync now
+        // requests recollection and another live source check.
+        if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
         const payees = directoryPayees(directory, division).filter(row => run.selection
@@ -111,7 +110,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         } catch (error) { run.errors.push({ message: error.message }); }
       }
       run.phase = 'warehouse';
-      try { await (force || division.code === 'DIV_13' ? freshReads(calculate) : calculate()); }
+      try { await (force ? freshReads(calculate) : calculate()); }
       catch { run.errors.push({ message: 'Sync could not finish. Previously calculated VDPs are retained.' }); }
       finally { run.running = false; run.completedAt = now().toISOString(); }
     })();
@@ -132,12 +131,14 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     async tick() {
       await database.autoApproveStatements(now());
       const divisions = await divisionDirectory.listDivisions();
+      let failed = false;
       for (const division of divisions) {
         try {
           const cycles = await cyclesFor(division), latest = cycles.at(-1);
-          if (latest) await (await generate(division, latest.id)).promise;
-        } catch { /* A division outage must not prevent other divisions' drafts. */ }
+          if (latest) { const run = await generate(division, latest.id); await run.promise; failed ||= !!run.errors.length; }
+        } catch { failed = true; /* Continue other divisions and retry this run. */ }
       }
+      if (failed) throw new Error('Some statements could not be reconciled. Previous versions were retained.');
     },
   };
   app.post(base + '/statement-runs', requireStaff, handle(async (request, response, division) => {

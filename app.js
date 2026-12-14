@@ -334,8 +334,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
         : kind === 'adjustments' ? await warehouse.adjustments(divisionId.toLowerCase(), recordId.toLowerCase(), period, fullHistory)
         : kind === 'operator' ? await warehouse.operator(divisionId.toLowerCase(), recordId.toLowerCase(), period, page, fullHistory, tripReference)
           : await warehouse.provider(divisionId.toLowerCase(), recordId.toLowerCase(), period, fullHistory);
-      if (division.code === 'DIV_13') warehouse.refresh?.(division.id);
-      const result = await (division.code === 'DIV_13' && sourceSync ? sourceSync.fresh(readCurrent) : readCurrent());
+      const result = await readCurrent();
       if (!result) return response.status(404).json({ message: 'This division or profile is not available in the selected division.' });
       if (kind !== 'adjustments' && (result.providers?.length || result.operators?.length || result.provider || result.operator)) {
         const directory = kind === 'directory' ? result : await warehouse.directory(division.id, fullHistory, fullHistory);

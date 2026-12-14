@@ -206,7 +206,7 @@ test('automatic drafts coalesce, retain unchanged versions, preserve releases an
   time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
   assert.equal((await database.listStatements(division.id)).length, 1);
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
-  failSource = true; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  failSource = true; time = new Date(+time + 300000); await assert.rejects(app.locals.statementAutomation.tick(), /could not be reconciled/);
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
   failSource = false; cents = 13000; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
   queue = await database.statementQueue(division.id, cycle.id);
@@ -227,7 +227,7 @@ test('an incomplete Orion check cannot replace the saved VDP with a missing week
   const app = createApp({ database, warehouse, divisionDirectory: { listDivisions: async () => [division] }, sessionSecret: 'orion-vdp-fixture-secret-very-long', now: () => time });
   await app.locals.statementAutomation.tick();
   const original = (await database.statementQueue(division.id, cycle.id))[0];
-  checked = false; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  checked = false; time = new Date(+time + 300000); await assert.rejects(app.locals.statementAutomation.tick(), /could not be reconciled/);
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
   assert.equal((await database.listStatements(division.id)).length, 1);
   assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 40);
@@ -285,12 +285,12 @@ test('manual VDP sync queues a fresh scoped calculation behind automation, coale
   const queued = (await accepted.json()).run;
   assert.equal(queued.queued, true); assert.equal(queued.refreshing, true);
   assert.equal((await (await post(input)).json()).run.id, queued.id);
-  assert.equal(freshCalls, 1,'automatic generation also verifies the warehouse without recollecting Pivit');
+  assert.equal(freshCalls, 0,'automatic generation consumes the completed reconciliation');
   unblock(); await automatic;
   const completed = await finish(queued.id);
   assert.equal(completed.run.total, 1); assert.equal(completed.run.changed, 1); assert.equal(completed.run.ready, 1);
-  assert.equal(freshCalls, 2); assert.equal(refreshCalls, 2);
-  assert.ok(reads.every(row=>row.fresh));assert.equal(reads.length,3);
+  assert.equal(freshCalls, 1); assert.equal(refreshCalls, 1);
+  assert.deepEqual(reads.map(row=>row.fresh),[false,false,true]);assert.equal(reads.length,3);
   assert.deepEqual(reads.at(-1), { divisionId: division.id, providerId: provider.id, period: { from: cycle.startDate, to: cycle.endDate }, fresh: true });
   assert.equal(completed.rows.find(row => row.payee.id === other.id).readiness.amountCents, 10000);
   assert.equal((await database.getStatement(division.id, untouched.id)).calculation.knownSubtotalCents, 10000);

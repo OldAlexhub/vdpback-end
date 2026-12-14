@@ -1,6 +1,8 @@
+import { reconciliationSchedule } from './domain/reconciliation-schedule.js';
+
 export function registerSourceSyncRoutes(app, sourceSync) {
   app.get('/api/staff/source-sync', async (req, res) => {
-    try { res.json(sourceSync ? { available: true, ...await sourceSync.status() } : { available: false, intervalMinutes: 60 }); }
+    try { res.json(sourceSync ? { available: true, ...await sourceSync.status() } : { available: false, ...reconciliationSchedule() }); }
     catch { res.status(503).json({ message: 'Sync status is temporarily unavailable.' }); }
   });
   app.post('/api/staff/source-sync', async (req, res) => {

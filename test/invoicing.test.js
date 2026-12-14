@@ -211,7 +211,7 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   const cookie=await login('staff'),headers={Cookie:cookie,'Content-Type':'application/json'};
   assert.equal((await fetch(`${url}/source?month=2026-12`,{headers})).status,200);
   assert.deepEqual(lastPeriod,{from:'2026-12-01',to:'2026-12-08'});
-  assert.equal(freshChecks,1);assert.equal(invalidations,1);
+  assert.equal(freshChecks,0);assert.equal(invalidations,0,'opening an invoice reuses the reconciliation');
   assert.equal((await fetch(url.replace(division.id,other.id),{headers})).status,404);
   assert.equal((await fetch(url,{headers:{Cookie:await login('provider')}})).status,403);
   const viewer={Cookie:await login('viewer'),'Content-Type':'application/json'};
@@ -220,7 +220,7 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,409);
   body.sourceHash=source.hash;const response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body)});assert.equal(response.status,201);const saved=await response.json();assert.equal(saved.ready,true);
   const before=reads,checksBeforeExport=freshChecks;source={...source,hash:'changed'};const exported=await fetch(`${url}/${saved.id}/export`,{headers});assert.equal(exported.status,200);assert.equal(reads,before);assert.equal(freshChecks,checksBeforeExport);
-  assert.equal(freshChecks,reads);assert.equal(invalidations,reads);
+  assert.equal(freshChecks,reads-1);assert.equal(invalidations,reads-1,'saves still verify current evidence');
   source={...source,refreshComplete:false};body.sourceHash=source.hash;body.expectedId=saved.id;
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,503,'an incomplete verification cannot save a reviewed invoice');
   assert.equal((await fetch(`${url}/${saved.id}/export`,{headers:viewer})).status,403);

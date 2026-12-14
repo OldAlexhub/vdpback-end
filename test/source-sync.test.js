@@ -5,6 +5,7 @@ import { createMongoSourceSyncStore, encodeSourceValue, decodeSourceValue, packS
 import { createSourceSync, SOURCE_SYNC_INTERVAL_MS } from '../domain/source-sync.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
 import { sqlSourceNamespace } from '../db/source-sql.js';
+import { createWarehouseService } from '../domain/warehouse-service.js';
 
 test('replacing the SQL endpoint isolates its saved records and failed checks retain the last complete result', async () => {
   const fixture=fixtureStore(),store=await fixture.store,base={database:'fixture',tenant_ID:'tenant',Application_client_ID:'client'};
@@ -212,4 +213,89 @@ test('saved large feeds decode through the bounded record iterator and reject mi
   const records = fixture.tables.get('compass_finance_source_records'); records.delete(records.keys().next().value);
   await assert.rejects(read({}), /incomplete/);
   await reopened.close();
+});
+
+test('calculated reports survive restarts and recompute only when their consumed data changes', async () => {
+  const fixture = fixtureStore(), store = await fixture.store; let amount = 100, reads = 0, calculations = 0, fail = false;
+  const setup = () => {
+    const sync = createSourceSync({ store });
+    const read = sync.reader('source', async () => { reads++; if (fail) throw new Error('outage'); return [{ id: 'one', amount }]; });
+    const report = sync.reader('calculated', async () => { calculations++; const rows = await read({}); return { total: rows[0].amount * 2 }; }, { materialized: true });
+    return { sync, report };
+  };
+  let { sync, report } = setup();
+  assert.equal((await report({})).total, 200); assert.equal(calculations, 1);
+  await sync.close(); ({ sync, report } = setup());
+  assert.equal((await report({})).total, 200); assert.equal(reads, 1); assert.equal(calculations, 1);
+  await sync.run(); assert.equal(calculations, 1);
+  amount = 125; await sync.run(); assert.equal(calculations, 2); assert.equal((await report({})).total, 250);
+  fail = true; amount = 500; await sync.run(); assert.equal((await report({})).total, 250); assert.equal(calculations, 2);
+  await sync.close();
+});
+
+test('scheduled runs catch up once, retry failures, coalesce and run calculations before claiming success', async () => {
+  const store = await fixtureStore().store; let time = Date.parse('2026-12-14T22:59:00Z'), callbacks = 0, fail = false;
+  const sync = createSourceSync({ store, clock: () => time, onReconciled: async () => { callbacks++; if (fail) throw new Error(); } });
+  await sync.due(); assert.equal(callbacks, 1); await sync.due(); assert.equal(callbacks, 1);
+  time = Date.parse('2026-12-14T23:00:00Z'); await Promise.all([sync.due(), sync.due()]); assert.equal(callbacks, 2);
+  await sync.close();
+  const reopened = createSourceSync({ store, clock: () => time, onReconciled: async () => { callbacks++; if (fail) throw new Error(); } });
+  await reopened.due(); assert.equal(callbacks, 2);
+  const previous = (await reopened.status()).lastSuccessAt;
+  time = Date.parse('2026-12-15T05:00:00Z'); fail = true; await reopened.due(); assert.equal(callbacks, 3);
+  assert.equal((await reopened.status()).lastSuccessAt, previous);
+  time += 60000; await reopened.due(); assert.equal(callbacks, 3);
+  time += 240000; fail = false; await reopened.due(); assert.equal(callbacks, 4);
+  assert.equal((await reopened.status()).lastReconciledSlot, '2026-12-15T05:00:00.000Z');
+  await reopened.close();
+});
+
+test('warehouse reporting reopens the saved calculation without loading source facts or running the worker', async () => {
+  const store = await fixtureStore().store, period = { from: '2026-12-01', to: '2026-12-14' };
+  let loads = 0;
+  const raw = { division: { _id: 'division', type: 'standard' }, operators: [{ _id: 'one', division: 'division', provider: 'provider', name: 'Driver' }, { _id: 'old', mergedInto: 'one' }],
+    providers: [{ _id: 'provider', name: 'Provider' }], vehicles: [], entries: [], uberDays: [], issues: [], routes: [] };
+  const first = createSourceSync({ store });
+  const source = { loadSnapshot: async () => { loads++; return raw; } };
+  const warehouse = createWarehouseService({ source, sourceSync: first });
+  const original = await warehouse.directory('division', period); await first.close();
+  const second = createSourceSync({ store });
+  const reopened = createWarehouseService({ source, sourceSync: second, compute: () => { throw new Error('Must reuse the completed calculation'); } });
+  assert.deepEqual(await reopened.directory('division', period), original); assert.equal(loads, 1);
+  await second.close();
+});
+
+test('slow Compass API reads cannot block reopening saved reports from the project database', async () => {
+  const store = await fixtureStore().store, first = createSourceSync({ store });
+  await first.reader('saved-report', async () => [{ trips: 25 }], { materialized: true })({}); await first.close();
+  const sync = createSourceSync({ store }); let release;
+  const remote = sync.reader('compass-api', () => new Promise(resolve => { release = () => resolve([]); }), { lane: 'api' });
+  const report = sync.reader('saved-report', () => { throw new Error('Saved data must be reused'); }, { materialized: true });
+  const blocked = remote({});
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.equal((await Promise.race([report({}), new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Saved report queued behind API')), 1000); timer.unref();
+    })]))[0].trips, 25);
+  } finally { release(); await blocked; await sync.close(); }
+});
+
+test('a concurrent source correction cannot publish a calculation with an incorrect dependency version', async () => {
+  const store = await fixtureStore().store, sync = createSourceSync({ store });
+  let amount = 10, release, pause = false;
+  const read = sync.reader('amounts', async () => [{ id: 'one', amount }]);
+  const report = sync.reader('totals', async () => {
+    const rows = await read({});
+    if (pause) await new Promise(resolve => { release = resolve; });
+    return { total: rows[0].amount };
+  }, { materialized: true });
+  assert.equal((await report({})).total, 10);
+  pause = true;
+  const refreshing = sync.fresh(() => report({}));
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  amount = 20; await sync.fresh(() => read({})); release();
+  await assert.rejects(refreshing, /changed during calculation/);
+  assert.equal((await report({})).total, 10);
+  pause = false; await sync.run(); assert.equal((await report({})).total, 20);
+  await sync.close();
 });

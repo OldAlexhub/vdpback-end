@@ -19,6 +19,8 @@ import { createSourceSync } from './domain/source-sync.js';
 import { createWarehouseCompute } from './domain/warehouse-compute.js';
 import { startupStep, startBackgroundServices } from './startup.js';
 import { createPivitRecollection } from './domain/pivit-recollection.js';
+import { reportingPeriod } from './domain/warehouse-performance.js';
+import { createCompassPerformanceSource } from './db/source-compass-performance.js';
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)), quiet: true });
 const resources = [];
@@ -39,7 +41,8 @@ async function start() {
     await database.getPayCycleSchedule(currentYear);
     if (currentYear < LAST_SCHEDULE_YEAR) await database.getPayCycleSchedule(currentYear + 1);
   });
-  const sourceSync = database.sourceSyncStore ? createSourceSync({ store: await startupStep('project sync storage', () => database.sourceSyncStore()) }) : null;
+  let reconcileReports = async () => {};
+  const sourceSync = database.sourceSyncStore ? createSourceSync({ store: await startupStep('project sync storage', () => database.sourceSyncStore()), onReconciled: () => reconcileReports() }) : null;
   const sourceDirectory = createDivisionDirectory({
     uri: process.env.MONGO_URL_READ_ONLY,
     databaseName: process.env.MONGO_READ_ONLY_DATABASE,
@@ -47,7 +50,8 @@ async function start() {
   const divisionDirectory = sourceSync ? sourceSync.wrap('mongo-divisions-v1', sourceDirectory, ['listDivisions']) : sourceDirectory;
   const rawSqlRoster = sqlConfigured(process.env) ? createSqlWarehouseSource({ env: process.env }) : null;
   const sqlRoster = rawSqlRoster && (sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'sql-rosters-v1'), rawSqlRoster, ['loadRoster'], { lane: 'sql' }) : rawSqlRoster);
-  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync, sqlRoster });
+  const performanceSource = createCompassPerformanceSource({ sourceSync });
+  const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync, sqlRoster, performanceSource });
   resources.push(divisionDirectory, warehouseSource);
   const fuelPrices = createFuelPriceSource();
   const rawContracts = createOrionContractsSource({ env: process.env });
@@ -57,7 +61,8 @@ async function start() {
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);
   const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,
-    compute: computation.compute, ...(sourceSync ? { sourceVersion: sourceSync.version, isFreshRead: sourceSync.isFresh, cacheMs: 60 * 60 * 1000 } : {}) });
+    compute: computation.compute, sourceSync, reportNamespace: sqlSourceNamespace(process.env, `reports-v1:${performanceSource?.namespace || 'warehouse'}`),
+    ...(sourceSync ? { sourceVersion: sourceSync.version, isFreshRead: sourceSync.isFresh, cacheMs: Infinity } : {}) });
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });
   // Import the old public .env values once. Settings in the project database
   // control the video after that; changes take effect without a restart.
@@ -67,6 +72,18 @@ async function start() {
   const sessionStore = database.sessionStore ? await startupStep('login sessions', () => database.sessionStore()) : undefined;
   const pivitRecollection = createPivitRecollection();
   const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync, pivitRecollection });
+  reconcileReports = async () => {
+    let failed = false;
+    for (const division of await divisionDirectory.listDivisions()) {
+      try {
+        const period = reportingPeriod({}, new Date(), division.serviceType);
+        await warehouse.directory(division.id, period, period);
+        if (division.code === 'DIV_13') await warehouse.invoicing(division.id, { from: period.to.slice(0, 7) + '-01', to: period.to });
+      } catch { failed = true; }
+    }
+    await app.locals.statementAutomation.tick();
+    if (failed) throw new Error('Some reports could not be reconciled.');
+  };
   const initializeDivisionDefaults = async () => {
     const divisions = await divisionDirectory.listDivisions();
     const coreDivision = divisions.find(row => row.code === 'DIV_13');

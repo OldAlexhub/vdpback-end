@@ -3,6 +3,7 @@ import { compassOtpReader, compassPickupOutcome, compassOtpIncluded } from './co
 import { summarizeUber, UBER_FIELDS } from './uber-performance.js';
 import { connectReportedVehicles, vehicleBelongsToProvider } from './vehicle-connections.js';
 import { publishedSchedules } from './operations-commitment.js';
+import { compassPerformanceFacts, compassScheduleEntries } from './compass-performance.js';
 
 export const historyStartDate = (serviceType) => serviceType === 'uber' ? '2026-09-28' : '2026-10-01';
 
@@ -130,7 +131,7 @@ export function summarizePerformance(facts, events) {
 
 export function buildWarehouseSnapshot(raw, period) {
   const divisionId = id(raw.division);
-  const readCompassOtp = compassOtpReader(raw, period);
+  const readCompassOtp = raw.compassPerformance ? () => ({}) : compassOtpReader(raw, period);
   const resolveOperator = resolver(raw.operators);
   const resolveVehicle = resolver(raw.vehicles);
   const vehicleIdentity = (value) => String(value || '').trim().toLowerCase();
@@ -142,6 +143,9 @@ export function buildWarehouseSnapshot(raw, period) {
     return retained.length === 1 ? retained : [];
   }))];
   const factsByKey = new Map();
+  const compassFacts = compassPerformanceFacts(raw.compassPerformance || [], resolveOperator, resolveVehicle);
+  const compassByKey = new Map(compassFacts.map(fact => [JSON.stringify([fact.entryId, fact.sourceRecordKey]), fact]));
+  for (const fact of compassFacts) factsByKey.set(fact.id, fact);
   for (const entry of [...(raw.division.type === 'uber' ? [] : raw.entries)].sort((a, b) => +new Date(a.updatedAt || 0) - +new Date(b.updatedAt || 0))) {
     if (id(entry.division) !== divisionId || !inPeriod(entry.date, period)) continue;
     const components = entry.components?.length ? entry.components : [entry.metrics || {}];
@@ -192,7 +196,13 @@ export function buildWarehouseSnapshot(raw, period) {
         fact.lateToFirst ||= number(entry.deployment?.lateToFirst) > 0;
         fact.lateDeploy ||= number(entry.deployment?.lateDeploy) > 0;
       }
-      factsByKey.set(key, fact);
+      if (raw.compassPerformance) {
+        const componentKey = entry.components?.length ? component.sourceRecordKey || component.sourceDutyId || String(component.sourceRow ?? index) : null;
+        const published = compassByKey.get(JSON.stringify([id(entry), componentKey]));
+        // Keep the captured contract timing/break evidence only for the same
+        // Compass revision. Performance numbers and attribution stay API-owned.
+        if (published && entry.updatedAt && +new Date(entry.updatedAt) === +new Date(published.compassPerformance.updatedAt)) published.attendance = fact.attendance;
+      } else factsByKey.set(key, fact);
     });
   }
   for (const record of [...raw.uberDays].sort((a, b) => +new Date(a.updatedAt || 0) - +new Date(b.updatedAt || 0))) {
@@ -309,7 +319,7 @@ export function buildWarehouseSnapshot(raw, period) {
     };
   }).sort(natural);
   return { division: raw.division, period, providers, operators, vehicles, facts, events, resolveOperator,
-    scheduledDuties: publishedSchedules(raw, resolveOperator), routes: raw.routes,
+    scheduledDuties: publishedSchedules(raw.compassPerformance ? { ...raw, entries: compassScheduleEntries(raw.compassPerformance, divisionId) } : raw, resolveOperator), routes: raw.routes,
     operatorAliases: Object.fromEntries(raw.operators.map((record) => [id(record), resolveOperator(record)])),
     vehicleAliases: Object.fromEntries(raw.vehicles.map((record) => [id(record), resolveVehicle(record)])),
     unassignedRecords: facts.filter((fact) => !knownOperators.has(fact.operatorId)).length,
@@ -359,7 +369,9 @@ export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEnt
     if (id(entry.division) !== id(snapshot.division)) continue;
     (entry.components || []).forEach((component, index) => {
       const key = `${entry.source}:${entry.date}:${component.sourceRecordKey || (component.sourceDutyId ? `duty:${component.sourceDutyId}` : `${id(entry)}:${index}`)}`;
-      const fact = facts.find((candidate) => candidate.id === key && candidate.entryId === id(entry));
+      const componentKey = component.sourceRecordKey || component.sourceDutyId || String(component.sourceRow ?? index);
+      const fact = facts.find((candidate) => candidate.entryId === id(entry) && candidate.date === entry.date
+        && (candidate.compassPerformance ? candidate.sourceRecordKey === componentKey : candidate.id === key));
       if (fact) addTrips(component.sourceFields?.tripRecords || [], fact, key);
     });
   }

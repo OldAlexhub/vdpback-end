@@ -63,7 +63,8 @@ export async function createMongoSourceSyncStore(db) {
     },
     async publish(feed, packed, previous) {
       if (previous?.hash === packed.hash) {
-        const result = await feeds.updateOne({ _id: feed._id, checkedAt: previous.checkedAt, hash: previous.hash }, { $set: { checkedAt: feed.checkedAt, lastError: null } });
+        const result = await feeds.updateOne({ _id: feed._id, checkedAt: previous.checkedAt, hash: previous.hash }, { $set: { checkedAt: feed.checkedAt, lastError: null,
+          ...(feed.dependencies ? { dependencies: feed.dependencies } : {}) } });
         return { conflict: !result.matchedCount, inserted: 0, changed: false };
       }
       let inserted = 0;

@@ -11,10 +11,18 @@ import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 
-export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
+export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, clock = Date.now, compute, sourceSync, reportNamespace = 'reports-v1', sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
   const cache = new Map();
   const snapshotBudget = 8 * 1024 * 1024;
   const snapshots = createWorkGate(), statements = createWorkGate();
+  const persist = (name, loader) => sourceSync ? sourceSync.reader(`${reportNamespace}:${name}`, loader, { materialized: true }) : loader;
+  const loadSnapshot = persist('snapshot', async ({ divisionId, period }) => {
+    const raw = await source.loadSnapshot(divisionId, period);
+    if (!raw) return null;
+    const result = compute ? await compute('snapshot', { raw, period }) : payeeDirectory(buildWarehouseSnapshot(raw, period));
+    const { resolveOperator, ...saved } = result;
+    return saved;
+  });
   function trim() {
     let bytes = [...cache.values()].reduce((sum, entry) => sum + (entry.bytes || 0), 0);
     for (const [key, entry] of cache) {
@@ -39,8 +47,11 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     if (!entry || entry.completedAt !== null && (entry.refreshPending || clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
       entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), fresh: isFreshRead(), trips: new Map(), adjustments: new Map() };
       entry.promise = snapshots(async () => {
-        const raw = await source.loadSnapshot(divisionId, historyPeriod);
-        return raw ? compute ? compute('snapshot', { raw, period: historyPeriod }) : payeeDirectory(buildWarehouseSnapshot(raw, historyPeriod)) : null;
+        const result = await loadSnapshot({ divisionId, period: historyPeriod });
+        if (result) result.resolveOperator = value => {
+          const key = id(value); return Object.hasOwn(result.operatorAliases || {}, key) ? result.operatorAliases[key] : key;
+        };
+        return result;
       }).then(result => {
         entry.completedAt = clock(); entry.bytes = Buffer.byteLength(JSON.stringify(result));
         // An uncacheable report must not evict every smaller cached division.
@@ -51,6 +62,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     }
     else { cache.delete(key); cache.set(key, entry); }
     const history = await entry.promise;
+    await sourceSync?.track(`${reportNamespace}:snapshot`, { divisionId, period: historyPeriod }, history);
     // A cached-data load cannot satisfy a requested source verification. Wait
     // for it, then coalesce the fresh replacement instead of queuing duplicates.
     if (entry.refreshPending && isFreshRead()) {
@@ -217,5 +229,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       };
     },
   };
-  return { ...service, invoicing: (...args) => statements(() => service.invoicing(...args)), statement: (...args) => statements(() => service.statement(...args)) };
+  const invoice = persist('invoice', args => service.invoicing(...args));
+  const adjustments = persist('adjustments', args => service.adjustments(...args));
+  return { ...service, adjustments: (...args) => adjustments(args), invoicing: (...args) => statements(() => invoice(args)), statement: (...args) => statements(() => service.statement(...args)) };
 }
