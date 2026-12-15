@@ -6,21 +6,27 @@ export function createPivitRecollection({ env = process.env, fetchImpl = fetch, 
   const key = env.FINANCE_PIVIT_SYNC_KEY;
   let origin;
   try {
-    const url = new URL(env.COMPASS_API_URL);
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && ['/', '/api', '/api/'].includes(url.pathname)) origin = url.origin;
+    // The existing read-only connection can supply the origin, never its token.
+    const url = new URL(env.COMPASS_API_URL || env.compass_api || env.COMPASS_API);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && ['/', '/api', '/api/', '/api/network-success/performance'].includes(url.pathname)) origin = url.origin;
   } catch { /* Optional until the existing Compass importer is connected. */ }
   async function post(path, body, signal) {
+    let response;
     try {
-      const response = await fetchImpl(`${origin}/api/integrations/finance/pivit-sync${path}`, { method: 'POST', redirect: 'error',
+      response = await fetchImpl(`${origin}/api/integrations/finance/pivit-sync${path}`, { method: 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Finance-Sync-Key': key }, body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
-      if (!response.ok) throw new Error();
-      return await response.json();
-    } catch { throw new Error('Pivit recollection could not be reached. Previously published data will still be refreshed.'); }
+    } catch { throw new Error('Compass could not be reached for a new Pivit import. Refreshing already published data will still be attempted.'); }
+    if (response.status === 401 || response.status === 403) throw new Error('Compass rejected the Pivit refresh credential. The dedicated refresh key must match on both backends. Refreshing already published data will still be attempted.');
+    if (response.status === 404) throw new Error('The Pivit refresh connection is unavailable on Compass. Refreshing already published data will still be attempted.');
+    if (!response.ok) throw new Error('Compass could not complete the Pivit refresh request. Refreshing already published data will still be attempted.');
+    try { return await response.json(); }
+    catch { throw new Error('Compass returned an invalid Pivit refresh response. Refreshing already published data will still be attempted.'); }
   }
   return Object.freeze({
     async refresh(division, cycle, onProgress = () => {}) {
       if (division.code !== 'DIV_13') return;
-      if (!origin || !key || key.length < 32) throw new Error('Pivit sync is not connected to Compass. Warehouse data will still be refreshed.');
+      if (!origin) throw new Error('A new Pivit import could not be requested: the Compass refresh address is missing or invalid. Refreshing already published data will still be attempted.');
+      if (typeof key !== 'string' || key.length < 32) throw new Error('A new Pivit import could not be requested: the dedicated refresh key is not configured. Refreshing already published data will still be attempted.');
       const dates = [];
       for (let time = Date.parse(cycle.startDate); time <= Date.parse(cycle.endDate); time += 86400000) dates.push(new Date(time).toISOString().slice(0, 10));
       if (!dates.length || dates.length > 14) throw new Error('Choose a valid Pivit reporting cycle.');

@@ -22,7 +22,7 @@ test('recollection uses the existing Compass importer for the selected cycle, wa
 });
 
 test('missing configuration, incomplete publication, outages and long collection stay explicit without leaking credentials', async () => {
-  await assert.rejects(createPivitRecollection({ env: {} }).refresh(division, cycle), /not connected/);
+  await assert.rejects(createPivitRecollection({ env: {} }).refresh(division, cycle), /address is missing or invalid/);
   let count = 0;
   const source = createPivitRecollection({ env, timeoutMs: 6000, wait: async () => {}, fetchImpl: async () => ({ ok: true,
     json: async () => ++count === 1 ? { ticket: 'fixture' } : { status: 'pending' } }) });
@@ -32,4 +32,29 @@ test('missing configuration, incomplete publication, outages and long collection
   const blocked = createPivitRecollection({ env, fetchImpl: async url => ({ ok: true, json: async () => url.endsWith('/status')
     ? { status: 'failed', days: [{ date: '2026-11-18', status: 'blocked' }] } : { ticket: 'fixture' } }) });
   await assert.rejects(blocked.refresh(division, cycle), /could not publish.*2026-11-18/);
+});
+
+test('the performance address supplies only the origin; the dedicated credential remains mandatory', async () => {
+  for (const name of ['compass_api', 'COMPASS_API']) {
+    const calls = [];
+    const config = { [name]: 'https://compass.example/api/network-success/performance', compass_key: 'read-only-token', FINANCE_PIVIT_SYNC_KEY: env.FINANCE_PIVIT_SYNC_KEY };
+    await createPivitRecollection({ env: config, fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return { ok: true, json: async () => calls.length === 1 ? { ticket: 'fixture' } : { status: 'complete' } };
+    } }).refresh(division, cycle);
+    assert.equal(calls[0].url, 'https://compass.example/api/integrations/finance/pivit-sync');
+    assert.equal(calls[0].options.headers['X-Finance-Sync-Key'], env.FINANCE_PIVIT_SYNC_KEY);
+    assert.equal(JSON.stringify(calls).includes('read-only-token'), false);
+    delete config.FINANCE_PIVIT_SYNC_KEY;
+    await assert.rejects(createPivitRecollection({ env: config, fetchImpl: () => assert.fail('No request without dedicated key') }).refresh(division, cycle), /dedicated refresh key/);
+  }
+});
+
+test('invalid explicit origins fail closed and refresh failures never expose upstream bodies', async () => {
+  for (const origin of ['http://compass.example', 'https://user:password@compass.example', 'https://compass.example/?key=secret', 'https://compass.example/unknown']) {
+    await assert.rejects(createPivitRecollection({ env: { ...env, COMPASS_API_URL: origin, compass_api: 'https://valid.example' }, fetchImpl: () => assert.fail('No request to invalid origin') }).refresh(division, cycle), /address is missing or invalid/);
+  }
+  for (const [status, message] of [[401, /key must match/], [403, /key must match/], [404, /unavailable on Compass/], [503, /could not complete/]]) {
+    await assert.rejects(createPivitRecollection({ env, fetchImpl: async () => ({ ok: false, status, json: () => assert.fail('Never read upstream error content') }) }).refresh(division, cycle), message);
+  }
 });
