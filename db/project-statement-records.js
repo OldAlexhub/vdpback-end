@@ -11,8 +11,8 @@ const objectId = (field, id) => `"${field}":\\{[^}]*"id":${escaped(id)}[,}]`;
 // Older records are readable without a migration or rewriting their contents.
 export function statementRecordMetadata(statement) {
   if (!statement?.division?.id || !statement?.cycle?.id) return {};
-  const { id, version, status, createdAt, contentHash, division, provider, payee, cycle, calculation } = statement;
-  const summaryJson = JSON.stringify({ id, version, status, createdAt, contentHash, division, provider, payee, cycle, hasStatementData: hasStatementData(statement),
+  const { id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, calculation } = statement;
+  const summaryJson = JSON.stringify({ id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, hasStatementData: hasStatementData(statement),
     weekly: (statement.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })),
     ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {

@@ -3,7 +3,7 @@ import { reportingPeriod } from './domain/warehouse-performance.js';
 import { isIndependentGroup } from './domain/payees.js';
 
 function providerDocument(statement) {
-  const { contentHash, selection, createdBy, pending, ...visible } = statement;
+  const { contentHash, selection, createdBy, updatedBy, tollEvidence, pending, ...visible } = statement;
   visible.terms = statement.terms.map(({ key, ...term }) => ({ ...term,
     schedule: Object.fromEntries(Object.entries(term.schedule).filter(([key]) => !['source', 'notes', 'reviewNotes', 'contractReference', 'handover', 'revisionId'].includes(key))),
     agreement: { id: term.agreement.id, name: term.agreement.name },
@@ -34,6 +34,22 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
       await action(request, response, links);
     } catch (error) { response.status(error instanceof StatementError ? error.status : 503).json({ message: error instanceof StatementError ? error.message : 'Your VDP workspace is temporarily unavailable. Please try again.' }); }
   };
+  app.get('/api/provider/performance', wrap(async (req, res, links) => {
+    const divisions = await divisionDirectory.listDivisions();
+    const profiles = links.map(link => ({ key: `${link.divisionId}:${link.providerId}`, divisionId: link.divisionId, providerId: link.providerId,
+      divisionName: divisions.find(row => row.id === link.divisionId)?.name }));
+    const selected = req.query.profile === undefined ? profiles[0] : profiles.find(row => row.key === req.query.profile);
+    if (!selected) throw new StatementError('This performance profile is not available.', 404);
+    const division = divisions.find(row => row.id === selected.divisionId);
+    let period;
+    try { period = reportingPeriod(req.query, now(), division.serviceType); }
+    catch { throw new StatementError('Choose a valid reporting period.'); }
+    const report = await warehouse.provider(selected.divisionId, selected.providerId, period, reportingPeriod({}, now(), division.serviceType));
+    if (!report) throw new StatementError('This performance profile is not available.', 404);
+    res.json({ profiles, profile: selected.key, period, division: { name: division.name, code: division.code, serviceType: division.serviceType },
+      provider: { name: report.provider.name, summary: report.provider.summary },
+      operators: report.operators.map(row => ({ id: row.id, name: row.name, summary: row.summary })), refreshedAt: report.refreshedAt });
+  }));
   app.get('/api/provider/statements', wrap(async (req, res, links) => res.json({ statements: await database.releasedStatements(links) })));
   app.get('/api/provider/statements/:id', wrap(async (req, res, links) => res.json(providerDocument(await database.releasedStatement(req.params.id, links)))));
   app.post('/api/provider/statements/:id/approve', wrap(async (req, res, links) => res.json(await database.approveStatement(req.params.id, links, req.session.user, now()))));

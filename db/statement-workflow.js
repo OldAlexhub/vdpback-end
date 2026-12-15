@@ -9,8 +9,11 @@ import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js'
 
 const fail = (message, status = 400) => { throw new StatementError(message, status); };
 const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
-const reviewFor = (data, id) => (data.statementReviews || []).filter(row => row.statementId === id).at(-1) || null;
+const reviewFor = (data, id) => (data.statementReviews || []).filter(row => row.statementId === id
+  && !(data.statementReviewInvalidations || []).some(item => item.reviewId === row.id)
+  && row.contentHash === (data.statements || []).find(statement => statement.id === id)?.contentHash).at(-1) || null;
 const releaseFor = (data, stream) => (data.statementReleases || []).filter(row => row.stream === stream).at(-1) || null;
+const recallFor = (data, id) => (data.statementRecalls || []).find(row => row.releaseId === id) || null;
 const approvalFor = (data, id) => (data.statementApprovals || []).find(row => row.releaseId === id) || null;
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
 const assertCurrent = (data, statement) => {
@@ -27,7 +30,7 @@ const getStatement = (data, divisionId, id) => (data.statements || []).find(row 
 const autoApprovals = (data, now) => {
   const date = currentCalendarDate(now), additions = [];
   for (const release of data.statementReleases || []) {
-    if (releaseFor(data, release.stream)?.id !== release.id || approvalFor(data, release.id)) continue;
+    if (releaseFor(data, release.stream)?.id !== release.id || approvalFor(data, release.id) || recallFor(data, release.id)) continue;
     const statement = getStatement(data, release.divisionId, release.statementId);
     // A date is inclusive through the end of the day in Finance's calendar.
     // Open conversations deliberately do not defer automatic approval.
@@ -39,7 +42,7 @@ const cleanText = (value, max, label) => typeof value === 'string' && value.trim
 const pendingReleaseIds = data => {
   const latest = new Map((data.statementReleases || []).map(row => [row.stream, row]));
   const approved = new Set((data.statementApprovals || []).map(row => row.releaseId));
-  return [...latest.values()].filter(row => !approved.has(row.id)).map(row => row.statementId);
+  return [...latest.values()].filter(row => !approved.has(row.id) && !recallFor(data, row.id)).map(row => row.statementId);
 };
 const releaseScope = (releaseId, links) => data => ({ ids: (data.statementReleases || [])
   .filter(row => (!releaseId || row.id === releaseId) && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)).map(row => row.statementId) });
@@ -56,23 +59,30 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     return data => ({ any: [...streams, { ids: pendingReleaseIds(data) }] });
   }
   return {
+    async statementDelivery(divisionId, statementId) {
+      const data = await read({ ids: [] });
+      const release = (data.statementReleases || []).filter(row => row.divisionId === divisionId && row.statementId === statementId).at(-1);
+      if (!release) return {};
+      return { status: 'released', release: { ...release, recall: recallFor(data, release.id) },
+        review: (data.statementReviews || []).find(row => row.id === release.reviewId), approval: approvalFor(data, release.id) };
+    },
     async autoApproveStatements(now = new Date()) {
       const state = await readApprovalState();
-      if (!(state.statementReleases || []).some(release => !approvalFor(state, release.id) && releaseFor(state, release.stream)?.id === release.id)) return;
+      if (!(state.statementReleases || []).some(release => !approvalFor(state, release.id) && !recallFor(state, release.id) && releaseFor(state, release.stream)?.id === release.id)) return;
       await update(data => autoApprovals(data, now), data => ({ ids: pendingReleaseIds(data) }));
     },
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
       return currentStatements(data, divisionId, cycleId).filter(statement => hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement))).map(statement => {
         const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []);
-        const stream = statementStream(statement), review = hoursChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream);
+        const stream = statementStream(statement), review = hoursChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         if (hoursChanged) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
-          readiness, review, hoursChanged, release: release ? { ...release, approval: approvalFor(data, release.id), current: release.statementId === statement.id } : null,
+          readiness, review, hoursChanged, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
-          status: hoursChanged ? 'needs_refresh' : release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
+          status: hoursChanged ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
         };
       }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
     },
@@ -106,7 +116,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
           if (!review || review.id !== input.reviewId || review.contentHash !== statement.contentHash || !statementReadiness(statement).ready) fail('Every selected VDP must have a current accounting review.', 409);
           if (!activeAccount(data, statement)) fail(`${payee.name} needs an active provider portal account before release.`, 409);
           const stream = statementStream(statement), previous = releaseFor(data, stream);
-          if (previous?.statementId === statement.id && previous.reviewId === review.id) return previous;
+          if (previous?.statementId === statement.id && previous.reviewId === review.id && !recallFor(data, previous.id)) return previous;
           const release = { id: randomUUID(), stream, divisionId, providerId: payee.id, statementId: statement.id, reviewId: review.id,
             at: now.toISOString(), by: who(actor), supersedesId: previous?.id || null };
           additions.push(release); return release;
@@ -114,9 +124,22 @@ export function statementWorkflow(read, update, readApprovalState = read) {
         return autoApprovals(additions.length ? { ...data, statementReleases: [...(data.statementReleases || []), ...additions] } : data, now);
       }, scope); return structuredClone(results);
     },
+    async recallStatement(divisionId, releaseId, actor, now = new Date()) {
+      let saved;
+      await update(data => {
+        const release = (data.statementReleases || []).find(row => row.id === releaseId && row.divisionId === divisionId);
+        if (!release) fail('Released VDP not found.', 404);
+        saved = recallFor(data, release.id);
+        if (saved) return data;
+        if (releaseFor(data, release.stream)?.id !== release.id) fail('Only the current pushed VDP can be pulled back.', 409);
+        saved = { id: randomUUID(), releaseId: release.id, statementId: release.statementId, at: now.toISOString(), by: who(actor) };
+        return { ...data, statementRecalls: [...(data.statementRecalls || []), saved] };
+      }, { ids: [] });
+      return structuredClone(saved);
+    },
     async releasedStatements(links) {
       const data = await read(releaseScope(null, links), { summary: true });
-      return (data.statementReleases || []).filter(row => links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)).map(release => {
+      return (data.statementReleases || []).filter(row => !recallFor(data, row.id) && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)).map(release => {
         const statement = getStatement(data, release.divisionId, release.statementId), review = reviewFor(data, release.statementId);
         return { ...release, cycle: statement.cycle, provider: statement.provider, division: statement.division, version: statement.version,
           amountCents: review.amountCents, approval: approvalFor(data, release.id), superseded: releaseFor(data, release.stream)?.id !== release.id };
@@ -124,7 +147,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     },
     async releasedStatement(releaseId, links) {
       const data = await read(releaseScope(releaseId, links)), release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
-      if (!release) fail('This released VDP is not available.', 404);
+      if (!release || recallFor(data, release.id)) fail('This released VDP is not available.', 404);
       const statement = getStatement(data, release.divisionId, release.statementId);
       if (statementPayee(statement).type !== 'provider') fail('This released VDP is not available.', 404);
       return { ...structuredClone(statement), status: 'released', release, review: reviewFor(data, statement.id), approval: approvalFor(data, release.id), superseded: releaseFor(data, release.stream)?.id !== release.id };
@@ -134,7 +157,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
       await update(original => {
         const data = autoApprovals(original, now);
         const release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
-        if (!release || releaseFor(data, release.stream)?.id !== releaseId) fail('Open the current released version before approving.', 409);
+        if (!release || recallFor(data, releaseId) || releaseFor(data, release.stream)?.id !== releaseId) fail('Open the current released version before approving.', 409);
         approval = approvalFor(data, releaseId);
         if (approval) return data;
         approval = { id: randomUUID(), releaseId, method: 'provider', at: now.toISOString(), by: who(actor) };
@@ -150,7 +173,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
       let question;
       await update(data => {
         const release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
-        if (!release) fail('Open one of your released VDPs to ask accounting a question.', 404);
+        if (!release || recallFor(data, releaseId)) fail('Open one of your released VDPs to ask accounting a question.', 404);
         if (!STATEMENT_ASPECTS.includes(input.aspect)) fail('Choose the part of the VDP your question concerns.');
         const statement = getStatement(data, release.divisionId, release.statementId), at = now.toISOString();
         question = { id: randomUUID(), version: 1, releaseId, statementId: statement.id, statementVersion: statement.version,

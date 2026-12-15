@@ -214,6 +214,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (schedule.reviewNotes?.length) gap('contract_review', 'The Schedule A contains clauses or version differences flagged for review.', 'Resolve the source review notes in Calculation Engine.');
   }
   if (data.financial.status !== 'available') gap('financial_source', 'Financial adjustments are unavailable.', 'Restore the financial source connection.');
+  if (data.financial.tollCoverage?.status === 'partial') gap('toll_history', data.financial.tollCoverage.reason, 'Restore the missing historical toll records in the warehouse, then sync this VDP.');
   const adjustmentRecord = row => record(row, { reference: row.reference || row.id, field: row.type || 'Adjustment', amountCents: row.amountCents, treatment: row.treatment, reason: row.reason });
   if (data.financial.ownershipReview) gap('financial_ownership', 'Some adjustments have no unique historical provider match.', 'Confirm the dated provider assignment for this adjustment.', data.financial.ownershipReview, (data.financial.ownershipRecords || []).map(adjustmentRecord));
   if (data.financial.sourceReview || data.financial.missingIdentity) gap('financial_review', 'Some financial records have missing identity, amount or period evidence.', 'Check the listed transaction and resolve its matching evidence.', data.financial.sourceReview + data.financial.missingIdentity, (data.financial.reviewRecords || []).map(adjustmentRecord));

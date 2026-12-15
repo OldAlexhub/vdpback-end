@@ -86,13 +86,13 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
           ? row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider') : row.hasOperations);
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
-        const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.id]));
+        const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.contentHash]));
         run.total = payees.length;
         for (const payee of payees) {
           try {
             const statement = await preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division);
             const saved = await database.saveStatement(statement, actor, now());
-            if (heads.get(`${payee.type}:${payee.id}`) === saved.id) run.unchanged++; else run.changed++;
+            if (heads.get(`${payee.type}:${payee.id}`) === saved.contentHash) run.unchanged++; else run.changed++;
             if (statementReadiness(saved).ready) run.ready++; else run.pending++;
           } catch (error) { run.errors.push({ payee: { id: payee.id, type: payee.type, name: payee.name }, message: error instanceof StatementError ? error.message : 'Source data could not be loaded. The previous VDP is retained.' }); }
           run.processed++;
@@ -172,6 +172,10 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     await freshReads(async () => { for (const entry of request.body.entries) await freshStatement(division, entry.statementId); });
     response.status(201).json({ releases: await database.releaseStatements(division.id, request.body.entries, request.session.user, now()) });
   }));
+  app.post(base + '/statement-releases/:releaseId/recall', requireStaff, handle(async (request, response, division) => {
+    if (!request.is('application/json')) throw new StatementError('Send the pull-back request as JSON.');
+    response.json(await database.recallStatement(division.id, request.params.releaseId, request.session.user, now()));
+  }, false));
   app.get(base + '/statement-questions', requireStaff, handle(async (request, response, division) => response.json({ questions: await database.statementQuestions({ divisionId: division.id }) }), false));
   app.post(base + '/statement-questions/:questionId/replies', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send your reply as JSON.');
@@ -193,7 +197,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   app.get(base + '/statements/:statementId', requireStaff, handle(async (request, response, division) => {
     const statement = await database.getStatement(division.id, request.params.statementId);
     if (!statement) throw new StatementError('This statement is not available in this division.', 404);
-    response.json({ ...statement, readiness: statementReadiness(statement), stream: statementStream(statement), ...(!statement.payee && isIndependentGroup(statement.provider.name, statement.division.code) ? { legacyGroupedPayee: true } : {}) });
+    response.json({ ...statement, ...await database.statementDelivery(division.id, statement.id), readiness: statementReadiness(statement), stream: statementStream(statement), ...(!statement.payee && isIndependentGroup(statement.provider.name, statement.division.code) ? { legacyGroupedPayee: true } : {}) });
   }, false));
   app.post(base + '/statements', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Save statements from the staff portal.', 403);

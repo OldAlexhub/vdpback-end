@@ -16,6 +16,7 @@ import { providerHandoverRevisions } from '../domain/provider-handovers.js';
 import { statementWorkflow } from './statement-workflow.js';
 import { statementStream } from '../domain/statement-readiness.js';
 import { invoiceStore } from './invoice-store.js';
+import { statementTollEvidence } from '../domain/retained-tolls.js';
 
 import { openLocalProjectState } from './local-project-state.js';
 import { openMongoProjectState } from './mongo-project-state.js';
@@ -39,9 +40,9 @@ export function createProjectDatabase(storage) {
     sourceSyncStore: storage.sourceSyncStore,
     ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationRevisions'], scope, options),
-      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReleases', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
-      () => read(['statementReleases', 'statementApprovals'])),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions'], scope, options),
+      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
+      () => read(['statementReleases', 'statementRecalls', 'statementApprovals'])),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
       await updateData((current) => current.settings ? current : { ...current, settings: { version: 1, introVideo: { enabled: !!introVideo?.videoId || !!introVideo?.required, videoId: introVideo?.videoId || null, required: !!introVideo?.required } } }, ['settings']);
@@ -110,15 +111,21 @@ export function createProjectDatabase(storage) {
       return count;
     },
     async listStatements(divisionId) {
-      const data = await read(['statements'], { divisionId }, { summary: true });
+      const data = await read(['statements', 'statementReleases'], { divisionId }, { summary: true });
       return (data.statements || []).filter((row) => row.division.id === divisionId).map((row) => ({
         id: row.id, version: row.version, provider: structuredClone(row.provider), ...(row.payee ? { payee: structuredClone(row.payee) } : {}), cycle: structuredClone(row.cycle),
-        status: row.status, createdAt: row.createdAt,
+        status: (data.statementReleases || []).some(release => release.statementId === row.id) ? 'released' : 'draft', createdAt: row.createdAt, updatedAt: row.updatedAt,
       })).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version);
     },
     async getStatement(divisionId, statementId) {
       const data = await read(['statements'], { ids: [statementId] });
       return structuredClone((data.statements || []).find((row) => row.id === statementId && row.division.id === divisionId) || null);
+    },
+    async getStatementTollEvidence(divisionId, payee, period) {
+      const data = await read(['statements', 'statementTollEvidence'], { divisionId, cycleId: `VDP-${period.from}`, payeeType: payee.type, payeeId: payee.id });
+      const key = [divisionId, payee.type, payee.id, `VDP-${period.from}`].join(':');
+      return statementTollEvidence([{ tollEvidence: (data.statementTollEvidence || []).find(row => row.id === key)?.records || [] }, ...(data.statements || []).filter(row => row.division.id === divisionId && row.cycle.startDate === period.from
+        && row.cycle.endDate === period.to && (row.payee?.type || 'provider') === payee.type && (row.payee?.id || row.provider.id) === payee.id)]);
     },
     async saveStatement(statement, actor, now = new Date()) {
       let saved;
@@ -126,14 +133,29 @@ export function createProjectDatabase(storage) {
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
         const statements = current.statements || [];
         const stream = statements.filter((row) => row.division.id === statement.division.id && (row.payee?.type || 'provider') === (statement.payee?.type || 'provider') && (row.payee?.id || row.provider.id) === (statement.payee?.id || statement.provider.id) && row.cycle.id === statement.cycle.id);
-        const existing = stream.find((row) => row.contentHash === statement.contentHash);
-        saved = existing || { ...structuredClone(statement), id: randomUUID(), version: stream.length + 1,
-          createdAt: now.toISOString(), createdBy: { id: actor.id, name: actor.displayName || actor.username } };
-        const key = statementStream(saved), heads = current.statementHeads || [];
-        if (existing && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
-        return { ...current, statements: existing ? statements : [...statements, saved],
+        if (statement.financial?.status === 'unavailable' && stream.some(row => row.financial?.status === 'available')) throw new StatementError('Financial adjustments could not be verified. Please retry; the previous VDP is retained.', 503);
+        const released = new Set((current.statementReleases || []).map(row => row.statementId));
+        const drafts = stream.filter(row => !released.has(row.id));
+        const head = current.statementHeads?.find(row => row.stream === statementStream(statement));
+        const draft = drafts.find(row => row.id === head?.statementId) || drafts.at(-1);
+        const existing = stream.find(row => row.id === head?.statementId && row.contentHash === statement.contentHash)
+          || (draft?.contentHash === statement.contentHash ? draft : null);
+        const key = statementStream(statement), archive = current.statementTollEvidence || [];
+        const evidence = statementTollEvidence([{ tollEvidence: archive.find(row => row.id === key)?.records || [] }, ...stream]);
+        saved = existing || { ...structuredClone(statement), id: draft?.id || randomUUID(), version: Math.max(0, ...stream.map(row => row.version || 0)) + 1,
+          createdAt: draft?.createdAt || now.toISOString(), createdBy: draft?.createdBy || { id: actor.id, name: actor.displayName || actor.username },
+          updatedAt: now.toISOString(), updatedBy: { id: actor.id, name: actor.displayName || actor.username } };
+        const heads = current.statementHeads || [];
+        if (existing && drafts.every(row => row.id === saved.id) && isDeepStrictEqual(existing, saved) && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
+        const removed = new Set(drafts.map(row => row.id));
+        const invalidations = (current.statementReviews || []).filter(row => removed.has(row.statementId)
+          && (row.statementId !== saved.id || row.contentHash !== saved.contentHash)
+          && !(current.statementReviewInvalidations || []).some(item => item.reviewId === row.id)).map(row => ({ reviewId: row.id, at: now.toISOString(), reason: 'Draft recalculated', contentHash: saved.contentHash }));
+        return { ...current, statements: [...statements.filter(row => !removed.has(row.id) && row.id !== saved.id), saved],
+          ...(evidence.length ? { statementTollEvidence: [...archive.filter(row => row.id !== key), { id: key, records: evidence }] } : {}),
+          ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
           statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'calculationRevisions'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
         payeeType: statement.payee?.type || 'provider', payeeId: statement.payee?.id || statement.provider.id });
       return structuredClone(saved);
     },

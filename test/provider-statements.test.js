@@ -135,7 +135,7 @@ async function databaseFixture(t) {
   return { directory, database: await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory }) };
 }
 
-test('concurrent saves are idempotent, changed drafts append, and saved snapshots survive reopen', async (t) => {
+test('concurrent saves are idempotent and one updating draft survives reopen', async (t) => {
   const { database, directory } = await databaseFixture(t);
   const first = statement();
   const saves = await Promise.all([database.saveStatement(first, actor, now), database.saveStatement(first, actor, now)]);
@@ -143,12 +143,13 @@ test('concurrent saves are idempotent, changed drafts append, and saved snapshot
   const changed = statement(providerStatementData(sourceData(), providerId, financial([row({ amountCents: 2000 })])));
   const second = await database.saveStatement(changed, actor, now);
   assert.equal(second.version, 2);
+  assert.equal(second.id, saves[0].id);
   first.terms[0].schedule.rates[0].amountCents = 1;
   const reopened = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
-  assert.equal((await reopened.getStatement(division.id, saves[0].id)).totals.creditsCents, 1000);
+  assert.equal((await reopened.getStatement(division.id, saves[0].id)).totals.creditsCents, 2000);
   assert.notEqual((await reopened.getStatement(division.id, saves[0].id)).terms[0].schedule.rates[0].amountCents, 1);
   assert.equal(await reopened.getStatement('other-division', saves[0].id), null);
-  assert.equal((await reopened.listStatements(division.id)).length, 2);
+  assert.equal((await reopened.listStatements(division.id)).length, 1);
 });
 
 test('statement API enforces authentication, division, shared cycles and unchanged server-generated previews', async (t) => {

@@ -112,6 +112,8 @@ export function summarizePerformance(facts, events) {
   return {
     uber: summarizeUber(facts),
     completedTrips: knownTrips.length ? sum(knownTrips, 'completedTrips') : null,
+    revenueHours: facts.some(fact => number(fact.revenueHours) !== null) ? facts.reduce((total, fact) => total + (number(fact.revenueHours) || 0), 0) : null,
+    missingHourRecords: facts.filter(fact => number(fact.revenueHours) === null).length,
     otpPct: otp.value,
     otpEligible: otp.denominator, otpEstimated: otp.estimated,
     otpOnTime: otp.numerator, otpBasis: otp.bases, otpPopulation: otp.populations,

@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
-import { openProjectDatabase } from '../db/project-database.js';
+import { openProjectDatabase, createProjectDatabase } from '../db/project-database.js';
 import { buildStatement } from '../domain/provider-statements.js';
 import { generatePayCycles } from '../domain/pay-cycles.js';
 import { createApp } from '../app.js';
@@ -40,6 +40,54 @@ async function reviewed(database, draft = statement()) {
   const review = await database.reviewStatement(division.id, { statementId: saved.id, contentHash: saved.contentHash }, actor, now);
   return { saved, entry: { statementId: saved.id, reviewId: review.id } };
 }
+
+test('changing one draft invalidates review even after reverting; released and recalled documents remain fixed', async t => {
+  const { database } = await fixture(t);
+  const first = await reviewed(database);
+  const changed = await database.saveStatement(statement(provider, 12000), actor, new Date(+now + 1000));
+  assert.equal(changed.id, first.saved.id); assert.equal((await database.listStatements(division.id)).length, 1);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].review, null);
+  await database.saveStatement(statement(), actor, new Date(+now + 2000));
+  await assert.rejects(database.releaseStatements(division.id, [first.entry], actor, now), /current accounting review/);
+  const current = await reviewed(database);
+  const release = (await database.releaseStatements(division.id, [current.entry], actor, now))[0];
+  const fixed = await database.getStatement(division.id, current.saved.id);
+  const approval = await database.approveStatement(release.id, links, actor, now);
+  const recall = await database.recallStatement(division.id, release.id, actor, now);
+  assert.equal((await database.recallStatement(division.id, release.id, actor, now)).id, recall.id);
+  assert.equal((await database.releasedStatements(links)).length, 0);
+  await assert.rejects(database.releasedStatement(release.id, links), /not available/);
+  await assert.rejects(database.approveStatement(release.id, links, actor, now), /current released/);
+  const draft = await database.saveStatement(statement(provider, 14000), actor, now);
+  assert.notEqual(draft.id, fixed.id); assert.deepEqual(await database.getStatement(division.id, fixed.id), fixed);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].release.approval.id, approval.id);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].release.recall.id, recall.id);
+});
+
+test('a pulled-back unapproved release is not auto-approved and can be pushed again', async t => {
+  const { database } = await fixture(t), current = await reviewed(database);
+  const first = (await database.releaseStatements(division.id, [current.entry], actor, now))[0];
+  await database.recallStatement(division.id, first.id, actor, now);
+  await database.autoApproveStatements(new Date('2026-12-16T12:00:00Z'));
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].release.approval, null);
+  const second = (await database.releaseStatements(division.id, [current.entry], actor, now))[0];
+  assert.notEqual(first.id, second.id); assert.equal(second.supersedesId, first.id);
+  assert.equal((await database.releasedStatements(links)).length, 1);
+});
+
+test('consolidating old drafts preserves imported toll evidence and never rewrites the released head', async () => {
+  const base = statement(), earlier = { ...base, id: 'earlier', version: 1, createdAt: '2026-12-07', adjustments: [{
+    id: 'sunpass:one', reference: 'one', source: 'SunPass', matchingPolicy: 'div13_vehicle_v1', date: '2026-11-24', amountCents: 207, vehicleId: 'vehicle',
+  }] }, fixed = { ...base, id: 'fixed', version: 2, createdAt: '2026-12-14' };
+  const stream = `${division.id}:provider:${provider.id}:${cycle.id}`;
+  let state = { statements: [earlier, fixed], statementHeads: [{ stream, statementId: 'fixed' }], statementReleases: [{ id: 'release', statementId: 'fixed' }] };
+  const database = createProjectDatabase({ mode: 'fixture', read: async () => structuredClone(state), update: async fn => { state = await fn(state); } });
+  const result = await database.saveStatement(base, actor, now);
+  assert.deepEqual(result, fixed); assert.deepEqual(state.statements, [fixed]);
+  const evidence = await database.getStatementTollEvidence(division.id, { ...provider, type: 'provider' }, { from: cycle.startDate, to: cycle.endDate });
+  assert.equal(evidence.length, 1); assert.equal(evidence[0].amountCents, 207);
+  assert.equal((await database.getStatementTollEvidence(division.id, { ...provider, type: 'operator' }, { from: cycle.startDate, to: cycle.endDate })).length, 0);
+});
 
 test('hours amendments invalidate reviews and stale saves while preserving released and saved VDPs', async t => {
   const { database } = await fixture(t);
@@ -129,7 +177,9 @@ test('provider approval is explicit, foreign providers cannot see or change rele
 test('HTTP workflow recalculates before review/release, blocks stale amounts, isolates provider access and recovers from source failure', async t => {
   const { database } = await fixture(t);
   let cents = 10000, failSource = false;
-  const warehouse = { refresh() {}, directory: async () => ({ providers: [provider, other] }), statement: async () => { if (failSource) throw new Error('private source secret'); return data(provider, cents); } };
+  const warehouse = { refresh() {}, directory: async () => ({ providers: [provider, other] }),
+    provider: async (divisionId, providerId, period) => { assert.equal(divisionId, division.id); assert.equal(providerId, provider.id); return { provider: { ...provider, summary: { completedTrips: 12 } }, operators: [{ id: 'driver', name: 'Driver', mobile: 'private', summary: { completedTrips: 12 } }], period }; },
+    statement: async () => { if (failSource) throw new Error('private source secret'); return data(provider, cents); } };
   const app = createApp({ database, sessionSecret: 'fixture-statement-session-secret-very-long', divisionDirectory: { listDivisions: async () => [division, { ...division, id: '000000000000000000000099', code: 'DIV_99' }] }, warehouse, now: () => now });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -156,6 +206,7 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
     for (const [route, permission, body] of [
       ['/statement-reviews', 'statements.review', { statementId: 'missing' }],
       ['/statement-releases', 'statements.release', { entries: [{ statementId: 'missing', reviewId: 'missing' }] }],
+      ['/statement-releases/missing/recall', 'statements.release', {}],
       ['/statement-questions/missing/replies', 'statements.respond', { expectedVersion: 1, message: 'Fixture reply' }],
       ['/statement-runs', 'statements.review', { cycleId: cycle.id, refresh: true, statementId: 'missing' }],
     ]) assert.equal((await post(base + route, body, employee)).status, scope === division.id && permissions.includes(permission) ? 404 : 403, username + route);
@@ -163,13 +214,20 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await post(base + '/statement-releases', { entries: [null] })).status, 400);
   assert.equal((await get('/api/provider/statements', providerHeaders)).status, 200);
   assert.deepEqual((await (await get('/api/provider/statements', providerHeaders)).json()).statements, []);
+  const performance = await get('/api/provider/performance', providerHeaders);
+  assert.equal(performance.status, 200);
+  const report = await performance.json(); assert.equal(report.provider.summary.completedTrips, 12);
+  assert.equal(report.operators[0].mobile, undefined);
+  assert.equal((await get(`/api/provider/performance?profile=${division.id}:${other.id}`, providerHeaders)).status, 404);
+  assert.equal((await get('/api/provider/performance?from=2026-01-01&to=2026-01-02', providerHeaders)).status, 400);
+  assert.equal((await get('/api/provider/performance', staff)).status, 403);
   assert.equal((await get(base + '/statements/' + saved.id, providerHeaders)).status, 403);
   const reviewResponse = await post(base + '/statement-reviews', { statementId: saved.id, contentHash: saved.contentHash });
   assert.equal(reviewResponse.status, 201); const review = await reviewResponse.json();
   cents = 12000;
   assert.equal((await post(base + '/statement-releases', { entries: [{ statementId: saved.id, reviewId: review.id }] })).status, 409);
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].review, null);
-  assert.equal((await database.getStatement(division.id, saved.id)).calculation.knownSubtotalCents, 10000);
+  assert.equal((await database.getStatement(division.id, saved.id)).calculation.knownSubtotalCents, 12000);
   const current = (await database.statementQueue(division.id, cycle.id))[0];
   const nextReview = await (await post(base + '/statement-reviews', { statementId: current.id, contentHash: current.contentHash })).json();
   failSource = true;
@@ -213,9 +271,9 @@ test('automatic drafts coalesce, retain unchanged versions, preserve releases an
   assert.equal(queue[0].status, 'ready'); assert.equal(queue[0].review, null);
   assert.equal((await database.releasedStatement(release.id, links)).review.amountCents, 10000);
   assert.equal((await database.listStatements(division.id)).length, 2);
-  // Reverting to identical source content selects its immutable snapshot again.
+  // Reverting updates the working draft; the earlier release stays fixed.
   cents = 10000; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
-  assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, queue[0].id);
   assert.equal((await database.listStatements(division.id)).length, 2);
 });
 
@@ -232,9 +290,9 @@ test('an incomplete Orion check cannot replace the saved VDP with a missing week
   assert.equal((await database.listStatements(division.id)).length, 1);
   assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 40);
   checked = true; hours = 50; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
-  assert.notEqual((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
-  assert.equal((await database.listStatements(division.id)).length, 2);
-  assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 40);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, original.id);
+  assert.equal((await database.listStatements(division.id)).length, 1);
+  assert.equal((await database.getStatement(division.id, original.id)).weekly[0].contractedHours, 50);
 });
 
 test('manual VDP sync queues a fresh scoped calculation behind automation, coalesces clicks and retains saved versions on failure', async t => {
@@ -294,7 +352,7 @@ test('manual VDP sync queues a fresh scoped calculation behind automation, coale
   assert.deepEqual(reads.at(-1), { divisionId: division.id, providerId: provider.id, period: { from: cycle.startDate, to: cycle.endDate }, fresh: true });
   assert.equal(completed.rows.find(row => row.payee.id === other.id).readiness.amountCents, 10000);
   assert.equal((await database.getStatement(division.id, untouched.id)).calculation.knownSubtotalCents, 10000);
-  assert.equal((await database.getStatement(division.id, original.id)).calculation.knownSubtotalCents, 10000);
+  assert.equal((await database.getStatement(division.id, original.id)).calculation.knownSubtotalCents, 12000);
   const current = completed.rows.find(row => row.payee.id === provider.id);
   assert.equal(current.readiness.amountCents, 12000);
   const versionCount = (await database.listStatements(division.id)).length;

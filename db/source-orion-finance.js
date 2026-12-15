@@ -5,7 +5,7 @@ import { createReadOnlySqlConnections } from './source-sql.js';
 // tokens and connection pools never leave this module. No source writes.
 export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = sql }) {
   return Object.freeze({
-    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false, includeSunpassCoverage = false }) {
+    async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false, includeSunpassCoverage = false, retainedTransactionIds = [] }) {
       const connections = createReadOnlySqlConnections({ env, fetchImpl, sqlModule, appName: 'CompassFinance-read-only-adjustments' });
       try {
         let viewCatalog;
@@ -88,7 +88,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           INNER JOIN candidates c ON t.transponder_number=c.transponder_number`);
         const transactionKeys = [...sunpassTransponders.map(row => String(row.transponder_number || '').trim()).filter(Boolean).map(value => `transponder:${value}`),
           ...plateValues.map(plateKey).filter(Boolean).map(value => `plate:${value}`),
-          ...tolls.map(row => String(row.transaction_number || '').trim()).filter(Boolean).map(value => `transaction:${value}`)];
+          ...[...tolls.map(row => row.transaction_number), ...retainedTransactionIds].map(value => String(value || '').trim()).filter(Boolean).map(value => `transaction:${value}`)];
         const sunpassTransactions = await readBatches(transactionKeys, `WITH latest AS (
           SELECT transaction_number,transaction_date,transaction_time,posted_date,transponder_license_plate,
             amount,descrption_plaza,ingested_at,master_loaded_at,
@@ -177,6 +177,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             DENSE_RANK() OVER (PARTITION BY transaction_number ORDER BY ingested_at DESC,master_loaded_at DESC) AS latest_rank
           FROM DWH_LH.sunpass.bronze_sunpass_transactions
         ) SELECT 'DWH_LH.sunpass.bronze_sunpass_transactions' AS feed,
+          CONVERT(varchar(10),MIN(TRY_CONVERT(date,transaction_date,101)),23) AS first_transaction_date,
           CONVERT(varchar(10),MAX(TRY_CONVERT(date,transaction_date,101)),23) AS latest_transaction_date,
           CONVERT(varchar(10),MAX(TRY_CONVERT(date,posted_date,101)),23) AS latest_posted_date,
           MAX(TRY_CONVERT(datetime2,ingested_at)) AS latest_import,

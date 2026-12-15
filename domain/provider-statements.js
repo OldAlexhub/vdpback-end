@@ -118,12 +118,12 @@ export function providerStatementData(data, providerId, financial = { status: 'u
   return {
     provider: { id: provider.id, name: provider.name }, ...(selectedPayee ? { payee: { type: payee.type, id: payee.id, name: payee.name,
       ...(payee.type === 'operator' ? { sourceProviderIds: [...new Set([...(payee.sourceProviderIds || []), ...facts.map((row) => row.providerId)])].sort() } : {}) } } : {}), summary: summarizePerformance(facts, events), operators, daily, weekly, adjustments,
-    financial: { status: financial.status, ownershipReview, sourceReview, ownershipRecords, reviewRecords: [...reviewRecords.values()],
+    financial: { status: financial.status, ...(financial.tollCoverage ? { tollCoverage: financial.tollCoverage } : {}), ownershipReview, sourceReview, ownershipRecords, reviewRecords: [...reviewRecords.values()],
       ...(financial.operators.some(row => row.sourceNotices?.length) ? { sourceNotices: [...new Set(financial.operators.flatMap(row => row.sourceNotices || []))] } : {}),
       uberTollSourceAvailable: financial.operators.some((row) => row.uberTollSourceAvailable),
       missingIdentity: financial.operators.filter((row) => !row.identityLinked && [...(row.rows || []), ...(row.reviewRecords || [])].some(entry => entry.matchingPolicy !== 'div13_vehicle_v1')).length },
     totals: { grossCents: null, creditsCents: sum((row) => row.treatment === 'credit'),
-      deductionsCents: sum((row) => row.treatment === 'deduction'), tollExpensesCents: sum((row) => row.category === 'tolls' && row.treatment === 'expense'),
+      deductionsCents: sum((row) => row.treatment === 'deduction'), tollExpensesCents: financial.tollCoverage?.status === 'partial' && !adjustments.some(row => row.category === 'tolls' && row.treatment === 'expense') ? null : sum((row) => row.category === 'tolls' && row.treatment === 'expense'),
       otherExpensesCents: sum((row) => row.category !== 'tolls' && row.treatment === 'expense'), leaseCents: null, netCents: null },
     unassignedActivity: facts.filter((row) => hasReportedService(row) && !operators.some((operator) => operator.id === row.operatorId)).length,
   };

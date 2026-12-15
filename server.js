@@ -57,11 +57,12 @@ async function start() {
   const rawContracts = createOrionContractsSource({ env: process.env });
   const rawFinance = createOrionFinanceSource({ env: process.env });
   const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours', 'loadContractHourHistory'], { lane: 'sql' }) : rawContracts;
-  const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v4'), rawFinance, ['load'], { lane: 'sql' }) : rawFinance;
+  const financeSource = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-finance-v5'), rawFinance, ['load'], { lane: 'sql' }) : rawFinance;
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);
   const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,
-    compute: computation.compute, sourceSync, reportNamespace: sqlSourceNamespace(process.env, `reports-v1:${performanceSource?.namespace || 'warehouse'}`),
+    retainedTolls: (divisionId, payee, period) => database.getStatementTollEvidence(divisionId, payee, period),
+    compute: computation.compute, sourceSync, reportNamespace: sqlSourceNamespace(process.env, `reports-v2:${performanceSource?.namespace || 'warehouse'}`),
     ...(sourceSync ? { sourceVersion: sourceSync.version, isFreshRead: sourceSync.isFresh, cacheMs: Infinity } : {}) });
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });
   // Import the old public .env values once. Settings in the project database

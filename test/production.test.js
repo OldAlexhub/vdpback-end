@@ -112,7 +112,7 @@ test('an initialized deployment starts without taking the busy project write loc
   await replacement.close(); await storage.close();
 });
 
-test('statement queues and saves read only selected history, retain legacy snapshots and append in global order', async () => {
+test('statement queues and draft updates stay scoped and preserve unrelated history and global positions', async () => {
   const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
   const division = { id: 'division-13', code: 'DIV_13' }, provider = { id: 'same-id', name: 'Fixture Provider' };
   const cycle = { id: 'VDP-2026-11-16', submissionCloseDate: '2026-12-10' };
@@ -148,14 +148,14 @@ test('statement queues and saves read only selected history, retain legacy snaps
   assert.deepEqual(compactQueue, queue);
   assert.ok(fake.reads.reduce((sum, read) => sum + read.bytes, 0) < 65000, 'normal saves backfill compact metadata without changing VDPs');
   const third = await database.saveStatement({ ...first, id: undefined, contentHash: 'third-hash' }, actor);
-  assert.equal(third.version, 3);
+  assert.equal(third.version, 2); assert.equal(third.id, first.id);
   const after = fake.tables.get('compass_finance_state');
-  for (const [id, row] of originals) if (row.key === 'statements') {
+  for (const [id, row] of originals) if (row.key === 'statements' && row.kind === 'item' && !['first','second'].includes(JSON.parse(row.json).id)) {
     assert.equal(after.get(id).json, row.json); assert.equal(after.get(id).position, row.position);
   }
   const newRow = [...after.values()].find(row => row.key === 'statements' && row.kind === 'item' && JSON.parse(row.json).id === third.id);
-  assert.equal(newRow.position, 5);
-  assert.equal((await storage.read()).statements.length, 6);
+  assert.equal(newRow.position, 0);
+  assert.equal((await storage.read()).statements.length, 4);
   const current = await database.statementQueue(division.id, cycle.id);
   assert.equal(current.find(row => row.payee.type === 'provider').id, third.id);
   assert.equal(current.find(row => row.payee.type === 'operator').id, individual.id);
@@ -163,10 +163,10 @@ test('statement queues and saves read only selected history, retain legacy snaps
     database.saveStatement({ ...first, contentHash: 'fourth-hash' }, actor),
     database.saveStatement({ ...individual, contentHash: 'individual-two' }, actor),
   ]);
-  assert.equal(fourth.version, 4); assert.equal(secondIndividual.version, 2);
+  assert.equal(fourth.version, 3); assert.equal(secondIndividual.version, 2);
   const persisted = await storage.read();
-  assert.equal(persisted.statements.length, 8);
-  assert.equal(new Set([...fake.tables.get('compass_finance_state').values()].filter(row => row.key === 'statements' && row.kind === 'item').map(row => row.position)).size, 8);
+  assert.equal(persisted.statements.length, 4);
+  assert.equal(new Set([...fake.tables.get('compass_finance_state').values()].filter(row => row.key === 'statements' && row.kind === 'item').map(row => row.position)).size, 4);
   await storage.close();
 });
 
