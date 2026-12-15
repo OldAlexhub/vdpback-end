@@ -1,6 +1,6 @@
 # Finance models and Monday targets — review draft
 
-This change is local and has not been deployed or applied to production. The existing Render backend remains paused from the earlier authorized cleanup. That cleanup was stopped without deleting records. The new build refuses to start against unmigrated legacy accounting storage.
+This change is local and has not been deployed or applied to production. The earlier cleanup was stopped without deleting records. On December 15 at 21:00 UTC, the existing Free-plan Division 13 backend was resumed under the earlier pause-and-resume approval after the user reported the login connection error; its health endpoint returned 200 OK. The existing deployment remains `c5ba7053bd8fa59e02b7be614522d210c5f6e193`, with no new deployment. Stop API/import instances again before an approved migration and regenerate the preview if data changes. The new build refuses to start against unmigrated legacy accounting storage.
 
 ## Native project models
 
