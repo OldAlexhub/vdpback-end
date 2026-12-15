@@ -4,12 +4,13 @@ import { currentCalendarDate } from './domain/pay-cycles.js';
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView } from './domain/calculation-engine.js';
 import { StatementError, buildStatement, statementTerms } from './domain/provider-statements.js';
-import { directoryPayees, isIndependentGroup } from './domain/payees.js';
+import { directoryPayees, isIndependentGroup, statementPayeeTransition } from './domain/payees.js';
 import { contractStatus } from './domain/profile-contracts.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
 import { contractHoursHistory } from './domain/contract-hours-amendments.js';
+import { combineTransitionStatements, transitionInCycle } from './domain/statement-transitions.js';
 
 export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
   const runs = new Map();
@@ -35,7 +36,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const schedule = await database.getPayCycleSchedule(chosen);
     return schedule.cycles.filter((row) => row.startDate >= historyStartDate(division.serviceType) && row.endDate <= today);
   }
-  async function preview(input, division, context = null) {
+  async function previewSingle(input, division, context = null) {
     if (!input || typeof input.providerId !== 'string' || !/^[a-f\d]{24}$/i.test(input.providerId) || typeof input.cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(input.cycleId) || input.scheduleId !== undefined && (typeof input.scheduleId !== 'string' || input.scheduleId.length > 150)) throw new StatementError('Choose a provider, completed pay cycle and valid Schedule A reference.');
     const cycle = context?.cycle || (await cyclesFor(division, input.cycleId.slice(4, 8))).find((row) => row.id === input.cycleId);
     if (!cycle) throw new StatementError('Choose a completed cycle from the shared payment calendar within the available history.');
@@ -51,16 +52,27 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
-      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], payeeType === 'provider' ? holidayCalculation : null, context?.prepared || null);
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null);
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
-    return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
+    const payeeTransition = division.code === 'DIV_13' ? statementPayeeTransition(directory, payee) : null;
+    return { ...buildStatement({ division, cycle, data: { ...data, ...(payeeTransition ? { payeeTransition } : {}) }, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
+  }
+  async function preview(input, division, context = null) {
+    const selected = await previewSingle(input, division, context);
+    const transition = selected.payeeTransition;
+    if (!transitionInCycle(transition, selected.cycle)) return selected;
+    const independent = selected.payee.type === 'operator';
+    const other = await previewSingle({ ...input, providerId: independent ? transition.providerId : transition.operatorId,
+      payeeType: independent ? 'provider' : 'operator', scheduleId: '' }, division, context);
+    return combineTransitionStatements(independent ? selected : other, independent ? other : selected, transition) || selected;
   }
   const runKey = (division, cycleId) => `${division.id}:${cycleId}`;
   const savedSelection = saved => saved.selection || { providerId: saved.payee?.id || saved.provider.id, payeeType: saved.payee?.type || 'provider', cycleId: saved.cycle.id };
   const sameSelection = (left, right) => !!left && !!right && left.providerId === right.providerId && left.payeeType === right.payeeType && (left.scheduleId || '') === (right.scheduleId || '');
   const runSummary = run => run ? { id: run.id, running: run.running, queued: run.queued, refreshing: run.force, kind: run.kind, phase: run.phase, startedAt: run.startedAt, completedAt: run.completedAt,
-    total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, currentPayee: run.currentPayee || null, errors: run.errors } : null;
+    total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, currentPayee: run.currentPayee || null,
+    ...(run.holidayResults ? { holidayResults: { ...run.holidayResults } } : {}), errors: run.errors } : null;
   const runStatus = run => run ? { ...runSummary(run), completed: run.completed || [] } : null;
   async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null, kind = 'source') {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
@@ -77,7 +89,8 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       if (force && previous.force && (!previous.selection || sameSelection(previous.selection, selection))) return previous;
     }
     const run = { id: randomUUID(), running: true, queued: !!previous?.running, force, selection, kind, startedAt: now().toISOString(), completedAt: null,
-      errors: [], total: 0, processed: 0, changed: 0, unchanged: 0, ready: 0, pending: 0, completed: previous?.completed || [] };
+      errors: [], total: 0, processed: 0, changed: 0, unchanged: 0, ready: 0, pending: 0,
+      ...(kind === 'holiday' ? { holidayResults: { reduced: 0, pending: 0 } } : {}), completed: previous?.completed || [] };
     runs.set(key, run);
     const calculate = async () => {
       try {
@@ -92,17 +105,21 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
             const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
             const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
+            await reconcileProviderHandovers(database, division, directory, now());
             const [library, revisions, holidayCalculation] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId)]);
             return { cycle, history, prepared, directory, library, revisions, holidayCalculation };
           });
         }
         const directory = context?.directory || await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
-        const payees = directoryPayees(directory, division).filter(row => {
+        const candidates = directoryPayees(directory, division).filter(row => {
           if (run.selection) return row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider');
-          if (kind === 'holiday') return row.type === 'provider' && (context.prepared ? context.prepared.serviceProviderIds.includes(row.id) : row.hasOperations);
+          if (kind === 'holiday') return context.prepared ? context.prepared.servicePayeeKeys.includes(`${row.type}:${row.id}`) : row.hasOperations;
           return row.hasOperations;
         });
+        const cycle = context?.cycle || (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
+        const payees = candidates.filter(row => row.type !== 'operator' || !candidates.some(other => other.type === 'provider'
+          && statementPayeeTransition(directory, row)?.providerId === other.id && transitionInCycle(statementPayeeTransition(directory, row), cycle)));
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
         const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.contentHash]));
@@ -114,7 +131,11 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
             const calculatePayee = () => preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division, context);
             const statement = await (kind === 'holiday' ? savedReads(calculatePayee) : calculatePayee());
             const saved = await database.saveStatement(statement, actor, now());
-            if (heads.get(`${payee.type}:${payee.id}`) === saved.contentHash) run.unchanged++; else run.changed++;
+            if (heads.get(`${saved.payee.type}:${saved.payee.id}`) === saved.contentHash) run.unchanged++; else run.changed++;
+            if (run.holidayResults) {
+              if (saved.weekly?.some(week => week.holiday?.excludedHours > 0)) run.holidayResults.reduced++;
+              if (saved.weekly?.some(week => week.holiday?.reason)) run.holidayResults.pending++;
+            }
             if (statementReadiness(saved).ready) run.ready++; else run.pending++;
           } catch (error) { run.errors.push({ payee: { id: payee.id, type: payee.type, name: payee.name }, message: calculationError(error, 'Source data could not be loaded. The previous VDP is retained.') }); }
           run.processed++;

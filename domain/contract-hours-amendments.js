@@ -54,6 +54,7 @@ export function amendedWeeklyHours(amendment, orion) {
 // Re-check under the project write lock, including weeks that previously used
 // Orion. A new amendment invalidates earlier previews/reviews, not their records.
 export function contractHoursAreCurrent(statement, revisions) {
+  if (statement.recipientSections?.length) return statement.recipientSections.every(section => contractHoursAreCurrent(section, revisions));
   const payee = statement.payee || { type: 'provider', id: statement.provider.id };
   if (statement.division.serviceType === 'uber' || payee.type !== 'provider') return true;
   return (statement.weekly || []).every(week =>

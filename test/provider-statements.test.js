@@ -53,6 +53,15 @@ test('unknown amounts, financial outages, refunds and toll expenses retain their
   assert.equal(duplicate.adjustments.length, 0);
 });
 
+test('independent statements exclude confirmed later-company adjustments while keeping mixed and unknown ownership pending', () => {
+  const payee = { type: 'operator', id: operatorId, name: 'Owner', sourceProviderIds: [providerId] };
+  const result = providerStatementData(sourceData(), null, financial([row(), row({ id: 'later-company', date: '2026-11-17' }),
+    row({ id: 'unknown', date: '2026-11-18' }), row({ id: 'mixed', periodStart: '2026-11-16', periodEnd: '2026-11-17' })]), payee);
+  assert.deepEqual(result.adjustments.map(row => row.id), ['bonus']);
+  assert.equal(result.financial.ownershipReview, 2);
+  assert.deepEqual(result.financial.ownershipRecords.map(row => row.id), ['unknown', 'mixed']);
+});
+
 test('non-working-day Orion adjustments use dated provider history and retain its provenance', () => {
   const data = { ...sourceData(), division: { _id: division.id, code: 'DIV_13' } };
   const input = { available: true, linksAvailable: true,

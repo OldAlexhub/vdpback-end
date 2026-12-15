@@ -11,9 +11,10 @@ import { contractStatus } from '../domain/profile-contracts.js';
 import { statementTerms } from '../domain/provider-statements.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
-import { payeeDirectory } from '../domain/payees.js';
+import { payeeDirectory, statementPayeeTransition, payeeOwnsFact } from '../domain/payees.js';
 import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
 import { createApp } from '../app.js';
+import { statementRecordMetadata } from '../db/project-statement-records.js';
 
 const id = number => number.toString(16).padStart(24, '0');
 const division = { id: id(1), code: 'DIV_13', serviceType: 'standard' }, operatorId = id(2), providerId = id(3);
@@ -39,6 +40,25 @@ function rawFixture() {
         assignment: { operator: operatorId, provider }, completedTrips: trips }] })) };
 }
 const candidates = raw => payeeDirectory(buildWarehouseSnapshot(raw, { from: '2026-10-01', to: '2026-12-04' })).providerHandovers;
+
+test('the warehouse transition connects the two names while keeping earlier and later service in their typed streams', async () => {
+  const raw = rawFixture(), period = { from: '2026-11-16', to: '2026-11-29' };
+  const directory = payeeDirectory(buildWarehouseSnapshot(raw, period));
+  const independent = directory.payees.find(row => row.type === 'operator'), provider = directory.payees.find(row => row.type === 'provider');
+  const transition = statementPayeeTransition(directory, independent);
+  assert.equal(transition.providerName, 'New Owner Company'); assert.equal(transition.effectiveFrom, '2026-11-23');
+  assert.deepEqual(statementPayeeTransition(directory, provider), transition);
+  assert.equal(statementPayeeTransition({ ...directory, providerHandovers: [...directory.providerHandovers, ...directory.providerHandovers] }, independent), null);
+  assert.deepEqual(JSON.parse(statementRecordMetadata({ id: 'fixture', division, provider, payee: independent,
+    cycle: { id: 'VDP-2026-11-16' }, payeeTransition: transition }).summaryJson).payeeTransition, transition);
+  assert.equal(directory.facts.filter(row => payeeOwnsFact(independent, row)).reduce((sum, row) => sum + row.completedTrips, 0), 3);
+  assert.equal(directory.facts.filter(row => payeeOwnsFact(provider, row)).reduce((sum, row) => sum + row.completedTrips, 0), 7);
+  const warehouse = createWarehouseService({ source: { loadSnapshot: async () => raw } });
+  const both = await warehouse.prepareStatementCycle(division.id, period);
+  assert.deepEqual(new Set(both.servicePayeeKeys), new Set([`operator:${operatorId}`, `provider:${providerId}`]));
+  const later = await warehouse.prepareStatementCycle(division.id, { from: '2026-11-23', to: '2026-11-29' }, period);
+  assert.deepEqual(later.servicePayeeKeys, [`provider:${providerId}`], 'Current provider work cannot also become independent-operator work.');
+});
 
 test('full-history detection distinguishes a new sole-operator company from existing providers, other identities and overlapping assignments', async () => {
   assert.deepEqual(candidates(rawFixture()), [{ ...handover, lastIndependentDate: '2026-11-22' }]);
@@ -81,9 +101,9 @@ test('carryover copies the dated individual terms once, including inactive TUI t
   assert.equal(calculationEngineView(library, division, { revisions: history, providerId, on: '2026-12-04' }).schedules[0].rates[0].amountCents, original[0].terms.rates[0].amountCents);
 });
 
-test('the first Contracting, report, profile, engine or statement read applies carryover consistently', async t => {
+test('the first Contracting, report, profile, engine, statement or holiday calculation applies carryover consistently', async t => {
   const endpoints = ['/contracting', '/directory', `/profiles/providers/${providerId}/contracts`,
-    `/calculation-engine?providerId=${providerId}`, '/statement-options', `/statements/preview?providerId=${providerId}&cycleId=VDP-2026-11-16`];
+    `/calculation-engine?providerId=${providerId}`, '/statement-options', `/statements/preview?providerId=${providerId}&cycleId=VDP-2026-11-16`, '/statement-holidays'];
   for (const endpoint of endpoints) await t.test(endpoint, async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'compass-handover-api-'));
     assert.equal(path.dirname(path.resolve(directory)), path.resolve(tmpdir()));
@@ -99,12 +119,32 @@ test('the first Contracting, report, profile, engine or statement read applies c
     const base = `http://127.0.0.1:${server.address().port}`, prefix = `/api/staff/divisions/${division.id}`;
     const login = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'tester', password: 'test-password', role: 'staff' }) });
     const headers = { Cookie: login.headers.get('set-cookie').split(';')[0] };
-    const response = await fetch(base + prefix + endpoint, { headers }); assert.equal(response.status, 200);
+    const holiday = endpoint === '/statement-holidays';
+    const response = await fetch(base + prefix + endpoint, holiday ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cycleId: 'VDP-2026-11-16', dates: ['2026-11-26'], expectedId: null }) } : { headers });
+    assert.equal(response.status, holiday ? 202 : 200);
     const value = await response.json();
+    if (holiday) {
+      let queue;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        queue = await (await fetch(base + prefix + '/statement-queue?cycleId=VDP-2026-11-16', { headers })).json();
+        if (!queue.run.running) break;
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      assert.equal(queue.run.running, false); assert.deepEqual(queue.run.errors, []);
+      assert.deepEqual(new Set(queue.rows.map(row => row.payee.type)), new Set(['provider']));
+      assert.equal(queue.rows.length, 1);
+      const combined = await database.getStatement(division.id, queue.rows[0].id);
+      assert.deepEqual(combined.recipientSections.map(row => row.summary.completedTrips), [3, 7]);
+      assert.ok(queue.rows.every(row => row.payeeTransition?.providerName === 'New Owner Company'));
+    }
     const history = await database.getCalculationRevisions(); assert.equal(history.length, 4);
     if (endpoint.includes('/preview?')) {
-      assert.equal(value.summary.completedTrips, 7);
-      assert.ok(value.calculation.lines.every(row => row.revisionId === history[2].id));
+      assert.deepEqual(value.recipientSections.map(row => row.summary.completedTrips), [3, 7]);
+      assert.equal(value.payeeTransition.providerName, 'New Owner Company');
+      assert.equal(value.payeeTransition.effectiveFrom, '2026-11-23');
+      assert.ok(value.recipientSections[1].calculation.lines.every(row => row.revisionId === history[2].id));
+      assert.ok(value.recipientSections[0].calculation.lines.every(row => row.revisionId === revisions[0].id));
     }
     const profile = await (await fetch(base + prefix + `/profiles/providers/${providerId}/contracts`, { headers })).json();
     assert.equal(profile.status.code, 'configured');

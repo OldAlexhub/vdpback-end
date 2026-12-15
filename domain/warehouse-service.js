@@ -98,10 +98,11 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       // Only one cycle's large inputs are held, for the lifetime of this run.
       // Do not memoize failed reads: each provider must retain its own failure.
       const once = loader => { let pending; return () => pending ||= loader().catch(error => { pending = null; throw error; }); };
+      const serviceFacts = prepared.data.facts.filter(hasReportedService);
       return { divisionId, period, historyPeriod, data: prepared.data, history: prepared.history,
         inputs: once(async () => await source.loadCalculationInputs?.(divisionId, period) || null),
         identities: once(async () => adjustmentIdentities(prepared.data, await source.loadAdjustmentLinks(prepared.data))),
-        serviceProviderIds: [...new Set(prepared.data.facts.filter(hasReportedService).map(row => row.providerId))] };
+        servicePayeeKeys: prepared.data.payees.filter(payee => serviceFacts.some(fact => payeeOwnsFact(payee, fact))).map(payee => `${payee.type}:${payee.id}`) };
     },
     async invoicing(divisionId, period) {
       const { data } = await snapshot(divisionId, period);

@@ -90,6 +90,9 @@ export function providerStatementData(data, providerId, financial = { status: 'u
       };
       if (payee.type === 'operator') {
         if (result.operatorId !== payee.id) continue;
+        // A confirmed later company owns its dated entries. They are neither
+        // independent-operator charges nor unresolved ownership on that section.
+        if (owner && dated.length && dated.every(fact => !payeeOwnsFact(payee, fact))) continue;
         if (!dated.length || !dated.every((fact) => payeeOwnsFact(payee, fact))) { unresolved(); continue; }
       } else {
         if (!owner) { unresolved(); continue; }

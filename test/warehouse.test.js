@@ -58,7 +58,7 @@ test('a prepared statement cycle shares large inputs once and produces identical
   }
   assert.equal(snapshots, before.snapshots, 'A slow cycle does not repeatedly rebuild the roster.');
   assert.equal(inputs - before.inputs, 1); assert.equal(identities - before.identities, 1);
-  assert.deepEqual(prepared.serviceProviderIds, [ids.provider]);
+  assert.deepEqual(prepared.servicePayeeKeys, [`provider:${ids.provider}`]);
   await assert.rejects(warehouse.statement(ids.other, ids.provider, period, period, [], null, [], holiday, prepared), /does not match/);
 });
 

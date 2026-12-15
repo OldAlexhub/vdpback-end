@@ -336,7 +336,7 @@ test('holiday preparation bypasses an in-flight live snapshot and reuses the sav
     const prepared = await Promise.race([sync.savedOnly(() => warehouse.prepareStatementCycle('division', period)), new Promise((_, reject) => {
       const timer = setTimeout(() => reject(new Error('Holiday preparation joined the live snapshot')), 1000); timer.unref();
     })]);
-    assert.deepEqual(prepared.serviceProviderIds, []);
+    assert.deepEqual(prepared.servicePayeeKeys, []);
   } finally { release(); await live; await sync.close(); }
 });
 

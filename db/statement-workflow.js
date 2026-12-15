@@ -91,6 +91,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         if (hoursChanged || holidaysChanged) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
+          ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
           readiness, review, hoursChanged, holidaysChanged, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,

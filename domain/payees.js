@@ -56,3 +56,15 @@ export function directoryPayees(directory, division) {
   // adapters without inventing historical operator ownership.
   return directory.payees || (directory.providers || []).filter((row) => !isIndependentGroup(row.name, division.code)).map((row) => ({ ...row, type: 'provider', key: `provider:${row.id}`, hasOperations: row.hasOperations ?? row.hasTripData }));
 }
+
+// Display the evidenced transition without merging typed accounting streams or
+// moving any trip, financial entry or contract target across its service date.
+export function statementPayeeTransition(directory, payee) {
+  const candidates = (directory.providerHandovers || []).filter(row => payee.type === 'operator'
+    ? row.operatorId === payee.id : row.providerId === payee.id);
+  if (candidates.length !== 1) return null;
+  const row = candidates[0], provider = directory.providers?.find(item => item.id === row.providerId);
+  if (!provider?.name || !row.operatorName || !row.effectiveFrom) return null;
+  return { operatorId: row.operatorId, operatorName: row.operatorName, providerId: row.providerId, providerName: provider.name,
+    effectiveFrom: row.effectiveFrom, lastIndependentDate: row.lastIndependentDate || null, rule: 'sole_operator_new_provider' };
+}

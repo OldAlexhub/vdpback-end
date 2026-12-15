@@ -4,7 +4,8 @@ import { mergeIntervals, scheduledInstant } from './tui-hours.js';
 
 export const HOLIDAY_POLICY = 'scheduled_share_keep_worked_v1';
 export const currentHolidayCalculation = (rows, divisionId, cycleId) => (rows || []).filter(row => row.divisionId === divisionId && row.cycleId === cycleId).at(-1) || null;
-export const holidaysAreCurrent = (statement, rows) => statement.payee?.type === 'operator' || (statement.holidayCalculation?.id || null) === (currentHolidayCalculation(rows, statement.division.id, statement.cycle.id)?.id || null);
+export const holidaysAreCurrent = (statement, rows) => (statement.holidayCalculation?.id || null) === (currentHolidayCalculation(rows, statement.division.id, statement.cycle.id)?.id || null)
+  && (!statement.recipientSections || statement.recipientSections.every(section => holidaysAreCurrent(section, rows)));
 
 export function createHolidayCalculation(rows, division, cycle, input, actor, now) {
   if (division.code !== 'DIV_13') throw new StatementError('Holiday calculation is available for Division 13.');

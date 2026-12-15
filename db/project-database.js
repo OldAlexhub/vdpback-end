@@ -162,6 +162,8 @@ export function createProjectDatabase(storage) {
     },
     async saveStatement(statement, actor, now = new Date()) {
       let saved;
+      const scopes = (statement.recipientSections || [statement]).map(section => ({ divisionId: statement.division.id, cycleId: statement.cycle.id,
+        payeeType: section.payee?.type || 'provider', payeeId: section.payee?.id || section.provider.id }));
       await updateData((current) => {
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
         if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
@@ -170,27 +172,33 @@ export function createProjectDatabase(storage) {
         if (statement.financial?.status === 'unavailable' && stream.some(row => row.financial?.status === 'available')) throw new StatementError('Financial adjustments could not be verified. Please retry; the previous VDP is retained.', 503);
         const released = new Set((current.statementReleases || []).map(row => row.statementId));
         const drafts = stream.filter(row => !released.has(row.id));
+        const joinedDrafts = statement.recipientSections ? statements.filter(row => !released.has(row.id)
+          && row.division.id === statement.division.id && row.cycle.id === statement.cycle.id && statementStream(row) !== statementStream(statement)
+          && statement.recipientSections.some(section => statementStream(section) === statementStream(row))) : [];
+        if (statement.financial?.status === 'unavailable' && joinedDrafts.some(row => row.financial?.status === 'available')) throw new StatementError('Financial adjustments could not be verified. Please retry; the previous VDP is retained.', 503);
         const head = current.statementHeads?.find(row => row.stream === statementStream(statement));
         const draft = drafts.find(row => row.id === head?.statementId) || drafts.at(-1);
         const existing = stream.find(row => row.id === head?.statementId && row.contentHash === statement.contentHash)
           || (draft?.contentHash === statement.contentHash ? draft : null);
         const key = statementStream(statement), archive = current.statementTollEvidence || [];
-        const evidence = statementTollEvidence([{ tollEvidence: archive.find(row => row.id === key)?.records || [] }, ...stream]);
+        const evidence = statementTollEvidence([{ tollEvidence: archive.find(row => row.id === key)?.records || [] }, ...stream, ...joinedDrafts]);
         saved = existing || { ...structuredClone(statement), id: draft?.id || randomUUID(), version: Math.max(0, ...stream.map(row => row.version || 0)) + 1,
           createdAt: draft?.createdAt || now.toISOString(), createdBy: draft?.createdBy || { id: actor.id, name: actor.displayName || actor.username },
           updatedAt: now.toISOString(), updatedBy: { id: actor.id, name: actor.displayName || actor.username } };
         const heads = current.statementHeads || [];
-        if (existing && drafts.every(row => row.id === saved.id) && isDeepStrictEqual(existing, saved) && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
-        const removed = new Set(drafts.map(row => row.id));
+        if (existing && !joinedDrafts.length && drafts.every(row => row.id === saved.id) && isDeepStrictEqual(existing, saved) && heads.some(row => row.stream === key && row.statementId === saved.id)) return current;
+        const removed = new Set([...drafts, ...joinedDrafts].map(row => row.id));
+        const joinedEvidence = joinedDrafts.map(row => ({ id: statementStream(row), records: statementTollEvidence([
+          { tollEvidence: archive.find(item => item.id === statementStream(row))?.records || [] }, row]) }));
         const invalidations = (current.statementReviews || []).filter(row => removed.has(row.statementId)
           && (row.statementId !== saved.id || row.contentHash !== saved.contentHash)
           && !(current.statementReviewInvalidations || []).some(item => item.reviewId === row.id)).map(row => ({ reviewId: row.id, at: now.toISOString(), reason: 'Draft recalculated', contentHash: saved.contentHash }));
         return { ...current, statements: [...statements.filter(row => !removed.has(row.id) && row.id !== saved.id), saved],
-          ...(evidence.length ? { statementTollEvidence: [...archive.filter(row => row.id !== key), { id: key, records: evidence }] } : {}),
+          ...(evidence.length || joinedEvidence.length ? { statementTollEvidence: [...archive.filter(row => row.id !== key && !joinedEvidence.some(item => item.id === row.id)), ...joinedEvidence,
+            ...(evidence.length ? [{ id: key, records: evidence }] : [])] } : {}),
           ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
-          statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
-        payeeType: statement.payee?.type || 'provider', payeeId: statement.payee?.id || statement.provider.id });
+          statementHeads: [...heads.filter(row => row.stream !== key && !removed.has(row.statementId)), { stream: key, statementId: saved.id }] };
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations'], scopes.length === 1 ? scopes[0] : { any: scopes });
       return structuredClone(saved);
     },
     async getCalculationRevisions() {

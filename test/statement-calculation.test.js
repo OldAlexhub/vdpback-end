@@ -289,6 +289,32 @@ test('independent operators retain their dated personal target without receiving
   assert.ok(!result.calculation.gaps.some(row => row.code === 'orion_contract_hours'));
 });
 
+test('independent holiday hours reduce only the operator target and removing holidays restores it', () => {
+  const payee = { type: 'operator', id: operatorId, sourceProviderIds: [providerId] };
+  const dates = ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26'];
+  const facts = dates.map((date, index) => fact({ id: date, date, route: '301', completedTrips: 1, attendance: {
+    scheduledStartTime: '05:30', scheduledEndTime: '17:00', actualStartAt: `${date}T11:30:00Z`,
+    actualEndAt: `${date}T${index === 3 ? '12:54' : '23:00'}:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } }));
+  const snapshot = { division: { _id: 'division', type: 'standard', code: 'DIV_13', timezone: 'America/Chicago' }, period,
+    providers: [{ id: providerId, name: 'BIG STAR-13' }], operators: [{ id: operatorId, name: 'Operator' }], facts, events: [], scheduledDuties: [] };
+  const data = providerStatementData(snapshot, providerId, { status: 'available', operators: [] }, payee);
+  const contract = term('div13-provider', { scope: 'operator', contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago',
+    routes: [{ route: '301', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '05:30', end: '17:00' }] } });
+  const inputs = { ...masterInput(), orionCommitments: orionHistory(800) };
+  const before = calculateStatement(data, snapshot, inputs, [contract]);
+  const holidayCalculation = { id: 'holiday', dates: ['2026-11-26', '2026-11-27'] };
+  const after = calculateStatement(data, snapshot, { ...inputs, holidayCalculation }, [contract]);
+  const week = after.weekly.find(row => row.from === '2026-11-23');
+  assert.equal(week.holiday.originalHours, 57.5); assert.equal(week.holiday.excludedHours, 23);
+  assert.equal(week.contractedHours, 34.5); assert.equal(week.tui.hours, 35.9); assert.equal(week.attainment, 1);
+  assert.equal(week.commitment.source, 'contract'); assert.deepEqual(after.holidayCalculation, holidayCalculation);
+  assert.equal(after.summary.completedTrips, before.summary.completedTrips);
+  assert.equal(after.calculation.estimatedCoreCents, before.calculation.estimatedCoreCents);
+  const removed = calculateStatement(data, snapshot, { ...inputs, holidayCalculation: { id: 'removed', dates: [] } }, [contract]);
+  assert.equal(removed.weekly[1].contractedHours, 57.5); assert.equal(removed.weekly[1].tui.hours, 35.9);
+  assert.equal(removed.weekly[1].holiday, undefined);
+});
+
 test('a recorded hours amendment applies from its exact Monday, overrides stale Orion and preserves weekly TUI calculations', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });

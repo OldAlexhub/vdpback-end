@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 
-export const STATEMENT_SUMMARY_VERSION = 5;
+export const STATEMENT_SUMMARY_VERSION = 7;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -14,6 +14,10 @@ export function statementRecordMetadata(statement) {
   const { id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, calculation } = statement;
   const summaryJson = JSON.stringify({ id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, holidayCalculation: statement.holidayCalculation ? { id: statement.holidayCalculation.id } : null, hasStatementData: hasStatementData(statement),
     hasStatementService: hasStatementService(statement),
+    ...(statement.payeeTransition ? { payeeTransition: statement.payeeTransition } : {}),
+    ...(statement.recipientSections ? { recipientSections: statement.recipientSections.map(section => ({ division: section.division, cycle: section.cycle, payee: section.payee,
+      holidayCalculation: section.holidayCalculation ? { id: section.holidayCalculation.id } : null,
+      weekly: (section.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })) })) } : {}),
     weekly: (statement.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })),
     ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {

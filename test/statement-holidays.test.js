@@ -35,8 +35,12 @@ test('holiday revisions are scoped, auditable, removable and protected from stal
   assert.throws(() => createHolidayCalculation([], division, cycle, { ...input, dates: ['2026-12-25'] }, actor, now), /within/);
   const fixed = { division, cycle, holidayCalculation: first };
   assert.equal(holidaysAreCurrent(fixed, [first]), true);
+  const independent = { division, cycle, payee: { type: 'operator', id: 'operator' } };
+  assert.equal(holidaysAreCurrent(independent, [first]), false);
+  assert.equal(holidaysAreCurrent({ ...independent, holidayCalculation: first }, [first]), true);
   const removed = createHolidayCalculation([first], division, cycle, { ...input, dates: [], expectedId: first.id }, actor, now);
   assert.equal(removed.previousId, first.id); assert.deepEqual(removed.dates, []);
   assert.equal(holidaysAreCurrent(fixed, [first, removed]), false);
+  assert.equal(holidaysAreCurrent({ ...independent, holidayCalculation: first }, [first, removed]), false);
   assert.equal(holidaysAreCurrent({ division: { id: 'other' }, cycle }, [first]), true);
 });
