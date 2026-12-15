@@ -1,10 +1,35 @@
 import sql from 'mssql';
 import { createReadOnlySqlConnections } from './source-sql.js';
+import { auditTollImports } from './source-toll-audit.js';
 
 // A separate, SELECT-only facade for the existing SQL warehouse. Credentials,
 // tokens and connection pools never leave this module. No source writes.
 export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = sql }) {
   return Object.freeze({
+    async auditTollImports(selection) {
+      const catalogs = await this.inspectTollSources();
+      const connections = createReadOnlySqlConnections({ env, fetchImpl, sqlModule, appName: 'CompassFinance-read-only-toll-import-audit' });
+      try { return await auditTollImports(await connections.get(), sqlModule, catalogs, selection); }
+      finally { await connections.close(); }
+    },
+    // Explicit read-only diagnostics, never part of routine synchronization.
+    async inspectTollSources() {
+      const connections = createReadOnlySqlConnections({ env, fetchImpl, sqlModule, appName: 'CompassFinance-read-only-toll-catalog' });
+      try {
+        const pool = await connections.get(), catalogs = [];
+        for (const catalog of ['INFORMATION_SCHEMA.COLUMNS', 'DWH_LH.INFORMATION_SCHEMA.COLUMNS']) {
+          const request = pool.request();
+          const terms = ['toll', 'sunpass', 'fastrak', 'fastrack', 'ntta', 'txtag', 'ezpass', 'ez_pass', 'ctrma', 'bancpass'];
+          const filters = terms.map((term, index) => { request.input(`term${index}`, sqlModule.VarChar(32), `%${term}%`); return `TABLE_NAME LIKE @term${index} OR TABLE_SCHEMA LIKE @term${index}`; });
+          const rows = (await request.query(`SELECT TOP (4000) TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM ${catalog}
+            WHERE (${filters.join(' OR ')} OR COLUMN_NAME LIKE '%toll%' OR COLUMN_NAME IN ('fleet_match_status','is_within_start_end_time','transaction_number'))
+            ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION`)).recordset;
+          if (rows.length >= 4000) throw new Error('Toll catalog exceeds the diagnostic limit.');
+          catalogs.push({ catalog, rows });
+        }
+        return catalogs;
+      } finally { await connections.close(); }
+    },
     async load({ operatorIds, vehicleIds, period, uberDriverIds = [], divisionCode, vehicleCodes = [], vehiclePlates = [], includeLeaseReferences = false, leaseProviderIds = [], leaseOperatorIds = [], includeLeaseCharges = false, includeSunpassCoverage = false, retainedTransactionIds = [] }) {
       const connections = createReadOnlySqlConnections({ env, fetchImpl, sqlModule, appName: 'CompassFinance-read-only-adjustments' });
       try {

@@ -20,6 +20,7 @@ import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { originPolicy, untrustedCrossSite } from './auth/request-origin.js';
 import { loginThrottle } from './auth/login-throttle.js';
 import { SOURCE_RECORD_ENCODING } from './db/source-record-codec.js';
+import { scopedDivisionDirectory } from './domain/workspace-scope.js';
 
 const legacySessionName = 'compass_finance.sid';
 const sessionAction = (request, action) => new Promise((resolve, reject) => {
@@ -32,7 +33,8 @@ function requireStaff(request, response, next) {
   next();
 }
 
-export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, sourceSync, pivitRecollection, now = () => new Date() }) {
+export function createApp({ database, sessionSecret, sessionStore, production = false, allowedOrigins = [], divisionDirectory, warehouse, contractHours, fuelPrices, introVideo, sourceSync, pivitRecollection, enabledDivisionCodes = null, now = () => new Date() }) {
+  if (enabledDivisionCodes) divisionDirectory = scopedDivisionDirectory(divisionDirectory, enabledDivisionCodes);
   if (!sessionSecret || sessionSecret.length < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 characters.');
   }
@@ -79,7 +81,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
         }
         request.session.user = publicUser(current);
       }
-      const path = request.originalUrl.split('?')[0];
+      const path = request.originalUrl.split('?')[0].toLowerCase();
       if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && untrustedCrossSite(request)) return response.status(403).json({ message: 'Save changes from Compass Finance.' });
       if (!['GET', 'HEAD'].includes(request.method) && (/^\/api\/(auth\/change-password|staff\/(users|settings))/.test(path) || /\/providers\/[^/]+\/account$/.test(path)) && !request.is('application/json')) return response.status(400).json({ message: 'Send account changes as JSON.' });
       if (request.session.user?.mustChangePassword && !['/api/auth/session', '/api/auth/logout', '/api/auth/change-password', '/api/auth/login', '/api/health'].includes(path) && !path.startsWith('/api/contract-sign/')) return response.status(403).json({ message: 'Change your temporary password before continuing.', code: 'password_change_required' });
@@ -91,6 +93,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
         if (permission === null || (permission.length && !permission.some((value) => can(user, value)))) return response.status(403).json({ message: 'Your account does not have permission for this action.' });
         const division = path.match(/^\/api\/staff\/divisions\/([^/]+)/)?.[1];
         if (division && !divisionAllowed(user, decodeURIComponent(division).toLowerCase())) return response.status(403).json({ message: 'This division is outside your assigned access.' });
+        if (division && enabledDivisionCodes && !(await divisionDirectory.listDivisions()).some(row => row.id === decodeURIComponent(division).toLowerCase())) return response.status(404).json({ message: 'This division is currently paused in Finance.' });
       }
       if (path.startsWith('/api/provider/')) {
         if (!request.session.user) return response.status(401).json({ message: 'Please sign in.' });
@@ -369,7 +372,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   app.get('/api/staff/divisions/:divisionId/operators/:recordId/adjustments', requireStaff, warehouseRead('adjustments'));
 
   registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now });
-  registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo });
+  registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo, enabledDivisionCodes });
   app.use('/api', (request, response) => response.status(404).json({ message: 'API route not found.' }));
   app.use((error, request, response, next) => {
     if (response.headersSent) return next(error);

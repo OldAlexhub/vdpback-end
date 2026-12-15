@@ -6,6 +6,53 @@ import { createSourceSync, SOURCE_SYNC_INTERVAL_MS } from '../domain/source-sync
 import { createWarehouseSource } from '../db/source-warehouse.js';
 import { sqlSourceNamespace } from '../db/source-sql.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
+import { divisionFeedFilter } from '../domain/workspace-scope.js';
+
+test('scoped reconciliation leaves paused and unscoped orphan feeds unchanged across restart, and refreshes active dependencies once', async () => {
+  const fixture = fixtureStore(), store = await fixture.store;
+  const divisions = [{ id: 'division13', code: 'DIV_13' }];
+  let amount = 10, fail = false, calls = [], completed = 0, calculations = 0;
+  function readers(sync) {
+    const raw = sync.reader('identity-input', async query => {
+      calls.push(query.owner);
+      if (fail && query.owner === 'active') throw new Error('source unavailable');
+      return [{ id: query.owner, amount }];
+    });
+    const report = sync.reader('report', async ([divisionId]) => { calculations++; return { total: (await raw({ owner: divisionId === 'division13' ? 'active' : 'paused' }))[0].amount }; }, { materialized: true });
+    const finance = sync.reader('finance:load', async ([query]) => { calls.push(query.divisionCode); return [{ amount }]; });
+    return { raw, report, finance };
+  }
+  const first = createSourceSync({ store }), initial = readers(first);
+  await initial.report(['division13', { from: '2026-11-16' }]);
+  await initial.report(['division6', { from: '2026-11-16' }]);
+  await initial.raw({ owner: 'orphan' });
+  await initial.finance([{ divisionCode: 'DIV_13' }]);
+  await initial.finance([{ divisionCode: 'DIV_6' }]);
+  await first.close();
+  const original = await store.listFeeds(), originalRecords = structuredClone(fixture.tables.get('compass_finance_source_records'));
+  const inactive = original.filter(feed => /paused|orphan|division6|DIV_6/.test(feed.query));
+  calls = []; amount = 20;
+  const sync = createSourceSync({ store, reconcileFilter: async () => divisionFeedFilter(divisions), onReconciled: async () => { completed++; } });
+  const current = readers(sync);
+  let status = await sync.run();
+  assert.equal(status.failed, 0); assert.equal(completed, 1);
+  assert.deepEqual(calls.sort(), ['DIV_13', 'active']);
+  assert.equal((await current.report(['division13', { from: '2026-11-16' }])).total, 20);
+  assert.equal((await current.report(['division6', { from: '2026-11-16' }])).total, 10);
+  for (const feed of inactive) assert.deepEqual(await store.getFeed(feed._id), feed);
+  for (const [id, record] of originalRecords) assert.deepEqual(fixture.tables.get('compass_finance_source_records').get(id), record);
+  const previousCalculations = calculations;
+  await sync.run(); assert.equal(calculations, previousCalculations);
+  fail = true; calls = [];
+  status = await sync.run();
+  assert.ok(status.failed > 0); assert.equal(completed, 2);
+  assert.equal((await current.report(['division13', { from: '2026-11-16' }])).total, 20);
+  assert.ok(!calls.some(call => ['paused', 'orphan', 'DIV_6'].includes(call)));
+  fail = false; divisions.push({ id: 'division6', code: 'DIV_6' });
+  await sync.run();
+  assert.equal((await current.report(['division6', { from: '2026-11-16' }])).total, 20);
+  await sync.close();
+});
 
 test('stored-only recalculation never starts or waits for a source read, including swallowed optional failures', async () => {
   const { store: opening } = fixtureStore(), store = await opening;

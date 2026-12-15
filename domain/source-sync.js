@@ -5,8 +5,9 @@ import { reconciliationSchedule, reconciliationWindow, RECONCILIATION_RETRY_MS }
 
 export const SOURCE_SYNC_INTERVAL_MS = 60 * 1000; // Scheduler checks, not source reads.
 const consumedHash = Symbol('source-result-hash');
-export function createSourceSync({ store, clock = Date.now, onChanged = () => {}, onReconciled = async () => {} }) {
+export function createSourceSync({ store, clock = Date.now, onChanged = () => {}, onReconciled = async () => {}, reconcileFilter = null }) {
   const loaders = new Map(), lanes = new Map(), pending = new Map(), refreshing = new Map(), cache = new Map();
+  const readers = new Map();
   const derived = new Set(), dependencies = new AsyncLocalStorage(), refreshAllowed = new Map();
   const freshReads = new AsyncLocalStorage();
   const savedReads = new AsyncLocalStorage();
@@ -41,6 +42,7 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     const consumed = new Map();
     const result = await dependencies.run(consumed, () => loaders.get(namespace)(query));
     if (derived.has(namespace) && result?.refreshComplete === false) throw new Error('The report sources could not all be verified. Previous results were retained.');
+    if (derived.has(namespace) && freshReads.getStore()?.failures?.size) throw new Error('A source check failed. Previous reports were retained.');
     for (const [dependency, hash] of consumed) if ((await store.getFeed(dependency))?.hash !== hash) throw new Error('Source data changed during calculation. Please retry.');
     const packed = packSourceResult(namespace + (query.collection ? `:${query.collection}` : ''), result);
     const saved = await store.publish({ _id: id, namespace, query: encodeSourceValue(query), checkedAt: new Date(clock()).toISOString(),
@@ -84,14 +86,19 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
         } catch { savedScope.failed = true; throw savedUnavailable(); }
       }
       const fresh = freshReads.getStore();
+      if (fresh?.failures?.has(id)) throw fresh.failures.get(id);
       if (fresh && !fresh.checked.has(id)) {
         if (!fresh.reads.has(id)) fresh.reads.set(id, (async () => {
           try {
             // Concurrent live views share an actual source check. A saved-data
             // read is never allowed to satisfy an explicit freshness check.
             const next = await refreshFeed(namespace, query, id);
+            if (fresh.stats) { fresh.stats.checked++; fresh.stats.changed += Number(next.changed); fresh.stats.newVersions += next.inserted || 0; }
             fresh.changed ||= next.changed; fresh.checked.add(id); return next;
-          } catch (error) { await store.failure(id); throw error; }
+          } catch (error) {
+            if (fresh.stats) { fresh.stats.checked++; fresh.stats.failed++; fresh.failures.set(id, error); }
+            await store.failure(id); throw error;
+          }
           finally { fresh.reads.delete(id); }
         })());
         return fresh.reads.get(id);
@@ -105,17 +112,61 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
       })().finally(() => pending.delete(id)));
       return pending.get(id);
     };
-    return async query => {
+    const resultReader = async query => {
       const { result, hash } = await read(query), capture = dependencies.getStore();
       if (capture) capture.set(sourceHash(`${namespace}:${encodeSourceValue(query)}`), hash);
       if (materialized && result && typeof result === 'object') Object.defineProperty(result, consumedHash, { value: hash, configurable: true });
       return result;
     };
+    readers.set(namespace, resultReader);
+    return resultReader;
   }
   function wrap(namespace, source, methods, options) {
     const result = { ...source };
     for (const method of methods) { const read = reader(`${namespace}:${method}`, args => source[method](...args), options); result[method] = (...args) => read(args); }
     return result;
+  }
+  async function reconcileActive(status) {
+    const scope = { reads: new Map(), checked: new Set(), changed: false, failures: new Map(), stats: status };
+    await freshReads.run(scope, async () => {
+      // Resolve the enabled canonical directory first. Never sweep old orphan
+      // feeds: their query may contain only an operator or registration ID.
+      const include = await reconcileFilter();
+      const feeds = await store.listFeeds(), byId = new Map(feeds.map(feed => [feed._id, feed]));
+      const selected = new Map(), visited = new Set();
+      const visit = feed => {
+        if (!feed || visited.has(feed._id) || !loaders.has(feed.namespace)) return;
+        if (!refreshAllowed.get(feed.namespace)(decodeSourceValue(feed.query))) return;
+        visited.add(feed._id);
+        for (const id of Object.keys(feed.dependencies || {})) visit(byId.get(id));
+        selected.set(feed._id, feed);
+      };
+      for (const feed of feeds) if (include(decodeSourceValue(feed.query))) visit(feed);
+      for (const materialized of [false, true]) {
+        if (materialized && status.failed) break;
+        for (const feed of selected.values()) {
+          if (stopped) return;
+          if (derived.has(feed.namespace) !== materialized) continue;
+          const previousFailures = status.failed;
+          try {
+            const inputs = Object.entries(feed.dependencies || {});
+            let changed = !materialized || !inputs.length;
+            for (const [id, hash] of inputs) if ((await store.getFeed(id))?.hash !== hash) { changed = true; break; }
+            const read = () => readers.get(feed.namespace)(decodeSourceValue(feed.query));
+            if (changed) await read();
+            else {
+              // Verified unchanged inputs reuse the persisted calculation,
+              // including when the current-report callback requests it again.
+              await freshReads.run(null, read);
+              scope.checked.add(feed._id);
+            }
+          }
+          catch { if (status.failed === previousFailures) { status.failed++; await store.failure(feed._id); } }
+          await new Promise(resolve => setImmediate(resolve));
+        }
+      }
+      if (!status.failed && !stopped) await onReconciled();
+    });
   }
   async function run() {
     if (running) return running;
@@ -127,36 +178,40 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
         checked: 0, changed: 0, newVersions: 0, failed: 0 };
       await store.saveStatus(status);
       try {
-        const feeds = await store.listFeeds();
-        for (const feed of feeds.filter(feed => !derived.has(feed.namespace))) {
-          if (stopped) break;
-          if (!loaders.has(feed.namespace)) continue;
-          if (!refreshAllowed.get(feed.namespace)(decodeSourceValue(feed.query))) continue;
-          try {
-            const next = await refreshFeed(feed.namespace, decodeSourceValue(feed.query), feed._id);
-            status.changed += Number(next.changed); status.newVersions += next.inserted;
-          } catch { status.failed++; await store.failure(feed._id); }
-          status.checked++;
-          // Yield between feeds so interactive requests retain event-loop time.
-          await new Promise(resolve => setImmediate(resolve));
-        }
-        if (status.changed) { epoch++; onChanged(); }
-        // Keep the last completed calculations when any source check failed.
-        if (!status.failed && !stopped) {
-          for (const feed of feeds.filter(feed => derived.has(feed.namespace))) {
+        if (reconcileFilter) {
+          try { await reconcileActive(status); } catch { if (!status.failed) status.failed++; }
+        } else {
+          const feeds = await store.listFeeds();
+          for (const feed of feeds.filter(feed => !derived.has(feed.namespace))) {
             if (stopped) break;
+            if (!loaders.has(feed.namespace)) continue;
+            if (!refreshAllowed.get(feed.namespace)(decodeSourceValue(feed.query))) continue;
             try {
-              const inputs = Object.entries(feed.dependencies || {});
-              let changed = !inputs.length;
-              for (const [id, hash] of inputs) if ((await store.getFeed(id))?.hash !== hash) { changed = true; break; }
-              if (changed) {
-                const next = await refreshFeed(feed.namespace, decodeSourceValue(feed.query), feed._id);
-                status.changed += Number(next.changed); status.newVersions += next.inserted;
-              }
+              const next = await refreshFeed(feed.namespace, decodeSourceValue(feed.query), feed._id);
+              status.changed += Number(next.changed); status.newVersions += next.inserted;
             } catch { status.failed++; await store.failure(feed._id); }
+            status.checked++;
+            // Yield between feeds so interactive requests retain event-loop time.
+            await new Promise(resolve => setImmediate(resolve));
           }
+          if (status.changed) { epoch++; onChanged(); }
+          // Keep the last completed calculations when any source check failed.
           if (!status.failed && !stopped) {
-            try { await onReconciled(); } catch { status.failed++; }
+            for (const feed of feeds.filter(feed => derived.has(feed.namespace))) {
+              if (stopped) break;
+              try {
+                const inputs = Object.entries(feed.dependencies || {});
+                let changed = !inputs.length;
+                for (const [id, hash] of inputs) if ((await store.getFeed(id))?.hash !== hash) { changed = true; break; }
+                if (changed) {
+                  const next = await refreshFeed(feed.namespace, decodeSourceValue(feed.query), feed._id);
+                  status.changed += Number(next.changed); status.newVersions += next.inserted;
+                }
+              } catch { status.failed++; await store.failure(feed._id); }
+            }
+            if (!status.failed && !stopped) {
+              try { await onReconciled(); } catch { status.failed++; }
+            }
           }
         }
         if (!status.failed && !stopped) { status.lastSuccessAt = new Date(clock()).toISOString(); status.lastReconciledSlot = slot; }

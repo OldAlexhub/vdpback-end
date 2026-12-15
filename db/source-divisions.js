@@ -10,6 +10,7 @@ const cleanText = (value) => typeof value === 'string' ? value.trim() : '';
 export function createDivisionDirectory({
   uri,
   databaseName,
+  divisionCodes = null,
   createClient = (connectionString, options) => new mongoose.mongo.MongoClient(connectionString, options),
 }) {
   let client;
@@ -26,7 +27,7 @@ export function createDivisionDirectory({
         connectTimeoutMS: 8000,
         socketTimeoutMS: 10000,
       });
-      const documents = await client.db(databaseName).collection('divisions').find({}, {
+      const documents = await client.db(databaseName).collection('divisions').find(divisionCodes ? { code: { $in: divisionCodes } } : {}, {
         projection,
         maxTimeMS: 5000,
       }).toArray();

@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDivisionDirectory } from '../db/source-divisions.js';
 
+test('the focused directory filters at the source before records are persisted', async () => {
+  let seen;
+  const directory = createDivisionDirectory({ uri: 'mongodb://unused.example', databaseName: 'source', divisionCodes: ['DIV_13'],
+    createClient: () => ({ db: () => ({ collection: () => ({ find: filter => {
+      seen = filter;
+      return { toArray: async () => [{ _id: 'thirteen', code: 'DIV_13', name: 'Austin' }] };
+    } }) }) }) });
+  assert.equal((await directory.listDivisions())[0].code, 'DIV_13');
+  assert.deepEqual(seen, { code: { $in: ['DIV_13'] } });
+});
+
 test('the source facade only reads projected divisions and sees additions on the next read', async () => {
   let documents = [
     { _id: 'ten', code: 'DIV_10', name: 'Division 10', type: 'standard', timezone: 'America/Los_Angeles', active: true, privateField: 'not-for-the-client' },

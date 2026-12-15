@@ -29,11 +29,13 @@ const assertCurrent = (data, statement) => {
   }
 };
 const getStatement = (data, divisionId, id) => (data.statements || []).find(row => row.id === id && row.division.id === divisionId) || fail('Statement not found.', 404);
-const autoApprovals = (data, now) => {
+const autoApprovals = (data, now, enabledDivisionCodes, divisionIds = null) => {
   const date = currentCalendarDate(now), additions = [];
   for (const release of data.statementReleases || []) {
+    if (divisionIds && !divisionIds.includes(release.divisionId)) continue;
     if (releaseFor(data, release.stream)?.id !== release.id || approvalFor(data, release.id) || recallFor(data, release.id)) continue;
     const statement = getStatement(data, release.divisionId, release.statementId);
+    if (enabledDivisionCodes && !enabledDivisionCodes.includes(statement.division.code)) continue;
     // A date is inclusive through the end of the day in Finance's calendar.
     // Open conversations deliberately do not defer automatic approval.
     if (statement.cycle.submissionCloseDate < date) additions.push({ id: randomUUID(), releaseId: release.id, method: 'automatic', at: now.toISOString(), deadline: statement.cycle.submissionCloseDate, timezone: 'America/New_York' });
@@ -41,16 +43,16 @@ const autoApprovals = (data, now) => {
   return additions.length ? { ...data, statementApprovals: [...(data.statementApprovals || []), ...additions] } : data;
 };
 const cleanText = (value, max, label) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : fail(`Enter ${label} up to ${max} characters.`);
-const pendingReleaseIds = data => {
+const pendingReleaseIds = (data, divisionIds = null) => {
   const latest = new Map((data.statementReleases || []).map(row => [row.stream, row]));
   const approved = new Set((data.statementApprovals || []).map(row => row.releaseId));
-  return [...latest.values()].filter(row => !approved.has(row.id) && !recallFor(data, row.id)).map(row => row.statementId);
+  return [...latest.values()].filter(row => (!divisionIds || divisionIds.includes(row.divisionId)) && !approved.has(row.id) && !recallFor(data, row.id)).map(row => row.statementId);
 };
 const releaseScope = (releaseId, links) => data => ({ ids: (data.statementReleases || [])
   .filter(row => (!releaseId || row.id === releaseId) && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId)).map(row => row.statementId) });
 export const STATEMENT_ASPECTS = ['Service', 'TUI / incentives', 'Fuel', 'Leases', 'Adjustments / tolls', 'Other'];
 
-export function statementWorkflow(read, update, readApprovalState = read) {
+export function statementWorkflow(read, update, readApprovalState = read, { enabledDivisionCodes = null } = {}) {
   async function reviewScope(divisionId, ids) {
     // IDs refer to immutable snapshots. Resolve their streams first, then read
     // every version and the current heads again under the project write lock.
@@ -71,7 +73,16 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     async autoApproveStatements(now = new Date()) {
       const state = await readApprovalState();
       if (!(state.statementReleases || []).some(release => !approvalFor(state, release.id) && !recallFor(state, release.id) && releaseFor(state, release.stream)?.id === release.id)) return;
-      await update(data => autoApprovals(data, now), data => ({ ids: pendingReleaseIds(data) }));
+      let divisionIds = null;
+      if (enabledDivisionCodes) {
+        // Do not load every paused statement body on the minute timer. Resolve
+        // enabled division IDs from compact stored summaries before the write.
+        const pendingIds = pendingReleaseIds(state), pendingSet = new Set(pendingIds);
+        const pending = await read({ ids: pendingIds }, { summary: true });
+        divisionIds = [...new Set((pending.statements || []).filter(row => pendingSet.has(row.id) && enabledDivisionCodes.includes(row.division.code)).map(row => row.division.id))];
+        if (!divisionIds.length) return;
+      }
+      await update(data => autoApprovals(data, now, enabledDivisionCodes, divisionIds), data => ({ ids: pendingReleaseIds(data, divisionIds) }));
     },
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
@@ -135,7 +146,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
             at: now.toISOString(), by: who(actor), supersedesId: previous?.id || null };
           additions.push(release); return release;
         });
-        return autoApprovals(additions.length ? { ...data, statementReleases: [...(data.statementReleases || []), ...additions] } : data, now);
+        return autoApprovals(additions.length ? { ...data, statementReleases: [...(data.statementReleases || []), ...additions] } : data, now, enabledDivisionCodes);
       }, scope); return structuredClone(results);
     },
     async recallStatement(divisionId, releaseId, actor, now = new Date()) {
@@ -169,7 +180,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     async approveStatement(releaseId, links, actor, now = new Date()) {
       let approval;
       await update(original => {
-        const data = autoApprovals(original, now);
+        const data = autoApprovals(original, now, enabledDivisionCodes);
         const release = (data.statementReleases || []).find(row => row.id === releaseId && links.some(link => link.divisionId === row.divisionId && link.providerId === row.providerId));
         if (!release || recallFor(data, releaseId) || releaseFor(data, release.stream)?.id !== releaseId) fail('Open the current released version before approving.', 409);
         approval = approvalFor(data, releaseId);

@@ -9,8 +9,13 @@ import { reconcileProviderHandovers } from '../domain/provider-handovers.js';
 import { onboardingState } from './onboarding.js';
 import { availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, checkVersion, log } from './workflow.js';
 
-export function registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo }) {
+export function registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo, enabledDivisionCodes = null }) {
   const root = '/api/staff/divisions/:divisionId/contracting';
+  const activeToken = (state, token) => {
+    const contract = findToken(state, token);
+    if (enabledDivisionCodes && !enabledDivisionCodes.includes(contract.division.code)) fail('This division is currently paused in Finance.', 404);
+    return contract;
+  };
   const videoPolicy = async () => { const settings = await database.getSettings?.(); const video = settings?.introVideo; return video ? { ...video, required: video.enabled && video.required, unavailable: video.enabled && !video.videoId } : introVideo; };
   const wrap = (handler) => async (req,res) => { try { await handler(req,res); } catch(error) { const result = requestError(error); res.status(result.status).json({message:result.message}); } };
   const writes = (req,res,next) => { if (untrustedCrossSite(req) || !req.is('application/json')) return res.status(403).json({message:'Use Compass Finance to save contracts.'}); next(); };
@@ -60,7 +65,7 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
   app.post(root+'/contracts/:id/documents/:docId/countersign',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>signDocument(state,findContract(state,div.id,req.params.id),req.params.docId,'countersigner',req.body,req.session.user,now(),req))); }));
   app.get(root+'/contracts/:id/documents/:docId/pdf',requireStaff,wrap(async(req,res)=>{const div=await division(req),state=await database.getContractingState(),c=findContract(state,div.id,req.params.id),doc=c.documents.find((row)=>row.id===req.params.docId);if(!doc)fail('Document not found.',404);res.type('pdf').set('Content-Disposition','inline').send(await documentPdf(state,c,doc)); }));
   const signing='/api/contract-sign/:token';
-  app.get(signing,wrap(async(req,res)=>res.json(publicView(findToken(await database.getContractingState(),req.params.token),await videoPolicy()))));
-  app.post(signing+'/documents/:docId/sign',writes,wrap(async(req,res)=>{const policy=await videoPolicy();res.json(await database.updateContracting((state)=>{const c=findToken(state,req.params.token);return signDocument(state,c,req.params.docId,'contractor',req.body,{id:'contractor',displayName:c.contractor.signerName},now(),req,policy);}));}));
-  app.get(signing+'/documents/:docId/pdf',wrap(async(req,res)=>{const state=await database.getContractingState(),c=findToken(state,req.params.token),doc=c.documents.find((row)=>row.id===req.params.docId);if(!doc)fail('Document not found.',404);res.type('pdf').set('Content-Disposition','inline').set('Referrer-Policy','no-referrer').send(await documentPdf(state,c,doc)); }));
+  app.get(signing,wrap(async(req,res)=>res.json(publicView(activeToken(await database.getContractingState(),req.params.token),await videoPolicy()))));
+  app.post(signing+'/documents/:docId/sign',writes,wrap(async(req,res)=>{const policy=await videoPolicy();res.json(await database.updateContracting((state)=>{const c=activeToken(state,req.params.token);return signDocument(state,c,req.params.docId,'contractor',req.body,{id:'contractor',displayName:c.contractor.signerName},now(),req,policy);}));}));
+  app.get(signing+'/documents/:docId/pdf',wrap(async(req,res)=>{const state=await database.getContractingState(),c=activeToken(state,req.params.token),doc=c.documents.find((row)=>row.id===req.params.docId);if(!doc)fail('Document not found.',404);res.type('pdf').set('Content-Disposition','inline').set('Referrer-Policy','no-referrer').send(await documentPdf(state,c,doc)); }));
 }

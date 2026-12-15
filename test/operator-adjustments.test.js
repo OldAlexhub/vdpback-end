@@ -98,7 +98,7 @@ test('SQL facade uses projected, parameterized SELECTs and read-only intent, wit
   const env = Object.fromEntries(['tenant_ID', 'Application_client_ID', 'Value_ID', 'SQL_endpoint', 'database'].map((key) => [key, 'fake']));
   const source = createOrionFinanceSource({ env, sqlModule, fetchImpl: async () => ({ ok: true, json: async () => ({ access_token: 'fake-token' }) }) });
   await source.load({ operatorIds: ["operator'--"], vehicleIds: ['vehicle'], uberDriverIds: ["driver'--"], divisionCode: 'DIV_3U', period });
-  assert.deepEqual(Object.keys(source), ['load']);
+  assert.deepEqual(Object.keys(source), ['auditTollImports', 'inspectTollSources', 'load']);
   assert.equal(settings.options.readOnlyIntent, true); assert.equal(closed, true);
   assert.equal(calls.length, 5);
   for (const call of calls) {

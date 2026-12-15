@@ -26,12 +26,12 @@ const defaultDataDirectory = fileURLToPath(new URL('../data/', import.meta.url))
 
 // Both adapters share the existing domain rules. Only project-owned state is
 // persisted here; the separate source-sync store also uses this project adapter.
-export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory, ...config }) {
+export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory, enabledDivisionCodes = null, ...config }) {
   const storage = uri === 'demo://compass-finance' ? await openLocalProjectState(dataDirectory) : await openMongoProjectState({ uri, ...config });
-  return createProjectDatabase(storage);
+  return createProjectDatabase(storage, { enabledDivisionCodes });
 }
 
-export function createProjectDatabase(storage) {
+export function createProjectDatabase(storage, { enabledDivisionCodes = null } = {}) {
   const read = (keys, scope, options) => storage.read(keys, scope, options);
   const updateData = (mutator, keys, scope) => storage.update(mutator, keys, scope);
   return {
@@ -43,7 +43,7 @@ export function createProjectDatabase(storage) {
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
     ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'statementHolidayCalculations'], scope, options),
       (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations'], scope),
-      () => read(['statementReleases', 'statementRecalls', 'statementApprovals'])),
+      () => read(['statementReleases', 'statementRecalls', 'statementApprovals']), { enabledDivisionCodes }),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
       await updateData((current) => current.settings ? current : { ...current, settings: { version: 1, introVideo: { enabled: !!introVideo?.videoId || !!introVideo?.required, videoId: introVideo?.videoId || null, required: !!introVideo?.required } } }, ['settings']);
