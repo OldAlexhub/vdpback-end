@@ -49,6 +49,27 @@ function fixtureStore() {
   return { store: createMongoSourceSyncStore(db), tables, writes };
 }
 
+test('large source versions are compressed once and restore identical feeds after restart', async () => {
+  const fixture = fixtureStore(), store = await fixture.store;
+  let value = 100;
+  const loader = async () => [{ id: 'one', amount: value, evidence: 'verified source detail '.repeat(2000) }];
+  let sync = createSourceSync({ store }), read = sync.reader('large-fixture', loader);
+  assert.equal((await read({ division: '13' }))[0].amount, 100);
+  const records = fixture.tables.get('compass_finance_source_records');
+  assert.equal([...records.values()][0].json, undefined);
+  assert.equal([...records.values()][0].encoding, 'gzip-json-v1');
+  const ids = [...records.keys()];
+  assert.equal((await store.getRecords(ids))[0].json.includes('verified source detail'), true);
+  await sync.run(); assert.equal(records.size, 1);
+  await sync.close();
+  sync = createSourceSync({ store }); read = sync.reader('large-fixture', loader);
+  assert.equal((await read({ division: '13' }))[0].amount, 100);
+  value = 200; await sync.run();
+  assert.equal((await read({ division: '13' }))[0].amount, 200);
+  assert.equal(records.size, 2); assert.ok(records.has(ids[0]));
+  await sync.close();
+});
+
 test('source sync persists changed record versions only, survives restart, removes missing rows and retains the last successful feed on failure', async () => {
   const fixture = fixtureStore(), store = await fixture.store;
   const id = new mongoose.mongo.ObjectId('000000000000000000000001');

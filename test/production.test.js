@@ -312,6 +312,48 @@ test('Mongo startup diagnostics distinguish failures without leaking driver mess
   }
 });
 
+test('provider partitioned sessions rotate after password changes and clear on logout and revocation', async t => {
+  const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
+  await database.seedStaff({ username: 'accounting', password: 'fixture-password' });
+  const actor = await database.findUser('accounting', 'staff');
+  await database.createProviderAccount({ divisionId: 'division-13', providerId: 'fixture-provider', orionId: 'fixture-orion', providerNumber: '99002', name: 'Fixture Provider' }, actor, new Date());
+  const server = createApp({ database, production: true, sessionStore: await storage.sessionStore(), sessionSecret: secret, allowedOrigins: ['https://finance.example.com'] }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await storage.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const headers = { 'Content-Type': 'application/json', Origin: 'https://finance.example.com', 'Sec-Fetch-Site': 'cross-site', 'X-Forwarded-Proto': 'https' };
+  const call = (route, body, cookie = '') => fetch(base + route, { headers: { ...headers, Cookie: cookie }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+  const sessionCookie = response => response.headers.getSetCookie().find(value => value.startsWith('__Host-compass_finance.sid='));
+  const login = await call('/auth/login', { username: '99002', password: '12345678', role: 'provider' }, 'compass_finance.sid=legacy-cookie');
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.mustChangePassword, true);
+  const cookie = sessionCookie(login).split(';')[0];
+  assert.ok(login.headers.getSetCookie().some(value => /^compass_finance.sid=;/.test(value) && value.includes('1970')));
+  assert.equal((await (await call('/auth/session', null, cookie)).json()).user.username, '99002');
+  assert.equal((await call('/portal/provider', null, cookie)).status, 403);
+  const changed = await call('/auth/change-password', { password: 'replacement-fixture-password' }, cookie);
+  assert.equal(changed.status, 200);
+  assert.match(sessionCookie(changed), /Partitioned/);
+  const replacement = sessionCookie(changed).split(';')[0];
+  assert.notEqual(replacement, cookie);
+  assert.equal((await (await call('/auth/session', null, cookie)).json()).user, null);
+  assert.equal((await (await call('/auth/session', null, replacement)).json()).user.mustChangePassword, false);
+  assert.equal((await call('/portal/provider', null, replacement)).status, 200);
+  assert.equal((await call('/portal/staff', null, replacement)).status, 403);
+  const logout = await call('/auth/logout', {}, replacement);
+  assert.equal(logout.status, 204);
+  assert.match(sessionCookie(logout), /Partitioned/);
+  assert.match(sessionCookie(logout), /Expires=Thu, 01 Jan 1970/);
+  assert.equal((await (await call('/auth/session', null, replacement)).json()).user, null);
+  const again = await call('/auth/login', { username: '99002', password: 'replacement-fixture-password', role: 'provider' });
+  const account = await database.findUser('99002', 'provider');
+  await database.resetAccountPassword(account.id, account.version, actor, new Date());
+  const revoked = await call('/auth/session', null, sessionCookie(again).split(';')[0]);
+  assert.equal(revoked.status, 401);
+  assert.match(sessionCookie(revoked), /Partitioned/);
+  assert.match(sessionCookie(revoked), /Expires=Thu, 01 Jan 1970/);
+});
+
 test('HTTPS proxy login survives app recreation, trusted frontend works, other origins and expired sessions are rejected', async t => {
   const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
   await database.seedStaff({ username: 'accounting', password: 'fixture-password' });
@@ -324,7 +366,7 @@ test('HTTPS proxy login survives app recreation, trusted frontend works, other o
   const preflight = await fetch(base + '/api/auth/login', { method: 'OPTIONS', headers }); assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), headers.Origin);
   const login = await fetch(base + '/api/auth/login', { method: 'POST', headers, body: JSON.stringify({ username: 'accounting', password: 'fixture-password', role: 'staff' }) });
-  assert.equal(login.status, 200); const cookie = login.headers.get('set-cookie'); assert.match(cookie, /Secure/); assert.match(cookie, /HttpOnly/); assert.match(cookie, /SameSite=None/);
+  assert.equal(login.status, 200); const cookie = login.headers.getSetCookie().find(value => value.startsWith('__Host-compass_finance.sid=')); assert.match(cookie, /Secure/); assert.match(cookie, /HttpOnly/); assert.match(cookie, /SameSite=None/); assert.match(cookie, /Partitioned/); assert.match(cookie, /Path=\//); assert.doesNotMatch(cookie, /Domain=/i);
   await new Promise(resolve => server.close(resolve)); server = await start(); base = `http://127.0.0.1:${server.address().port}`;
   const auth = { ...headers, Cookie: cookie.split(';')[0] };
   assert.equal((await fetch(base + '/api/staff/divisions', { headers: auth })).status, 200);

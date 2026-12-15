@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { encodeSourceValue, decodeSourceValue } from './source-codec.js';
+import { encodeSourceRecord, decodeSourceRecord } from './source-record-codec.js';
 export { encodeSourceValue, decodeSourceValue } from './source-codec.js';
 export const sourceHash = value => createHash('sha256').update(value).digest('hex');
 
@@ -51,13 +52,13 @@ export async function createMongoSourceSyncStore(db) {
     async getRecords(ids) {
       const rows = [], unique = [...new Set(ids)];
       for (let i = 0; i < unique.length; i += 500) rows.push(...await records.find({ _id: { $in: unique.slice(i, i + 500) } }).toArray());
-      return rows;
+      return rows.map(decodeSourceRecord);
     },
     async *iterateRecords(ids) {
       const unique = [...new Set(ids)];
       for (let i = 0; i < unique.length; i += 500) {
         const cursor = records.find({ _id: { $in: unique.slice(i, i + 500) } }).batchSize(16);
-        try { for await (const row of cursor) yield row; }
+        try { for await (const row of cursor) yield decodeSourceRecord(row); }
         finally { await cursor.close(); }
       }
     },
@@ -73,7 +74,9 @@ export async function createMongoSourceSyncStore(db) {
         const known = new Set((await records.find({ _id: { $in: batch.map(row => row._id) } }, { projection: { _id: 1 } }).toArray()).map(row => row._id));
         const missing = batch.filter(row => !known.has(row._id));
         if (missing.length) {
-          const result = await records.bulkWrite(missing.map(row => ({ updateOne: { filter: { _id: row._id }, update: { $setOnInsert: { ...row, firstSyncedAt: feed.checkedAt } }, upsert: true } })), { ordered: false });
+          const operations = [];
+          for (const row of missing) operations.push({ updateOne: { filter: { _id: row._id }, update: { $setOnInsert: { ...await encodeSourceRecord(row), firstSyncedAt: feed.checkedAt } }, upsert: true } });
+          const result = await records.bulkWrite(operations, { ordered: false });
           inserted += result.upsertedCount;
         }
       }

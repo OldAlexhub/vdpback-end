@@ -19,8 +19,9 @@ import { registerInvoiceRoutes } from './invoice-routes.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { originPolicy, untrustedCrossSite } from './auth/request-origin.js';
 import { loginThrottle } from './auth/login-throttle.js';
+import { SOURCE_RECORD_ENCODING } from './db/source-record-codec.js';
 
-const sessionName = 'compass_finance.sid';
+const legacySessionName = 'compass_finance.sid';
 const sessionAction = (request, action) => new Promise((resolve, reject) => {
   request.session[action]((error) => error ? reject(error) : resolve());
 });
@@ -38,6 +39,14 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   const app = express();
   if (production && !sessionStore) throw new Error('Production requires persistent session storage.');
   if (production) app.set('trust proxy', 1);
+  // Separate the partitioned cookie from legacy unpartitioned sessions: browsers
+  // can otherwise send both under one name and select the stale session first.
+  const sessionName = production ? '__Host-compass_finance.sid' : legacySessionName;
+  const cookieOptions = { path: '/', httpOnly: true, sameSite: production ? 'none' : 'strict', secure: production, ...(production ? { partitioned: true } : {}) };
+  const clearSessionCookie = (response) => {
+    response.clearCookie(sessionName, cookieOptions);
+    if (production) response.clearCookie(legacySessionName, { path: '/', httpOnly: true, sameSite: 'none', secure: true });
+  };
   app.disable('x-powered-by');
   app.use('/api', originPolicy(allowedOrigins, production));
   if (production) app.use('/api/auth/login', loginThrottle());
@@ -53,7 +62,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
     resave: false,
     saveUninitialized: false,
     ...(sessionStore ? { store: sessionStore } : {}),
-    cookie: { httpOnly: true, sameSite: production ? 'none' : 'strict', secure: production, maxAge: 8 * 60 * 60 * 1000 },
+    cookie: { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 },
   }));
 
   // Reload account access on every request; session copies cannot retain revoked
@@ -65,7 +74,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
         const current = await database.findUser(sessionUser.username, sessionUser.role);
         if (!current || current.id !== sessionUser.id || current.active === false || (current.authVersion || 0) !== (sessionUser.authVersion || 0)) {
           await sessionAction(request, 'destroy');
-          response.clearCookie(sessionName, { path: '/' });
+          clearSessionCookie(response);
           return response.status(401).json({ message: 'Your account access changed. Please sign in again.' });
         }
         request.session.user = publicUser(current);
@@ -99,7 +108,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   registerInvoiceRoutes(app, { database, divisionDirectory, warehouse, sourceSync, now });
 
   app.get('/api/health', (request, response) => {
-    response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode });
+    response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode, sourceRecordEncoding: SOURCE_RECORD_ENCODING });
   });
 
   app.get('/api/auth/session', (request, response) => {
@@ -120,12 +129,13 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
     await sessionAction(request, 'regenerate');
     request.session.user = publicUser(user);
     await sessionAction(request, 'save');
+    if (production) response.clearCookie(legacySessionName, { path: '/', httpOnly: true, sameSite: 'none', secure: true });
     response.json({ user: request.session.user });
   });
 
   app.post('/api/auth/logout', async (request, response) => {
     await sessionAction(request, 'destroy');
-    response.clearCookie(sessionName, { path: '/', httpOnly: true, sameSite: production ? 'none' : 'strict', secure: production });
+    clearSessionCookie(response);
     response.status(204).end();
   });
 
