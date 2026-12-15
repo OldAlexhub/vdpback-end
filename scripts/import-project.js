@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { openMongoProjectState } from '../db/mongo-project-state.js';
+import { openMongoFinanceModels } from '../db/mongo-finance-models.js';
 import { importProjectState, importSummary } from '../db/import-project-state.js';
 
 dotenv.config({ path: fileURLToPath(new URL('../.env', import.meta.url)), quiet: true });
@@ -11,7 +11,7 @@ try {
   if (fileIndex < 0 || !args[fileIndex + 1]) throw new Error('Usage: npm run migrate:project -- --file data/project-demo.json [--apply]');
   const source = JSON.parse(await readFile(args[fileIndex + 1], 'utf8'));
   const apply = args.includes('--apply');
-  storage = await openMongoProjectState({ uri: process.env.MONGO_URL_PROJECT_DATABASE, databaseName: process.env.MONGO_PROJECT_DATABASE,
+  storage = await openMongoFinanceModels({ uri: process.env.MONGO_URL_PROJECT_DATABASE, databaseName: process.env.MONGO_PROJECT_DATABASE,
     sourceUri: process.env.MONGO_URL_READ_ONLY, sourceDatabaseName: process.env.MONGO_READ_ONLY_DATABASE }, { initialize: apply });
   console.log(JSON.stringify({ mode: apply ? 'import' : 'read-only preview', local: importSummary(source), cloud: importSummary(await storage.read()) }));
   if (apply) { await importProjectState(storage, source); console.log('Import verified. Existing IDs, password hashes, terms and history were preserved. The local file was not changed.'); }

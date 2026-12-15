@@ -29,6 +29,10 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     return { result: value, hash };
   };
   const loadSaved = async feed => {
+    if (store.readResult) {
+      const { result, bytes, hash } = await store.readResult(feed);
+      return remember(feed._id, result, bytes, hash || feed.hash);
+    }
     const ids = sourceRecordIds(feed.shape), values = new Map(); let bytes = 0;
     const rows = store.iterateRecords ? store.iterateRecords(ids) : await store.getRecords(ids);
     for await (const row of rows) { bytes += Buffer.byteLength(row.json); values.set(row._id, decodeSourceValue(row.json)); }
@@ -44,11 +48,11 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     if (derived.has(namespace) && result?.refreshComplete === false) throw new Error('The report sources could not all be verified. Previous results were retained.');
     if (derived.has(namespace) && freshReads.getStore()?.failures?.size) throw new Error('A source check failed. Previous reports were retained.');
     for (const [dependency, hash] of consumed) if ((await store.getFeed(dependency))?.hash !== hash) throw new Error('Source data changed during calculation. Please retry.');
-    const packed = packSourceResult(namespace + (query.collection ? `:${query.collection}` : ''), result);
+    const packed = await (store.packResult || packSourceResult)(namespace + (query.collection ? `:${query.collection}` : ''), result);
     const saved = await store.publish({ _id: id, namespace, query: encodeSourceValue(query), checkedAt: new Date(clock()).toISOString(),
       ...(derived.has(namespace) ? { dependencies: Object.fromEntries(consumed) } : {}) }, packed, previous);
     if (saved.conflict) return { ...await loadSaved(await store.getFeed(id)), changed: false, inserted: 0 };
-    return { ...saved, ...remember(id, result, packed.records.reduce((sum, row) => sum + Buffer.byteLength(row.json), 0), packed.hash) };
+    return { ...saved, ...remember(id, result, packed.jsonBytes ?? packed.records.reduce((sum, row) => sum + Buffer.byteLength(row.json), 0), packed.hash) };
   }
   function refreshFeed(namespace, query, id) {
     if (!refreshing.has(id)) refreshing.set(id, (async () => {
@@ -242,7 +246,7 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
       try { return await freshReads.run(scope, action); }
       finally { if (scope.changed) { epoch++; onChanged(); } }
     },
-    async status() { const status = await store.status(); return { ...status, ...reconciliationSchedule(clock()), running: !!running, storage: 'project_database' }; },
+    async status() { const status = await store.status(); return { ...status, ...reconciliationSchedule(clock()), running: !!running, storage: 'project_database', ...(store.retention ? { retention: store.retention } : {}) }; },
     async due() {
       if (stopped || running) return running;
       const status = await store.status(), slot = reconciliationWindow(clock()).previous;

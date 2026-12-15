@@ -20,14 +20,14 @@ import { statementTollEvidence } from '../domain/retained-tolls.js';
 import { createHolidayCalculation, currentHolidayCalculation, holidaysAreCurrent } from '../domain/statement-holidays.js';
 
 import { openLocalProjectState } from './local-project-state.js';
-import { openMongoProjectState } from './mongo-project-state.js';
+import { openMongoFinanceModels } from './mongo-finance-models.js';
 
 const defaultDataDirectory = fileURLToPath(new URL('../data/', import.meta.url));
 
 // Both adapters share the existing domain rules. Only project-owned state is
 // persisted here; the separate source-sync store also uses this project adapter.
 export async function openProjectDatabase({ uri, dataDirectory = defaultDataDirectory, enabledDivisionCodes = null, ...config }) {
-  const storage = uri === 'demo://compass-finance' ? await openLocalProjectState(dataDirectory) : await openMongoProjectState({ uri, ...config });
+  const storage = uri === 'demo://compass-finance' ? await openLocalProjectState(dataDirectory) : await openMongoFinanceModels({ uri, ...config });
   return createProjectDatabase(storage, { enabledDivisionCodes });
 }
 
@@ -36,6 +36,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
   const updateData = (mutator, keys, scope) => storage.update(mutator, keys, scope);
   return {
     mode: storage.mode,
+    storageLayout: storage.layout || (storage.mode === 'mongodb' ? 'legacy-json' : 'demo-file'),
     close: () => storage.close(),
     sessionStore: storage.sessionStore,
     sourceSyncStore: storage.sourceSyncStore,

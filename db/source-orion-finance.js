@@ -19,10 +19,11 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
         const pool = await connections.get(), catalogs = [];
         for (const catalog of ['INFORMATION_SCHEMA.COLUMNS', 'DWH_LH.INFORMATION_SCHEMA.COLUMNS']) {
           const request = pool.request();
-          const terms = ['toll', 'sunpass', 'fastrak', 'fastrack', 'ntta', 'txtag', 'ezpass', 'ez_pass', 'ctrma', 'bancpass'];
+          const terms = ['toll', 'sunpass', 'fastrak', 'fastrack', 'ntta', 'txtag', 'ezpass', 'ez_pass', 'eztag', 'ez_tag', 'ctrma', 'hctra', 'txdot', 'bancpass', 'platepass', 'bestpass', 'prepass', 'verra', 'viaplus', 'transcore'];
           const filters = terms.map((term, index) => { request.input(`term${index}`, sqlModule.VarChar(32), `%${term}%`); return `TABLE_NAME LIKE @term${index} OR TABLE_SCHEMA LIKE @term${index}`; });
           const rows = (await request.query(`SELECT TOP (4000) TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE FROM ${catalog}
-            WHERE (${filters.join(' OR ')} OR COLUMN_NAME LIKE '%toll%' OR COLUMN_NAME IN ('fleet_match_status','is_within_start_end_time','transaction_number'))
+            WHERE (${filters.join(' OR ')} OR COLUMN_NAME LIKE '%toll%' OR COLUMN_NAME LIKE '%plaza%'
+              OR COLUMN_NAME IN ('fleet_match_status','is_within_start_end_time','transaction_number','expenseAmount','expense_amount','debit','credit'))
             ORDER BY TABLE_SCHEMA,TABLE_NAME,ORDINAL_POSITION`)).recordset;
           if (rows.length >= 4000) throw new Error('Toll catalog exceeds the diagnostic limit.');
           catalogs.push({ catalog, rows });

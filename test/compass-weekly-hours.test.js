@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { weeklyCompassHours } from '../domain/compass-weekly-hours.js';
+import { amendedWeeklyHours } from '../domain/contract-hours-amendments.js';
+import { holidayTarget } from '../domain/statement-holidays.js';
+import { ObjectId } from 'bson';
+
+const division = { id: 'division', code: 'DIV_13', type: 'standard', timezone: 'America/Chicago' };
+const payee = { type: 'provider', id: 'provider' };
+const assignment = (patch = {}) => ({ assignmentId: 'cut', routeId: 'route', routeActive: true, routeType: 'core', providerId: 'provider', operatorId: 'operator',
+  providerOwnershipEstablished: true, daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '06:00', endTime: '17:30', status: 'active', ...patch });
+const revision = (sequence, effectiveAt, assignments) => ({ _id: 'revision-' + sequence, sequence, recordedAt: effectiveAt, effectiveAt, ownershipVersion: 1, assignments });
+const inputs = revisions => ({ master: { division: { ...division, thresholds: { breakMinutes: 90, revenueRatio: .5 } }, runCuts: [assignment({ endTime: '23:00' })] }, revisions });
+
+test('Compass targets use each dated master week, gross windows and weekday ownership without current-master backdating', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()]), revision(2, '2026-11-23T06:00:00Z', [assignment({ endTime: '16:00',
+    weekdayOverrides: [{ day: 'FRI', fields: ['provider'], providerId: 'other' }] }), assignment({ assignmentId: 'off', status: 'off' }), assignment({ assignmentId: 'standby', routeType: 'standby' })])]);
+  assert.equal(weeklyCompassHours(data, division, payee, '2026-11-16').hours, 57.5);
+  const next = weeklyCompassHours(data, division, payee, '2026-11-23');
+  assert.equal(next.hours, 40); assert.equal(next.historical, true); assert.equal(next.masterRevisions[0].sequence, 2);
+  assert.equal(weeklyCompassHours(data, division, payee, '2026-11-09').hours, null);
+});
+
+test('independent operators receive only their own dated master routes; duplicates, overnight windows and conflicts are resolved', () => {
+  const own = assignment({ startTime: '22:00', endTime: '06:00', daysOfWeek: ['MON'] });
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [own, own, assignment({ assignmentId: 'other-cut', operatorId: 'other' })])]);
+  const result = weeklyCompassHours(data, division, { type: 'operator', id: 'operator', sourceProviderIds: ['provider'] }, '2026-11-16');
+  assert.equal(result.hours, 8);
+  data.revisions[0].assignments.push({ ...own, endTime: '07:00' });
+  assert.equal(weeklyCompassHours(data, division, payee, '2026-11-16').hours, null);
+  data.revisions[0].assignments = [assignment({ providerOwnershipEstablished: false })];
+  assert.match(weeklyCompassHours(data, division, payee, '2026-11-16').reason, /ownership/);
+});
+
+test('an amendment controls the target but keeps the Compass discrepancy and dated holiday weighting visible', () => {
+  const baseline = weeklyCompassHours(inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()])]), division, payee, '2026-11-23');
+  const target = amendedWeeklyHours({ id: 'amendment', weeklyHours: 50, effectiveFrom: '2026-11-23', reason: 'Reviewed contract correction' }, baseline);
+  assert.equal(target.hours, 50); assert.equal(target.historical, true);
+  assert.equal(target.compassComparison.status, 'different'); assert.equal(target.compassComparison.hours, 57.5); assert.equal(target.compassComparison.differenceHours, -7.5);
+  assert.equal(target.amendment.reason, 'Reviewed contract correction');
+  const holiday = holidayTarget({ dates: ['2026-11-26', '2026-11-27'] }, [], '2026-11-23', '2026-11-29', target.hours, target.days);
+  assert.equal(holiday.excludedHours, 20); assert.equal(holiday.adjustedHours, 30);
+  assert.equal(amendedWeeklyHours({ weeklyHours: 57.5 }, baseline).compassComparison.status, 'matching');
+  assert.equal(amendedWeeklyHours({ weeklyHours: 50 }, weeklyCompassHours(null, division, payee, '2026-11-23')).compassComparison.status, 'unavailable');
+});
+
+test('changes after Monday midnight wait until the following Monday, using the division timezone', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()]),
+    revision(2, '2026-11-16T18:00:00Z', [assignment({ endTime: '16:00' })]),
+    revision(3, '2026-11-20T18:00:00Z', [assignment({ endTime: '15:00' })])]);
+  const first = weeklyCompassHours(data, division, payee, '2026-11-16');
+  assert.equal(first.hours, 57.5); assert.equal(first.cutoffAt, '2026-11-16T06:00:00.000Z');
+  assert.equal(weeklyCompassHours(data, division, payee, '2026-11-23').hours, 45);
+});
+
+test('warehouse operator aliases resolve dated targets and another provider conflict does not blank them', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment({ operatorId: 'merged-operator' }),
+    assignment({ assignmentId: 'unrelated', providerId: 'other', weekdayOverrides: [{ day: 'MON', fields: [] }, { day: 'MON', fields: [] }] })])]);
+  const own = { type: 'operator', id: 'operator', sourceProviderIds: ['provider'] };
+  const result = weeklyCompassHours(data, division, own, '2026-11-16', '2026-11-22', { 'merged-operator': 'operator' });
+  assert.equal(result.hours, 57.5);
+  assert.equal(result.days[0].routes[0].operatorId, 'operator');
+  data.revisions[0].assignments[0].weekdayOverrides = [{ day: 'MON', fields: ['provider'], providerId: 'other' }, { day: 'MON', fields: ['provider'], providerId: 'provider' }];
+  assert.match(weeklyCompassHours(data, division, payee, '2026-11-16').reason, /Conflicting Compass weekday/);
+});
+
+test('BSON master identities match canonical payees and remain valid evidence after cache decoding', () => {
+  const providerId = new ObjectId('000000000000000000000001'), operatorId = new ObjectId('000000000000000000000002');
+  const revisionId = new ObjectId('000000000000000000000003'), assignmentId = new ObjectId('000000000000000000000004');
+  const data = inputs([{ ...revision(1, '2026-11-15T06:00:00Z', [assignment({ providerId, operatorId, assignmentId })]), _id: revisionId }]);
+  const result = weeklyCompassHours(data, division, { type: 'provider', id: String(providerId) }, '2026-11-16');
+  assert.equal(result.hours, 57.5); assert.equal(result.masterRevisions[0].id, String(revisionId));
+  assert.equal(result.days[0].routes[0].assignmentId, String(assignmentId));
+});

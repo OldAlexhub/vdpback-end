@@ -5,6 +5,7 @@ import { weeklyCommitment, uberEarnings, tripMileage } from '../domain/statement
 import { initialCalculationLibrary, retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { providerStatementData } from '../domain/provider-statements.js';
 import { orionHistory, appendOrionSnapshot } from './fixtures/orion-hours.js';
+import { compassHistory, appendCompassRevision } from './fixtures/compass-hours.js';
 
 const library = initialCalculationLibrary();
 const providerId = 'provider', operatorId = 'operator';
@@ -200,7 +201,7 @@ function masterInput() {
 test('holiday targets keep all worked hours and trip core while recalculating the earned tier', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 20, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
-  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(20) };
+  const inputs = { ...compassHistory(20, { days: ['MON', 'TUE'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
   const worked = fact({ route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: '2026-11-16T14:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
   const before = calculate([worked], [contracted], inputs, 'standard', null, 'DIV_13');
   // Even when work occurred on the selected holiday, its hours remain credited.
@@ -217,7 +218,7 @@ test('holiday targets keep all worked hours and trip core while recalculating th
 test('entered mileage TUI tiers calculate per week from clipped contract attainment and add each earned increment once', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 10, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
-  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(10) };
+  const inputs = { ...compassHistory(10, { days: ['MON'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
   inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
   const worked = (date, countedHours) => fact({ id: date, date, route: '101', completedTrips: 3,
     attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: `${date}T13:00:00Z`,
@@ -241,15 +242,39 @@ test('entered mileage TUI tiers calculate per week from clipped contract attainm
   assert.ok(partial.calculation.gaps.some(row => row.code === 'tui_attendance'));
 });
 
+test('Division 13 statements pin Monday gross hours, defer daily changes, and keep worked hours through holidays', () => {
+  const contract = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
+    routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
+  contract.agreement = { scope: 'provider', revisionId: 'agreement' };
+  const inputs = { ...compassHistory(10, { days: ['MON'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
+  appendCompassRevision(inputs, 20, '2026-11-18T18:00:00Z', { days: ['MON', 'TUE'], start: '08:00' });
+  appendCompassRevision(inputs, 30, '2026-11-23T18:00:00Z', { days: ['MON', 'TUE', 'WED'], start: '08:00' });
+  inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
+  const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00',
+    actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T23:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const run = () => calculate([worked(period.from), worked('2026-11-23')], [contract], inputs, 'standard', null, 'DIV_13');
+  const before = run();
+  assert.deepEqual(before.weekly.map(row => row.contractedHours), [10, 20]);
+  assert.deepEqual(before.weekly.map(row => row.commitment.masterRevisions[0].sequence), [1, 2]);
+  assert.deepEqual(before.weekly.map(row => row.attainment), [.9, .45]);
+  inputs.holidayCalculation = { id: 'holiday', dates: ['2026-11-24'] };
+  const after = run();
+  assert.deepEqual(after.weekly.map(row => row.contractedHours), [10, 10]);
+  assert.deepEqual(after.weekly.map(row => row.qualifyingHours), [9, 9]);
+  assert.equal(after.summary.completedTrips, before.summary.completedTrips);
+  assert.equal(after.calculation.estimatedCoreCents, before.calculation.estimatedCoreCents);
+  assert.equal(after.calculation.earnedIncentiveCents, 676);
+});
+
 test('Orion target changes affect only the following week and pin source evidence in each new calculation', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
-  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: appendOrionSnapshot(orionHistory(10), 20, '2026-11-18') };
+  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: appendOrionSnapshot(orionHistory(10, 'DIV_6'), 20, '2026-11-18', 'DIV_6') };
   inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
   const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00',
     actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T23:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
-  const run = () => calculate([worked(period.from), worked('2026-11-23')], [contracted], inputs, 'standard', null, 'DIV_13');
+  const run = () => calculate([worked(period.from), worked('2026-11-23')], [contracted], inputs, 'standard', null, 'DIV_6');
   const original = run(), saved = structuredClone(original);
   assert.deepEqual(original.weekly.map(row => row.contractedHours), [10, 20]);
   assert.deepEqual(original.weekly.map(row => row.attainment), [.9, .45]);
@@ -257,7 +282,7 @@ test('Orion target changes affect only the following week and pin source evidenc
   assert.equal(original.calculation.earnedIncentiveCents, 338);
   assert.equal(original.weekly[1].commitment.sourceSnapshots[0].reportedOn, '2026-11-18');
   assert.equal(original.weekly[0].commitment.versions[0].revisionId, 'original');
-  appendOrionSnapshot(inputs.orionCommitments, 10, '2026-11-20');
+  appendOrionSnapshot(inputs.orionCommitments, 10, '2026-11-20', 'DIV_6');
   assert.deepEqual(run().weekly.map(row => row.contractedHours), [10, 10]);
   assert.deepEqual(original, saved);
   inputs.orionCommitments.available = false;
@@ -283,8 +308,8 @@ test('independent operators retain their dated personal target without receiving
   const data = providerStatementData(snapshot, providerId, { status: 'available', operators: [] }, payee);
   const contract = term('div13-provider', { scope: 'operator', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '16:00' }] } });
-  const result = calculateStatement(data, snapshot, { ...masterInput(), orionCommitments: orionHistory(800) }, [contract]);
-  assert.equal(result.weekly[0].contractedHours, 16); assert.equal(result.weekly[0].commitment.source, 'contract');
+  const result = calculateStatement(data, snapshot, { ...compassHistory(16, { days: ['MON', 'TUE'], start: '08:00' }), orionCommitments: orionHistory(800) }, [contract]);
+  assert.equal(result.weekly[0].contractedHours, 16); assert.equal(result.weekly[0].commitment.source, 'compass_master');
   assert.equal(result.weekly[0].availableTuiAttainment, .5);
   assert.ok(!result.calculation.gaps.some(row => row.code === 'orion_contract_hours'));
 });
@@ -300,14 +325,14 @@ test('independent holiday hours reduce only the operator target and removing hol
   const data = providerStatementData(snapshot, providerId, { status: 'available', operators: [] }, payee);
   const contract = term('div13-provider', { scope: 'operator', contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago',
     routes: [{ route: '301', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '05:30', end: '17:00' }] } });
-  const inputs = { ...masterInput(), orionCommitments: orionHistory(800) };
+  const inputs = { ...compassHistory(57.5, { start: '05:30' }), orionCommitments: orionHistory(800) };
   const before = calculateStatement(data, snapshot, inputs, [contract]);
   const holidayCalculation = { id: 'holiday', dates: ['2026-11-26', '2026-11-27'] };
   const after = calculateStatement(data, snapshot, { ...inputs, holidayCalculation }, [contract]);
   const week = after.weekly.find(row => row.from === '2026-11-23');
   assert.equal(week.holiday.originalHours, 57.5); assert.equal(week.holiday.excludedHours, 23);
   assert.equal(week.contractedHours, 34.5); assert.equal(week.tui.hours, 35.9); assert.equal(week.attainment, 1);
-  assert.equal(week.commitment.source, 'contract'); assert.deepEqual(after.holidayCalculation, holidayCalculation);
+  assert.equal(week.commitment.source, 'compass_master'); assert.deepEqual(after.holidayCalculation, holidayCalculation);
   assert.equal(after.summary.completedTrips, before.summary.completedTrips);
   assert.equal(after.calculation.estimatedCoreCents, before.calculation.estimatedCoreCents);
   const removed = calculateStatement(data, snapshot, { ...inputs, holidayCalculation: { id: 'removed', dates: [] } }, [contract]);
@@ -315,11 +340,11 @@ test('independent holiday hours reduce only the operator target and removing hol
   assert.equal(removed.weekly[1].holiday, undefined);
 });
 
-test('a recorded hours amendment applies from its exact Monday, overrides stale Orion and preserves weekly TUI calculations', () => {
+test('a recorded hours amendment applies from its exact Monday, overrides Compass, exposes the discrepancy and preserves weekly TUI calculations', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
-  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(275), hoursAmendments: [] };
+  const inputs = { ...compassHistory(275), ...mileageInput([5, 8, 10]), hoursAmendments: [] };
   inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
   const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T23:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
   const run = () => calculate([worked(period.from), worked('2026-11-23')], [contracted], inputs, 'standard', null, 'DIV_13');
@@ -330,24 +355,24 @@ test('a recorded hours amendment applies from its exact Monday, overrides stale 
   assert.deepEqual(amended.weekly.map(row => row.contractedHours), [275, 242.5]);
   assert.deepEqual(amended.weekly.map(row => row.attainment), [9 / 275, 9 / 242.5]);
   assert.equal(amended.weekly[1].commitment.amendment.id, 'hours-1');
-  assert.equal(amended.weekly[1].commitment.orionComparison.status, 'different');
+  assert.equal(amended.weekly[1].commitment.compassComparison.status, 'different');
   assert.equal(amended.calculation.estimatedCoreCents, original.calculation.estimatedCoreCents);
   inputs.hoursAmendments.push({ ...amendment, id: 'hours-2', weeklyHours: 10 });
   const tierChange = run();
   assert.deepEqual(tierChange.weekly.map(row => row.tier), ['Core rate', '90% TUI tier']);
   assert.equal(tierChange.calculation.earnedIncentiveCents, 338);
-  inputs.orionCommitments.available = false;
+  inputs.master = null; inputs.revisions = null;
   assert.deepEqual(run().weekly.map(row => row.contractedHours), [null, 10]);
-  assert.equal(run().sourceChecks.orionContractHours, false);
+  assert.equal(run().sourceChecks.compassContractHours, false);
   inputs.hoursAmendments.push({ ...amendment, id: 'earlier-hours', effectiveFrom: '2026-11-16', weeklyHours: 275 });
-  assert.equal(run().sourceChecks.orionContractHours, true);
+  assert.equal(run().sourceChecks.compassContractHours, true);
   assert.deepEqual(original, originalCopy);
 });
 test('Division 13 lists one missing imported duty without cascading TUI notices on complete duties', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '16:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
-  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(16) };
+  const inputs = { ...compassHistory(16, { days: ['MON', 'TUE'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
   inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-17', collectedAt: '2026-11-18T08:00:00Z', publishedAt: '2026-11-18T09:00:00Z' });
   const worked = date => fact({ id: date, date, route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '16:00',
     actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T22:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
@@ -461,7 +486,7 @@ test('Division 13 additional routes fill core first and use the entered mileage 
   contracted.agreement = { scope: 'provider', revisionId: 'agreement' };
   const core = fact({ id: 'core', route: '101', completedTrips: 2, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '16:00', actualStartAt: '2026-11-16T13:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
   const extra = fact({ id: 'extra', date: '2026-11-17', route: '999', dutyId: 'extra-duty', completedTrips: 2, attendance: { isExtra: true, scheduledStartTime: '10:00', scheduledEndTime: '14:00', actualStartAt: '2026-11-17T15:00:00Z', actualEndAt: '2026-11-17T21:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
-  const inputs = { ...masterInput(), ...mileageInput([5, 10]), orionCommitments: orionHistory(10) };
+  const inputs = { ...compassHistory(10, { days: ['MON'], start: '08:00' }), ...mileageInput([5, 10]) };
   const extraBatch = structuredClone(inputs.pivitDays[0]); extraBatch.serviceDate = extra.date;
   extraBatch.collectedAt = '2026-11-18T08:00:00Z'; extraBatch.publishedAt = '2026-11-18T09:00:00Z';
   extraBatch.publishedLedgerRows[0].runCutDay = extra.dutyId; inputs.pivitDays.push(extraBatch);
@@ -475,7 +500,7 @@ test('Division 13 additional routes fill core first and use the entered mileage 
   assert.equal(result.calculation.earnedIncentiveCents, (260 + 284) * 2);
   assert.equal(result.calculation.knownSubtotalCents, (1690 + 2525 + 260 + 284) * 2);
   assert.equal(result.calculation.additionalServicePolicy, 'div13_core_first_v1');
-  const unchanged = calculate([core, extra], [contracted], { ...inputs, orionCommitments: orionHistory(10, 'DIV_6') }, 'standard', null, 'DIV_6');
+  const unchanged = calculate([core, extra], [contracted], { ...inputs, ...masterInput(), orionCommitments: orionHistory(10, 'DIV_6') }, 'standard', null, 'DIV_6');
   assert.equal(unchanged.weekly[0].tui.hours, 8);
   assert.equal(unchanged.calculation.earnedIncentiveCents, 0);
 });

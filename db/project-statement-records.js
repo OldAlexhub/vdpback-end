@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 
-export const STATEMENT_SUMMARY_VERSION = 7;
+export const STATEMENT_SUMMARY_VERSION = 8;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const objectId = (field, id) => `"${field}":\\{[^}]*"id":${escaped(id)}[,}]`;
+
+const weeklySummary = week => ({ from: week.from, commitment: {
+  amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null,
+  ...(week.commitment?.compassComparison ? { compassComparison: { status: week.commitment.compassComparison.status } } : {}),
+} });
 
 // Search metadata is disposable; the immutable JSON remains the saved VDP.
 // Older records are readable without a migration or rewriting their contents.
@@ -17,8 +22,8 @@ export function statementRecordMetadata(statement) {
     ...(statement.payeeTransition ? { payeeTransition: statement.payeeTransition } : {}),
     ...(statement.recipientSections ? { recipientSections: statement.recipientSections.map(section => ({ division: section.division, cycle: section.cycle, payee: section.payee,
       holidayCalculation: section.holidayCalculation ? { id: section.holidayCalculation.id } : null,
-      weekly: (section.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })) })) } : {}),
-    weekly: (statement.weekly || []).map(week => ({ from: week.from, commitment: { amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null } })),
+      weekly: (section.weekly || []).map(weeklySummary) })) } : {}),
+    weekly: (statement.weekly || []).map(weeklySummary),
     ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {
     statementScope: { divisionId: division.id, cycleId: cycle.id, payeeType: payee?.type || 'provider', payeeId: payee?.id || provider?.id },

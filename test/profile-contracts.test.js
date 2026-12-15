@@ -14,6 +14,7 @@ import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { createApp } from '../app.js';
+import { compassHistory } from './fixtures/compass-hours.js';
 
 const ids = Object.fromEntries(['division','group','group2','provider','a','b','idle','normal','vehicle'].map((key,i)=>[key,(i+1).toString(16).padStart(24,'0')]));
 const division = { id: ids.division, code: 'DIV_13', name: 'Division 13', serviceType: 'standard', timezone: 'America/Chicago' };
@@ -83,8 +84,8 @@ test('individual statement service and money follow dated group work, excluding 
   const result=calculateStatement(own,data,{master:{division:{type:'uber'},plans:[{provider:ids.group,contractedWeeklyHours:1000}]}},selected);
   assert.equal(result.calculation.estimatedCoreCents,30000); assert.equal(result.calculation.knownSubtotalCents,30700);
   assert.ok(result.weekly.every((row)=>row.contractedHours===null));
-  assert.equal(result.weekly[0].commitment.source, 'operations');
-  assert.ok(result.weekly[0].commitment.issues.length > 0);
+  assert.equal(result.weekly[0].commitment.source, 'compass_master');
+  assert.ok(result.weekly[0].operationsSchedule.issues.length > 0);
 });
 
 test('individual mileage reconciles original provider identities and Uber earnings resolve individual owners', () => {
@@ -161,7 +162,7 @@ test('operator contract streams are isolated from providers and each other, pin 
 
 test('warehouse automatically discovers new operating payees and prevents consolidated Big Star drafts', async () => {
   let raw=rawFixture(), clock=0;
-  const service=createWarehouseService({source:{loadSnapshot:async()=>raw,loadCalculationInputs:async()=>null},clock:()=>clock});
+  const service=createWarehouseService({source:{loadSnapshot:async()=>raw,loadCalculationInputs:async()=>compassHistory(40, { providerId: ids.group, operatorId: ids.a })},clock:()=>clock});
   const first=await service.directory(ids.division,period);
   assert.equal(first.payees.find((row)=>row.id===ids.idle).hasOperations,false);
   assert.equal(await service.statement(ids.division,ids.group,period),null);
@@ -175,7 +176,7 @@ test('warehouse automatically discovers new operating payees and prevents consol
 test('profile APIs validate owners, separate operator settings, retain shared shape and expose individual statement options', async (t) => {
   const dataDirectory=await mkdtemp(path.join(tmpdir(),'compass-profile-'));t.after(()=>rm(dataDirectory,{recursive:true,force:true}));
   const database=await openProjectDatabase({uri:'demo://compass-finance',dataDirectory});await database.seedStaff({username:'staff',password:'test-password'});
-  const warehouse=createWarehouseService({source:{loadSnapshot:async()=>rawFixture(),loadCalculationInputs:async()=>null}});
+  const warehouse=createWarehouseService({source:{loadSnapshot:async()=>rawFixture(),loadCalculationInputs:async()=>compassHistory(40, { providerId: ids.group, operatorId: ids.a })}});
   const server=createApp({database,sessionSecret:'profile-test-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division]},warehouse,now:()=>now}).listen(0,'127.0.0.1');
   await once(server,'listening');t.after(()=>new Promise((resolve)=>server.close(resolve)));
   const base=`http://127.0.0.1:${server.address().port}`,prefix=`/api/staff/divisions/${ids.division}`;

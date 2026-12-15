@@ -11,6 +11,7 @@ import { operationsCommitment } from './operations-commitment.js';
 import { coreSettings, weeklyContractCore } from './contract-core.js';
 import { hasReportedService, hasStatementData } from './statement-activity.js';
 import { weeklyOrionHours } from './orion-weekly-hours.js';
+import { weeklyCompassHours } from './compass-weekly-hours.js';
 import { amendedWeeklyHours, effectiveHoursAmendment } from './contract-hours-amendments.js';
 import { statementTripDetails } from './statement-trip-details.js';
 import { holidayTarget } from './statement-holidays.js';
@@ -33,10 +34,13 @@ const sumKnown = (rows, field) => {
 export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [], leaseInput = null) {
   const providerId = data.provider.id, uber = snapshot.division.type === 'uber';
   const payee = data.payee || { type: 'provider', id: providerId };
-  const useOrionHours = !uber && payee.type === 'provider';
-  const orionTargets = useOrionHours ? data.weekly.map(week => amendedWeeklyHours(
-    effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from),
-    weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from))) : [];
+  const useCompassHours = !uber && snapshot.division.code === 'DIV_13';
+  const useOrionHours = !uber && payee.type === 'provider' && !useCompassHours;
+  const useSourceHours = useCompassHours || useOrionHours;
+  const weeklyTargets = useSourceHours ? data.weekly.map(week => amendedWeeklyHours(
+    payee.type === 'provider' ? effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from) : null,
+    useCompassHours ? weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases)
+      : weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from))) : [];
   const includeAdditionalService = snapshot.division.code === 'DIV_13';
   const facts = snapshot.facts.filter((row) => payeeOwnsFact(payee, row) && hasReportedService(row));
   const activeTerms = terms.filter(segment => facts.some(fact => segment.from <= fact.date && segment.through >= fact.date));
@@ -46,7 +50,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     : payee.type === 'operator' ? { hours: null, historical: false, basis: 'Individual contracted hours not established; group targets are not allocated to operators' }
       : weeklyCommitment(inputs, providerId, week.from));
   const tuiRows = buildTuiRows(facts.filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
-    .map(fact => uber ? fact : { ...fact, includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useOrionHours ? { targetSource: 'orion' } : {}) },
+    .map(fact => uber ? fact : { ...fact, includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useSourceHours ? { targetSource: useCompassHours ? 'compass_master' : 'orion' } : {}) },
       contractRoute: snapshot.routes?.find(route => String(route._id || route.id) === fact.routeId)?.code || fact.route }), snapshot.division.timezone);
   const mileageFor = createMileageReader(inputs, snapshot);
   const record = (row, extra = {}) => ({ date: row.date || row.from, through: row.through || row.to,
@@ -76,21 +80,24 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const tui = summarizeTui(tuiRows.filter((row) => row.date >= week.from && row.date <= week.to));
     const weekTerms = terms.filter((segment) => segment.from <= week.to && segment.through >= week.from);
     const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
-    const orionTarget = orionTargets[index];
-    const contractCore = !uber && weekTui ? weeklyContractCore(terms, week.from, week.to, orionTarget) : null;
-    const originalCommitment = contractCore || orionTarget || operationsSchedule;
-    const holiday = includeAdditionalService && weekTui ? holidayTarget(inputs?.holidayCalculation, terms, week.from, week.to, originalCommitment.hours) : null;
+    const sourceTarget = weeklyTargets[index];
+    // A historical utilization ratio is not required to validate gross Compass
+    // contract hours. Actual duty attendance still has its own completeness check.
+    const attendanceEstablished = operationsSchedule.attendanceComplete ?? (useCompassHours || operationsSchedule.historical);
+    const contractCore = !uber && weekTui ? weeklyContractCore(terms, week.from, week.to, sourceTarget) : null;
+    const originalCommitment = contractCore || sourceTarget || operationsSchedule;
+    const holiday = includeAdditionalService && weekTui ? holidayTarget(inputs?.holidayCalculation, terms, week.from, week.to, originalCommitment.hours, originalCommitment.days) : null;
     const commitment = holiday ? { ...originalCommitment, hours: holiday.adjustedHours, historical: originalCommitment.historical && !holiday.reason } : originalCommitment;
     if (holiday?.reason) gap('holiday_target', holiday.reason, 'Review the holiday dates and the dated contracted schedule.', 1, [record(week, { field: 'Holiday target', reason: holiday.reason })]);
-    if (weekTui && useOrionHours && (orionTarget.reason || orionTarget.hours === 0)) {
-      const reason = orionTarget.reason || 'The contracted hours target is zero for this week; a positive TUI target is not established.';
-      gap('orion_contract_hours', reason, 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
-        [record(week, { field: 'Contracted weekly hours', hours: orionTarget.hours, reason })]);
+    if (weekTui && useSourceHours && (sourceTarget.reason || sourceTarget.hours === 0)) {
+      const reason = sourceTarget.reason || 'The contracted hours target is zero for this week; a positive TUI target is not established.';
+      gap(useCompassHours ? 'compass_contract_hours' : 'orion_contract_hours', reason, useCompassHours ? 'Review the dated Compass master run cut and its ownership. Provider hours amendments remain available in Contracting > Profile setup.' : 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
+        [record(week, { field: 'Contracted weekly hours', hours: sourceTarget.hours, reason })]);
     }
-    if (contractCore?.reason) gap('contract_core', contractCore.reason, useOrionHours
+    if (contractCore?.reason) gap('contract_core', contractCore.reason, useSourceHours
       ? 'Complete the dated route incentive windows and timezone in the profile Schedule A.'
       : 'Fill the contracted weekly core hours and route incentive windows in the profile Schedule A. Operations system utilization hours cannot replace the contract target.', 1,
-    [record(week, { field: useOrionHours ? 'Incentive windows / timezone' : 'Weekly core hours / incentive windows', reason: contractCore.reason })]);
+    [record(week, { field: useSourceHours ? 'Incentive windows / timezone' : 'Weekly core hours / incentive windows', reason: contractCore.reason })]);
     const mixedTui = weekTui && weekTerms.some((segment) => !tuiActive(segment.schedule));
     if (mixedTui) gap('tui_period_scope', 'TUI applicability changes within a week.', 'Confirm the contracted-hours allocation for the TUI portion before determining attainment.', 1, [record(week, { reason: 'TUI is enabled for only part of this week.' })]);
     if (tui.missingRecords && weekTui) {
@@ -116,15 +123,15 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       reportedAttainment: known(hours.hours) && commitment.hours > 0 ? hours.hours / commitment.hours : null,
       availableTuiAttainment: weekTui && !mixedTui && commitment.historical && commitment.hours > 0 && known(tui.hours) ? Math.min(1, tui.hours / commitment.hours) : null,
       attainment: !weekTui ? known(hours.hours) && commitment.hours > 0 && (commitment.source !== 'operations' || commitment.historical) ? hours.hours / commitment.hours : null
-        : !mixedTui && tui.complete && commitment.historical && (operationsSchedule.attendanceComplete ?? operationsSchedule.historical) && commitment.hours > 0 && known(tui.hours) ? Math.min(1, tui.hours / commitment.hours) : null,
+        : !mixedTui && tui.complete && commitment.historical && attendanceEstablished && commitment.hours > 0 && known(tui.hours) ? Math.min(1, tui.hours / commitment.hours) : null,
       tier: weekTerms.length && !weekTui ? 'Not applicable' : 'Eligibility review',
-      hoursBasis: hours.basis, missingHours: hours.missing, commitment, operationsSchedule: contractCore || orionTarget ? operationsSchedule : undefined,
+      hoursBasis: hours.basis, missingHours: hours.missing, commitment, operationsSchedule: contractCore || sourceTarget ? operationsSchedule : undefined,
       indicative: !commitment.historical || !!hours.missing || !!hours.provisional };
   });
   // A missing weekly input already identifies the exact affected duty/terms.
   // Do not repeat its consequence against every otherwise complete trip duty.
   const tuiGapWeeks = new Set(weekly.filter(week => [...gaps.values()].some(issue =>
-    /^(contract_core|orion_contract_hours|holiday_target|tui_period_scope|tui_attendance|contract_hours|historical_commitment|schedule_)/.test(issue.code)
+    /^(contract_core|orion_contract_hours|compass_contract_hours|holiday_target|tui_period_scope|tui_attendance|contract_hours|historical_commitment|schedule_)/.test(issue.code)
     && issue.records.some(row => row.date <= week.to && (row.through || row.date) >= week.from))).map(week => week.from));
   const lines = [], tripDetails = [], seenMileage = new Set();
   for (const fact of facts) {
@@ -268,10 +275,11 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     else { current.quantity += line.quantity; current.amountCents += line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
   const result = { ...data, ...(includeAdditionalService && inputs?.holidayCalculation ? { holidayCalculation: inputs.holidayCalculation } : {}), activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
-    ...(useOrionHours ? { sourceChecks: { orionContractHours: orionTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
+    ...(useSourceHours ? { sourceChecks: useCompassHours ? { compassContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || inputs?.master && Array.isArray(inputs.revisions)) }
+      : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: 14, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,

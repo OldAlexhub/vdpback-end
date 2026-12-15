@@ -183,7 +183,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       let inputs = null;
       try { inputs = prepared ? await prepared.inputs() : await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
       if (holidayCalculation) inputs = { ...inputs, holidayCalculation };
-      if (data.division.type !== 'uber' && payee.type === 'provider') {
+      if (data.division.type !== 'uber' && payee.type === 'provider' && data.division.code !== 'DIV_13') {
         let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
         try {
           if (!leaseInput.linksAvailable || !identitySource?.loadContractHourHistory) throw new Error();
@@ -192,6 +192,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         } catch { /* Keep reported activity and known money; missing weekly targets block only dependent calculations. */ }
         inputs = { ...inputs, orionCommitments, hoursAmendments };
       }
+      if (data.division.code === 'DIV_13') inputs = { ...inputs, hoursAmendments };
       const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await loadFuelPrices({ benchmark, from: period.from, to: period.to }); } catch { return null; }

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { compassHistory } from './fixtures/compass-hours.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -111,7 +112,7 @@ test('the first Contracting, report, profile, engine, statement or holiday calcu
     const database = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
     await database.seedStaff({ username: 'tester', password: 'test-password' });
     await database.updateContracting(state => { state.revisions.push(...structuredClone(revisions)); });
-    const warehouse = createWarehouseService({ source: { loadSnapshot: async () => rawFixture(), loadCalculationInputs: async () => null, loadProviderLinks: async () => [] },
+    const warehouse = createWarehouseService({ source: { loadSnapshot: async () => rawFixture(), loadCalculationInputs: async () => compassHistory(40, { providerId, operatorId }), loadProviderLinks: async () => [] },
       identitySource: { loadContractHourHistory: async () => ({ snapshots: [], eligibilities: [] }) } });
     const server = createApp({ database, sessionSecret: 'provider-handover-test-secret-32-chars', warehouse,
       divisionDirectory: { listDivisions: async () => [division] }, now: () => now }).listen(0, '127.0.0.1');

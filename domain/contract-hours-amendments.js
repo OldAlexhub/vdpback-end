@@ -42,13 +42,18 @@ export function createHoursAmendment({ revisions, division, providerId, input, a
     createdAt: now.toISOString(), createdBy: { id: actor.id, name: actor.displayName || actor.username } };
 }
 
-export function amendedWeeklyHours(amendment, orion) {
-  if (!amendment) return orion;
+export function amendedWeeklyHours(amendment, baseline) {
+  if (!amendment) return baseline;
+  const compass = baseline?.source === 'compass_master';
+  const comparison = { status: typeof baseline?.hours !== 'number' || baseline.checkIncomplete || compass && !baseline.historical ? 'unavailable' : baseline.hours === amendment.weeklyHours ? 'matching' : 'different',
+    hours: baseline?.hours ?? null, effectiveFrom: baseline?.effectiveFrom || baseline?.from || null,
+    ...(compass ? { differenceHours: Number.isFinite(baseline?.hours) ? Math.round((amendment.weeklyHours - baseline.hours) * 1e6) / 1e6 : null,
+      reason: baseline.reason || null, masterRevisions: baseline.masterRevisions || [] } : {}) };
   return { hours: amendment.weeklyHours, historical: true, source: 'contract_amendment', policy: CONTRACT_HOURS_POLICY,
     effectiveFrom: amendment.effectiveFrom, basis: 'Dated provider contracted-hours amendment', reason: null,
     amendment: structuredClone(amendment),
-    orionComparison: { status: typeof orion?.hours !== 'number' || orion.checkIncomplete ? 'unavailable' : orion.hours === amendment.weeklyHours ? 'matching' : 'different',
-      hours: orion?.hours ?? null, effectiveFrom: orion?.effectiveFrom || null } };
+    ...(compass ? { compassComparison: comparison, days: baseline.days, masterRevisions: baseline.masterRevisions, timezone: baseline.timezone, cutoffAt: baseline.cutoffAt }
+      : { orionComparison: comparison }) };
 }
 
 // Re-check under the project write lock, including weeks that previously used

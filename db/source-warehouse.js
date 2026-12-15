@@ -130,12 +130,15 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     async loadProviderLinks(providerId) {
       return read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': objectId(providerId) }, fields('kind orionId profiles.entityId profiles.division'), 30);
     },
+    async loadMasterHistory(divisionId) {
+      return read('masterruncutrevisions', { division: objectId(divisionId) }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId operatorId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId providerOwnershipEstablished startTime endTime status')}`), 1500);
+    },
     async loadCalculationInputs(divisionId, period) {
       const division = objectId(divisionId);
       const dateRange = { $gte: period.from, $lte: period.to };
       const [master, revisions, updates, pivitDays, uberBatches, scheduledDays] = await Promise.all([
         this.loadContractHours(divisionId),
-        read('masterruncutrevisions', { division }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId providerOwnershipEstablished startTime endTime status')}`), 1500),
+        this.loadMasterHistory(divisionId),
         read('weeklysupplyupdates', { division, weekStart: { $gte: new Date(period.from), $lt: new Date(Date.parse(period.to) + 86400000) } }, fields('provider weekStart weeklyHours active updatedAt')),
         read('pivitdays', { division, serviceDate: dateRange, publishedAt: { $ne: null } }, fields(`serviceDate publishedAt collectedAt publicationWarning submission ${nested('trips', 'tripNumber googleCalculatedMileage tripCurrentStatus')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage actualPickupAt actualDropoffAt')}`), 200),
         read('uberdailybatches', { division, serviceDate: dateRange }, fields(`location division serviceDate complete provisional collectedAt revision ${nested('paymentRecords', 'driverUuid transactionId kind component amount currency')}`), 200),

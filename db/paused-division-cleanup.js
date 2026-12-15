@@ -5,7 +5,7 @@ import { decodeSourceValue, encodeSourceValue, sourceHash, sourceRecordIds } fro
 const FEEDS = 'compass_finance_source_feeds', RECORDS = 'compass_finance_source_records';
 const fingerprint = value => sourceHash(encodeSourceValue(value));
 async function readFeeds(db, onProgress = () => {}) {
-  const feeds = [], cursor = db.collection(FEEDS).find({}).batchSize(8);
+  const feeds = [], cursor = db.collection(FEEDS).find({}).batchSize(64);
   let lastProgress = Date.now();
   try { for await (const row of cursor) {
     feeds.push(row);
@@ -85,9 +85,9 @@ export async function planPausedDivisionCleanup(db, { divisions, enabledCodes, o
     feedFingerprint: fingerprint(feeds.sort((a, b) => a._id.localeCompare(b._id))), summary, candidates: selected };
 }
 
-export async function applyPausedDivisionCleanup(db, plan, { importsStopped = false, backup } = {}) {
+export async function applyPausedDivisionCleanup(db, plan, { importsStopped = false, backup, onProgress = () => {} } = {}) {
   if (!importsStopped || typeof backup !== 'function') throw new Error('Stop Finance imports and provide a durable backup before applying cleanup.');
-  const feeds = await readFeeds(db);
+  const feeds = await readFeeds(db, onProgress);
   if (fingerprint(feeds.sort((a, b) => a._id.localeCompare(b._id))) !== plan.feedFingerprint) throw new Error('Source feeds changed. Create a new cleanup preview.');
   const seen = new Set();
   const batches = [];
@@ -95,7 +95,7 @@ export async function applyPausedDivisionCleanup(db, plan, { importsStopped = fa
   for (const item of plan.candidates) {
     if (![FEEDS, RECORDS].includes(item.collection) || seen.has(`${item.collection}:${item.id}`)) throw new Error('Invalid cleanup candidate.');
     seen.add(`${item.collection}:${item.id}`);
-    if (batch.length && (batch[0].collection !== item.collection || batch.length >= 100 || bytes + item.bytes > 8 * 1024 * 1024)) { batches.push(batch); batch = []; bytes = 0; }
+    if (batch.length && (batch[0].collection !== item.collection || batch.length >= 1000 || bytes + item.bytes > 8 * 1024 * 1024)) { batches.push(batch); batch = []; bytes = 0; }
     batch.push(item); bytes += item.bytes;
   }
   if (batch.length) batches.push(batch);
@@ -107,9 +107,14 @@ export async function applyPausedDivisionCleanup(db, plan, { importsStopped = fa
   }
   // Finish every backup before the first deletion. Exact bodies are compared
   // again on deletion; a changed candidate is retained and reported as conflict.
+  let backedUp = 0, lastProgress = Date.now();
+  onProgress({ phase: 'backing up exact candidates', total: plan.candidates.length, backedUp });
   for (const items of batches) {
     for (const row of await readBatch(items)) await backup({ collection: items[0].collection, row });
+    backedUp += items.length;
+    if (Date.now() - lastProgress > 10000) { onProgress({ phase: 'backing up exact candidates', total: plan.candidates.length, backedUp }); lastProgress = Date.now(); }
   }
+  onProgress({ phase: 'durable backup complete', backedUp });
   const result = { deletedFeeds: 0, deletedRecords: 0, conflicts: 0 };
   // Feed pointers must all be removed before deleting any of their records.
   batches.sort((a, b) => Number(a[0].collection === RECORDS) - Number(b[0].collection === RECORDS));
@@ -119,6 +124,7 @@ export async function applyPausedDivisionCleanup(db, plan, { importsStopped = fa
     if (deletion.deletedCount !== rows.length) throw new Error('Cleanup candidate changed during deletion. Stop imports and inspect the backup.');
     result[items[0].collection === FEEDS ? 'deletedFeeds' : 'deletedRecords'] += deletion.deletedCount;
     if ((await collection.find({ _id: { $in: items.map(item => item.id) } }).toArray()).length) throw new Error('Cleanup verification failed. Preserve the backup and stop imports.');
+    if (Date.now() - lastProgress > 10000) { onProgress({ phase: 'deleting and verifying candidates', ...result }); lastProgress = Date.now(); }
   }
   return result;
 }

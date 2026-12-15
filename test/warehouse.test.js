@@ -63,9 +63,9 @@ test('a prepared statement cycle shares large inputs once and produces identical
 });
 
 test('standard provider statements load exact Orion history separately from financial outages; independent and Uber statements do not', async () => {
-  const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_13', timezone: 'America/Chicago' };
-  const history = orionHistory(40, 'DIV_13', '2026-11-29', ids.provider, ids.division);
-  appendOrionSnapshot(history, 50, '2026-12-02');
+  const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_6', timezone: 'America/Chicago' };
+  const history = orionHistory(40, 'DIV_6', '2026-11-29', ids.provider, ids.division);
+  appendOrionSnapshot(history, 50, '2026-12-02', 'DIV_6');
   let calls = 0, failed = false;
   const source = { loadSnapshot: async () => raw, loadProviderLinks: async () => history.links, loadCalculationInputs: async () => ({}) };
   const identitySource = { async loadContractHourHistory(sourceIds) {
@@ -81,7 +81,7 @@ test('standard provider statements load exact Orion history separately from fina
   const unavailable = await warehouse.statement(ids.division, ids.provider, period);
   assert.equal(unavailable.weekly[0].contractedHours, null); assert.equal(unavailable.summary.completedTrips, 100);
   assert.ok(!JSON.stringify(unavailable).includes('private source failure'));
-  raw.providers[0].name = 'BIG STAR-13'; calls = 0;
+  raw.providers[0].name = 'BIG STAR-6'; calls = 0;
   const independent = await createWarehouseService({ source, identitySource }).statement(ids.division, ids.provider, period, period, [], ids.operator);
   assert.equal(independent.payee.type, 'operator'); assert.equal(calls, 0);
   raw.providers[0].name = 'Provider A'; raw.division.type = 'uber';
@@ -372,7 +372,7 @@ test('source facade exposes only projected reads; all performance queries are di
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);
   assert.equal(dated.settings.projection['actualReconciliation.baseline.revenueHours'], 1);
   assert.equal(options.retryWrites, false);
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
   assert.ok(calls.some((call) => call.collection === 'rostersourcelinks' && call.filter.kind === 'provider' && String(call.filter['profiles.entityId']) === ids.provider));
   for (const call of calls) {
     assert.ok(call.settings.projection);

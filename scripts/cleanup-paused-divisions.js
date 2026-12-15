@@ -14,7 +14,8 @@ try {
   if (apply && !importsStopped) throw new Error('Stop all Finance API instances and imports before applying cleanup with --imports-stopped. Start only the reviewed Division 13 build afterward.');
   const config = projectMongoConfig({ uri: process.env.MONGO_URL_PROJECT_DATABASE, databaseName: process.env.MONGO_PROJECT_DATABASE,
     sourceUri: process.env.MONGO_URL_READ_ONLY, sourceDatabaseName: process.env.MONGO_READ_ONLY_DATABASE });
-  client = new mongoose.mongo.MongoClient(config.uri, { appName: 'CompassFinance-paused-division-cleanup', maxPoolSize: 2, serverSelectionTimeoutMS: 15000, socketTimeoutMS: 120000 });
+  client = new mongoose.mongo.MongoClient(config.uri, { appName: 'CompassFinance-paused-division-cleanup', maxPoolSize: 2, serverSelectionTimeoutMS: 15000, socketTimeoutMS: 120000,
+    compressors: ['zlib'], zlibCompressionLevel: 1 });
   stage = 'project connection';
   await client.connect();
   directory = createDivisionDirectory({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE });
@@ -29,6 +30,7 @@ try {
   if (apply) {
     backup = await open(new URL(`backup-${Date.now()}.jsonl`, output), 'wx');
     const result = await applyPausedDivisionCleanup(client.db(config.databaseName), plan, { importsStopped,
+      onProgress: progress => { stage = progress.phase; console.log(JSON.stringify({ mode: 'guarded cleanup', ...progress })); },
       backup: async row => { await backup.writeFile(EJSON.stringify(row) + '\n'); await backup.sync(); } });
     await writeFile(new URL('applied.json', output), JSON.stringify({ ...result, at: new Date().toISOString(), preview: plan.summary }, null, 2));
     console.log(JSON.stringify({ mode: 'verified cleanup', ...result }));

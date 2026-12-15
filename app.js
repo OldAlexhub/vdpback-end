@@ -111,7 +111,8 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   registerInvoiceRoutes(app, { database, divisionDirectory, warehouse, sourceSync, now });
 
   app.get('/api/health', (request, response) => {
-    response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode, sourceRecordEncoding: SOURCE_RECORD_ENCODING });
+    response.json({ name: 'Compass Finance', status: 'ok', mode: database.mode, sourceRecordEncoding: database.storageLayout === 'collections-v2' ? 'current-gzip-v1' : SOURCE_RECORD_ENCODING,
+      ...(database.storageLayout ? { storageLayout: database.storageLayout, sourceRetention: database.storageLayout === 'collections-v2' ? 'current_results' : 'legacy' } : {}) });
   });
 
   app.get('/api/auth/session', (request, response) => {

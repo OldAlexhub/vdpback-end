@@ -19,13 +19,19 @@ export function createHolidayCalculation(rows, division, cycle, input, actor, no
     previousId: previous?.id || null, reason: 'Holiday calculation', at: now.toISOString(), by: { id: actor.id, name: actor.displayName || actor.username } };
 }
 
-export function holidayTarget(holiday, terms, from, to, originalHours) {
+export function holidayTarget(holiday, terms, from, to, originalHours, masterDays = null) {
   const dates = holiday?.dates.filter(date => date >= from && date <= to) || [];
   if (!dates.length) return null;
   const failure = reason => ({ originalHours, excludedHours: null, adjustedHours: null, dates, reason, policy: HOLIDAY_POLICY, days: [] });
   if (!Number.isFinite(originalHours) || originalHours <= 0) return failure('Holiday calculation needs a known positive weekly contracted-hours target.');
   const days = [];
   for (let date = from; date <= to; date = addDays(date, 1)) {
+    if (masterDays?.length) {
+      const rows = masterDays.filter(row => row.date === date);
+      if (rows.length !== 1 || !Number.isFinite(rows[0].scheduledHours) || rows[0].scheduledHours < 0) return failure('Holiday calculation needs complete dated Compass route-window hours for the week.');
+      days.push({ date, scheduledHours: rows[0].scheduledHours, excluded: dates.includes(date) });
+      continue;
+    }
     const term = terms.find(row => row.from <= date && row.through >= date), core = term?.schedule.contractCore;
     if (!core?.routes?.length || !core.timezone) return failure('Holiday calculation needs the dated contracted route windows for the full week.');
     const weekday = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][new Date(date + 'T12:00:00Z').getUTCDay()];

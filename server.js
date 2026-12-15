@@ -127,7 +127,7 @@ async function start() {
 
 start().catch(async (error) => {
   await closeResources();
-  const safe = /^(PORT must|Production requires|Set SESSION_SECRET|PUBLIC_API_URL|Set PUBLIC_API_URL|Set MONGO_URL_PROJECT_DATABASE|Choose a dedicated|The project connection|Cannot open the project|Set ADMIN_USERNAME|Cannot read the local demo)/.test(error.message);
+  const safe = /^(Finance storage migration is required|PORT must|Production requires|Set SESSION_SECRET|PUBLIC_API_URL|Set PUBLIC_API_URL|Set MONGO_URL_PROJECT_DATABASE|Choose a dedicated|The project connection|Cannot open the project|Set ADMIN_USERNAME|Cannot read the local demo)/.test(error.message);
   console.error(safe ? error.message : 'Compass Finance startup failed. Check the project database access and required environment settings.');
   process.exitCode = 1;
 });
