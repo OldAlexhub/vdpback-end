@@ -6,7 +6,8 @@ import { SOURCE_RECORD_ENCODING } from '../db/source-record-codec.js';
 dotenv.config({ path: new URL('../.env', import.meta.url), quiet: true });
 let client;
 try {
-  const args = process.argv.slice(2), apply = args.includes('--apply'), healthIndex = args.indexOf('--health-url');
+  const args = process.argv.slice(2), apply = args.includes('--apply'), healthIndex = args.indexOf('--health-url'), sizeIndex = args.indexOf('--min-bytes');
+  const minBytes = sizeIndex < 0 ? 0 : Number(args[sizeIndex + 1]);
   if (apply) {
     if (healthIndex < 0) throw new Error('Deploy the compatible reader first and supply --health-url https://YOUR-API/api/health.');
     const url = new URL(args[healthIndex + 1]);
@@ -19,7 +20,7 @@ try {
     sourceUri: process.env.MONGO_URL_READ_ONLY, sourceDatabaseName: process.env.MONGO_READ_ONLY_DATABASE });
   client = new mongoose.mongo.MongoClient(config.uri, { appName: 'CompassFinance-source-storage-compaction', maxPoolSize: 2, serverSelectionTimeoutMS: 15000 });
   await client.connect();
-  const result = await compactSourceRecords(client.db(config.databaseName), { apply, onProgress: progress => console.log(JSON.stringify({ mode: apply ? 'compacting' : 'read-only preview', ...progress })) });
+  const result = await compactSourceRecords(client.db(config.databaseName), { apply, minBytes, onProgress: progress => console.log(JSON.stringify({ mode: apply ? 'compacting' : 'read-only preview', ...progress })) });
   console.log(JSON.stringify({ mode: apply ? 'verified compaction' : 'read-only preview complete', ...result }));
 } catch (error) {
   console.error(/^(Deploy the compatible|Use the deployed|The deployed reader|Source compaction verification)/.test(error.message) ? error.message : 'Source compaction did not complete. Existing record identities and history were retained.');

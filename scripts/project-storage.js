@@ -11,7 +11,7 @@ try {
   await client.connect();
   const db = client.db(config.databaseName), stats = await db.command({ dbStats: 1, scale: 1 });
   console.log(JSON.stringify({ kind: 'database', documents: stats.objects, dataBytes: stats.dataSize, indexBytes: stats.indexSize, storageBytes: stats.storageSize }));
-  for (const name of ['compass_finance_state', 'compass_finance_source_records', 'compass_finance_source_feeds', 'compass_finance_source_sync', 'compass_finance_sessions']) {
+  for (const name of process.argv.includes('--summary') ? [] : ['compass_finance_state', 'compass_finance_source_records', 'compass_finance_source_feeds', 'compass_finance_source_sync', 'compass_finance_sessions']) {
     const stats = await db.command({ collStats: name, scale: 1 });
     console.log(JSON.stringify({ kind: 'collection', name, count: stats.count, bytes: stats.size, indexBytes: stats.totalIndexSize }));
     if (name === 'compass_finance_state' || name === 'compass_finance_source_records' || name === 'compass_finance_source_feeds') {

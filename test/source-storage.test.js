@@ -32,7 +32,7 @@ function fixture({ race = false } = {}) {
   let writes = 0;
   const collection = {
     find(filter) {
-      const values = [...data.values()].filter(row => filter._id ? filter._id.$in.includes(row._id) : !row.encoding && typeof row.json === 'string');
+      const values = [...data.values()].filter(row => filter._id ? filter._id.$in.includes(row._id) : !row.encoding && typeof row.json === 'string' && (!filter.$expr || Buffer.byteLength(row.json) >= filter.$expr.$gte[1]));
       return { batchSize() { return this; }, async *[Symbol.asyncIterator]() { yield* values; }, async toArray() { return values; }, async close() {} };
     },
     async bulkWrite(operations) {
@@ -66,4 +66,12 @@ test('a concurrent compactor cannot overwrite a record or change its identity', 
   const store = fixture({ race: true }), applied = await compactSourceRecords(store.db, { apply: true });
   assert.equal(applied.updated, 0); assert.equal(applied.conflicts, 1); assert.equal(store.writes(), 0);
   assert.deepEqual(decodeSourceRecord(store.data.get(store.plain._id)), store.plain);
+});
+
+test('size-priority conversion touches only qualifying source records and rejects invalid sizes', async () => {
+  const store = fixture();
+  const result = await compactSourceRecords(store.db, { apply: true, minBytes: 65536 });
+  assert.equal(result.scanned, 1); assert.equal(result.updated, 1); assert.equal(store.data.size, 2);
+  assert.equal(store.data.get('small').json, '{}');
+  await assert.rejects(compactSourceRecords(store.db, { minBytes: NaN }), /valid minimum/);
 });

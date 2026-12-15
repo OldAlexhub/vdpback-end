@@ -3,10 +3,12 @@ import { encodeSourceRecord, decodeSourceRecord } from './source-record-codec.js
 
 // Caller supplies the validated project DB. No feed, statement, invoice, account,
 // index or source write is performed. Exact old JSON is the compare-and-swap guard.
-export async function compactSourceRecords(db, { apply = false, onProgress = () => {} } = {}) {
+export async function compactSourceRecords(db, { apply = false, minBytes = 0, onProgress = () => {} } = {}) {
+  if (!Number.isSafeInteger(minBytes) || minBytes < 0 || minBytes > 15 * 1024 * 1024) throw new Error('Choose a valid minimum source record size.');
   const collection = db.collection('compass_finance_source_records');
   const result = { scanned: 0, candidates: 0, updated: 0, conflicts: 0, skipped: 0, beforeBytes: 0, afterBytes: 0, savedBytes: 0 };
-  const cursor = collection.find({ encoding: { $exists: false }, json: { $type: 'string' } }).batchSize(128);
+  const cursor = collection.find({ encoding: { $exists: false }, json: { $type: 'string' },
+    ...(minBytes ? { $expr: { $gte: [{ $strLenBytes: { $ifNull: ['$json', ''] } }, minBytes] } } : {}) }).batchSize(128);
   let batch = [], lastProgress = Date.now(), batchBytes = 0;
   async function flush() {
     if (apply && batch.length) {
