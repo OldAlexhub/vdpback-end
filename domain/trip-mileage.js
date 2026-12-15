@@ -46,6 +46,7 @@ export function createMileageReader(inputs, snapshot = {}) {
         else if (!pinned && new Set(values.map(row => distance(row.googleCalculatedMileage))).size > 1) problem = 'Copies of this trip report different mileage values.';
         else if (miles === null) problem = 'Mileage is not supplied for this completed trip.';
         matches.push({ id: tripId, miles: problem ? null : miles, reason: problem,
+          pickupAt: trip.actualPickupAt || null, dropoffAt: trip.actualDropoffAt || null,
           evidence: { batchId: id(batch), publishedAt: batch.publishedAt, field: 'googleCalculatedMileage', pinned } });
       }
     }

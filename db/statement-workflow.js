@@ -6,6 +6,7 @@ import { currentStatements, statementStream, statementPayee, statementReadiness 
 import { isIndependentGroup } from '../domain/payees.js';
 import { hasStatementData } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
+import { holidaysAreCurrent } from '../domain/statement-holidays.js';
 
 const fail = (message, status = 400) => { throw new StatementError(message, status); };
 const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
@@ -18,6 +19,7 @@ const approvalFor = (data, id) => (data.statementApprovals || []).find(row => ro
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
 const assertCurrent = (data, statement) => {
   if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
+  if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
   if (data.calculationLibrary && statement.selection) {
     const payee = statementPayee(statement);
@@ -75,14 +77,15 @@ export function statementWorkflow(read, update, readApprovalState = read) {
       const data = await read({ divisionId, cycleId }, { summary: true });
       return currentStatements(data, divisionId, cycleId).filter(statement => hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement))).map(statement => {
         const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []);
-        const stream = statementStream(statement), review = hoursChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
+        const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
+        const stream = statementStream(statement), review = hoursChanged || holidaysChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
-        if (hoursChanged) readiness.ready = false;
+        if (hoursChanged || holidaysChanged) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
-          readiness, review, hoursChanged, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
+          readiness, review, hoursChanged, holidaysChanged, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
-          status: hoursChanged ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
+          status: hoursChanged || holidaysChanged ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
         };
       }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
     },

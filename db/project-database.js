@@ -17,6 +17,7 @@ import { statementWorkflow } from './statement-workflow.js';
 import { statementStream } from '../domain/statement-readiness.js';
 import { invoiceStore } from './invoice-store.js';
 import { statementTollEvidence } from '../domain/retained-tolls.js';
+import { createHolidayCalculation, currentHolidayCalculation, holidaysAreCurrent } from '../domain/statement-holidays.js';
 
 import { openLocalProjectState } from './local-project-state.js';
 import { openMongoProjectState } from './mongo-project-state.js';
@@ -40,8 +41,8 @@ export function createProjectDatabase(storage) {
     sourceSyncStore: storage.sourceSyncStore,
     ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions'], scope, options),
-      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions'], scope),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'statementHolidayCalculations'], scope, options),
+      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations'], scope),
       () => read(['statementReleases', 'statementRecalls', 'statementApprovals'])),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
@@ -110,9 +111,10 @@ export function createProjectDatabase(storage) {
       }, ['calculationLibrary', 'calculationRevisions']);
       return count;
     },
-    async listStatements(divisionId) {
-      const data = await read(['statements', 'statementReleases'], { divisionId }, { summary: true });
-      return (data.statements || []).filter((row) => row.division.id === divisionId).map((row) => ({
+    async listStatements(divisionId, { cycleId, payeeId, payeeType } = {}) {
+      const data = await read(['statements', 'statementReleases'], { divisionId, cycleId, payeeId, payeeType }, { summary: true });
+      return (data.statements || []).filter((row) => row.division.id === divisionId && (!cycleId || row.cycle.id === cycleId)
+        && (!payeeId || (row.payee?.id || row.provider.id) === payeeId && (row.payee?.type || 'provider') === (payeeType || 'provider'))).map((row) => ({
         id: row.id, version: row.version, provider: structuredClone(row.provider), ...(row.payee ? { payee: structuredClone(row.payee) } : {}), cycle: structuredClone(row.cycle),
         status: (data.statementReleases || []).some(release => release.statementId === row.id) ? 'released' : 'draft', createdAt: row.createdAt, updatedAt: row.updatedAt,
       })).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version);
@@ -120,6 +122,19 @@ export function createProjectDatabase(storage) {
     async getStatement(divisionId, statementId) {
       const data = await read(['statements'], { ids: [statementId] });
       return structuredClone((data.statements || []).find((row) => row.id === statementId && row.division.id === divisionId) || null);
+    },
+    async getStatementHolidays(divisionId, cycleId) {
+      const data = await read(['statementHolidayCalculations']);
+      return structuredClone(currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId));
+    },
+    async saveStatementHolidays(division, cycle, input, actor, now) {
+      let saved;
+      await updateData(current => {
+        const rows = current.statementHolidayCalculations || [];
+        saved = createHolidayCalculation(rows, division, cycle, input, actor, now);
+        return !saved || rows.some(row => row.id === saved.id) ? current : { ...current, statementHolidayCalculations: [...rows, saved] };
+      }, ['statementHolidayCalculations']);
+      return structuredClone(saved);
     },
     async getStatementTollEvidence(divisionId, payee, period) {
       const data = await read(['statements', 'statementTollEvidence'], { divisionId, cycleId: `VDP-${period.from}`, payeeType: payee.type, payeeId: payee.id });
@@ -131,6 +146,7 @@ export function createProjectDatabase(storage) {
       let saved;
       await updateData((current) => {
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
+        if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
         const statements = current.statements || [];
         const stream = statements.filter((row) => row.division.id === statement.division.id && (row.payee?.type || 'provider') === (statement.payee?.type || 'provider') && (row.payee?.id || row.provider.id) === (statement.payee?.id || statement.provider.id) && row.cycle.id === statement.cycle.id);
         if (statement.financial?.status === 'unavailable' && stream.some(row => row.financial?.status === 'available')) throw new StatementError('Financial adjustments could not be verified. Please retry; the previous VDP is retained.', 503);
@@ -155,7 +171,7 @@ export function createProjectDatabase(storage) {
           ...(evidence.length ? { statementTollEvidence: [...archive.filter(row => row.id !== key), { id: key, records: evidence }] } : {}),
           ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
           statementHeads: [...heads.filter(row => row.stream !== key), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations'], { divisionId: statement.division.id, cycleId: statement.cycle.id,
         payeeType: statement.payee?.type || 'provider', payeeId: statement.payee?.id || statement.provider.id });
       return structuredClone(saved);
     },

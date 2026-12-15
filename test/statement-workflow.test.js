@@ -41,6 +41,55 @@ async function reviewed(database, draft = statement()) {
   return { saved, entry: { statementId: saved.id, reviewId: review.id } };
 }
 
+test('holiday updates invalidate the cycle drafts and stale saves, while a released statement remains fixed', async t => {
+  const { database } = await fixture(t);
+  const first = await reviewed(database);
+  const released = (await database.releaseStatements(division.id, [first.entry], actor, now))[0];
+  const fixed = await database.getStatement(division.id, first.saved.id);
+  const second = await reviewed(database, statement(other));
+  const holiday = await database.saveStatementHolidays(division, cycle, { cycleId: cycle.id, dates: ['2026-11-26'], expectedId: null }, actor, now);
+  assert.equal((await database.getStatementHolidays(division.id, cycle.id)).id, holiday.id);
+  const queue = await database.statementQueue(division.id, cycle.id);
+  assert.ok(queue.every(row => row.holidaysChanged && !row.review));
+  await assert.rejects(database.saveStatement(statement(other), actor, now), /Holiday dates changed/);
+  await assert.rejects(database.releaseStatements(division.id, [second.entry], actor, now), /Holiday dates changed/);
+  const recalculated = { ...buildStatement({ division, cycle, terms: [], data: { ...data(), holidayCalculation: holiday } }), selection: first.saved.selection };
+  const fresh = await database.saveStatement(recalculated, actor, now);
+  assert.notEqual(fresh.id, fixed.id);
+  assert.deepEqual(await database.getStatement(division.id, fixed.id), fixed);
+  assert.equal((await database.releasedStatement(released.id, links)).id, fixed.id);
+  assert.equal((await database.statementQueue(division.id, cycle.id)).find(row => row.id === fresh.id).holidaysChanged, false);
+});
+
+test('holiday endpoint queues all providers from saved source data without requesting recollection', async t => {
+  const { database } = await fixture(t); const calculated = [], recollections = [];
+  const app = createApp({ database, sessionSecret: 'holiday-fixture-session-secret-32-characters', now: () => now,
+    divisionDirectory: { listDivisions: async () => [division] }, pivitRecollection: { refresh: async () => { recollections.push(true); } },
+    warehouse: { directory: async () => ({ providers: [provider, other] }), statement: async (divisionId, providerId, period, history, terms, operatorId, amendments, holidayCalculation) => {
+      calculated.push(providerId); return { ...data(providerId === provider.id ? provider : other), holidayCalculation };
+    } } });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(origin + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'accounting', password: 'fixture-password', role: 'staff' }) });
+  const headers = { Cookie: login.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
+  const base = `${origin}/api/staff/divisions/${division.id}`;
+  const initial = await fetch(base + '/statement-holidays?cycleId=' + cycle.id, { headers });
+  assert.deepEqual(await initial.json(), { id: null, dates: [] });
+  const submit = await fetch(base + '/statement-holidays', { method: 'POST', headers, body: JSON.stringify({ cycleId: cycle.id, dates: ['2026-11-26'], expectedId: null }) });
+  assert.equal(submit.status, 202);
+  const result = await submit.json(); assert.equal(result.run.kind, 'holiday');
+  let queue;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    queue = await (await fetch(base + '/statement-queue?cycleId=' + cycle.id, { headers })).json();
+    if (!queue.run.running) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(queue.run.running, false); assert.deepEqual(queue.run.errors, []);
+  assert.deepEqual(calculated.sort(), [provider.id, other.id].sort()); assert.deepEqual(recollections, []);
+  assert.equal(queue.rows.length, 2); assert.ok(queue.rows.every(row => !row.holidaysChanged));
+});
+
 test('changing one draft invalidates review even after reverting; released and recalled documents remain fixed', async t => {
   const { database } = await fixture(t);
   const first = await reviewed(database);

@@ -41,6 +41,7 @@ export function staffPermission(request) {
   if (/\/invoicing(?:\/|$)/.test(path)) return [write || path.endsWith('/export') ? 'invoices.edit' : 'invoices.view'];
   if (write && /\/statement-reviews$/.test(path)) return ['statements.review'];
   if (write && /\/statement-runs$/.test(path)) return ['statements.edit', 'statements.review'];
+  if (write && /\/statement-holidays$/.test(path)) return ['statements.edit', 'statements.review'];
   if (write && /\/statement-releases(?:\/[^/]+\/recall)?$/.test(path)) return ['statements.release'];
   if (write && /\/statement-questions(?:\/|$)/.test(path)) return ['statements.respond'];
   if (path.includes('/statement')) return [write ? 'statements.edit' : 'statements.view'];

@@ -107,7 +107,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
       return resolveProviderIdentity(data, providerId, links, registrations);
     },
-    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = []) {
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null) {
       const { data, history } = await snapshot(divisionId, period, historyPeriod);
       const payee = data?.payees.find((row) => row.type === (operatorId ? 'operator' : 'provider') && row.id === (operatorId || providerId));
       if (!payee) return null; // Big Star grouping providers cannot receive a consolidated draft.
@@ -157,6 +157,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       } catch { /* Keep service activity available; missing financial data is never zero. */ }
       let inputs = null;
       try { inputs = await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
+      if (holidayCalculation) inputs = { ...inputs, holidayCalculation };
       if (data.division.type !== 'uber' && payee.type === 'provider') {
         let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
         try {

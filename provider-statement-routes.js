@@ -8,7 +8,10 @@ function providerDocument(statement) {
     schedule: Object.fromEntries(Object.entries(term.schedule).filter(([key]) => !['source', 'notes', 'reviewNotes', 'contractReference', 'handover', 'revisionId'].includes(key))),
     agreement: { id: term.agreement.id, name: term.agreement.name },
   }));
-  if (visible.calculation) visible.calculation = { ...visible.calculation, gaps: [], tui: visible.calculation.tui ? { ...visible.calculation.tui, rows: [] } : null };
+  if (visible.calculation) visible.calculation = { ...visible.calculation, gaps: [],
+    ...(visible.calculation.tripDetails ? { tripDetails: visible.calculation.tripDetails.map(({ sourceId, ...row }) => row) } : {}),
+    tui: visible.calculation.tui ? { ...visible.calculation.tui, rows: (visible.calculation.tui.rows || []).map(({ factId, dutyId, source, sourceBasis, ...row }) => row) } : null };
+  if (visible.holidayCalculation) visible.holidayCalculation = { dates: visible.holidayCalculation.dates, policy: visible.holidayCalculation.policy };
   visible.review = { amountCents: statement.review.amountCents, at: statement.review.at };
   visible.release = { id: statement.release.id, at: statement.release.at, supersedesId: statement.release.supersedesId };
   return visible;

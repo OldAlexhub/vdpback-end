@@ -44,11 +44,11 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const payee = directory && directoryPayees(directory, division).find((row) => row.type === payeeType && row.id === input.providerId.toLowerCase());
     if (!payee) throw new StatementError('This recipient is unavailable. Big Star division groups use individual operator statements.', 404);
     await reconcileProviderHandovers(database, division, directory, now());
-    const [library, revisions] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions()]);
+    const [library, revisions, holidayCalculation] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycle.id)]);
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
-      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : []);
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], payeeType === 'provider' ? holidayCalculation : null);
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
@@ -56,23 +56,24 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   const runKey = (division, cycleId) => `${division.id}:${cycleId}`;
   const savedSelection = saved => saved.selection || { providerId: saved.payee?.id || saved.provider.id, payeeType: saved.payee?.type || 'provider', cycleId: saved.cycle.id };
   const sameSelection = (left, right) => !!left && !!right && left.providerId === right.providerId && left.payeeType === right.payeeType && (left.scheduleId || '') === (right.scheduleId || '');
-  const runSummary = run => run ? { id: run.id, running: run.running, queued: run.queued, refreshing: run.force, phase: run.phase, startedAt: run.startedAt, completedAt: run.completedAt,
+  const runSummary = run => run ? { id: run.id, running: run.running, queued: run.queued, refreshing: run.force, kind: run.kind, phase: run.phase, startedAt: run.startedAt, completedAt: run.completedAt,
     total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, errors: run.errors } : null;
   const runStatus = run => run ? { ...runSummary(run), completed: run.completed || [] } : null;
-  async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null) {
+  async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null, kind = 'source') {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
     const key = runKey(division, cycleId), previous = runs.get(key);
     if (previous?.running) {
-      if (!force) return previous;
+      if (!force && kind !== 'holiday') return previous;
+      if (kind === 'holiday' && previous.kind === 'holiday' && previous.queued) return previous;
       // Coalesce fresh requests, but never let a cached calculation swallow a sync.
       // At most one fresh run waits behind the active calculation for this cycle.
-      if (previous.force && previous.queued) {
+      if (force && previous.force && previous.queued) {
         if (!sameSelection(previous.selection, selection)) previous.selection = null;
         return previous;
       }
-      if (previous.force && (!previous.selection || sameSelection(previous.selection, selection))) return previous;
+      if (force && previous.force && (!previous.selection || sameSelection(previous.selection, selection))) return previous;
     }
-    const run = { id: randomUUID(), running: true, queued: !!previous?.running, force, selection, startedAt: now().toISOString(), completedAt: null,
+    const run = { id: randomUUID(), running: true, queued: !!previous?.running, force, selection, kind, startedAt: now().toISOString(), completedAt: null,
       errors: [], total: 0, processed: 0, changed: 0, unchanged: 0, ready: 0, pending: 0, completed: previous?.completed || [] };
     runs.set(key, run);
     const calculate = async () => {
@@ -83,7 +84,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
         const payees = directoryPayees(directory, division).filter(row => run.selection
-          ? row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider') : row.hasOperations);
+          ? row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider') : row.hasOperations && (kind !== 'holiday' || row.type === 'provider'));
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
         const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.contentHash]));
@@ -155,6 +156,20 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const run = await generate(division, cycleId, request.session.user, request.body.refresh === true, selection);
     response.status(202).json({ accepted: true, run: runStatus(run) });
   }));
+  app.get(base + '/statement-holidays', requireStaff, handle(async (request, response, division) => {
+    const cycleId = request.query.cycleId;
+    if (division.code !== 'DIV_13' || typeof cycleId !== 'string' || !(await cyclesFor(division, cycleId.slice(4, 8))).some(row => row.id === cycleId)) throw new StatementError('Choose a completed Division 13 pay cycle.');
+    response.json(await database.getStatementHolidays(division.id, cycleId) || { id: null, dates: [] });
+  }));
+  app.post(base + '/statement-holidays', requireStaff, handle(async (request, response, division) => {
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit holiday dates from the staff portal.', 403);
+    const cycleId = request.body?.cycleId;
+    const cycle = typeof cycleId === 'string' && (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
+    if (!cycle) throw new StatementError('Choose a completed pay cycle.');
+    const holiday = await database.saveStatementHolidays(division, cycle, request.body, request.session.user, now());
+    const run = await generate(division, cycleId, request.session.user, false, null, 'holiday');
+    response.status(202).json({ holiday, run: runStatus(run) });
+  }));
   app.get(base + '/statement-queue', requireStaff, handle(async (request, response, division) => {
     const cycleId = request.query.cycleId;
     if (typeof cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(cycleId)) throw new StatementError('Choose a pay cycle.');
@@ -182,6 +197,10 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     response.status(201).json(await database.replyStatementQuestion(request.params.questionId, { divisionId: division.id }, request.body, request.session.user, now()));
   }, false));
   app.get(base + '/statement-options', requireStaff, handle(async (request, response, division) => {
+    if (request.query.view === 'queue') {
+      response.json({ cycles: await cyclesFor(division, request.query.year), asOf: currentCalendarDate(now()) });
+      return;
+    }
     const period = reportingPeriod({}, now(), division.serviceType);
     const [directory, cycles, library] = await Promise.all([warehouse.directory(division.id, period, period), cyclesFor(division, request.query.year), database.getCalculationLibrary()]);
     if (!directory) throw new StatementError('This division is not available.', 404);
@@ -192,7 +211,13 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       schedules: calculationEngineView(library, division).schedules.map(({ id, name }) => ({ id, name })),
       asOf: currentCalendarDate(now()) });
   }));
-  app.get(base + '/statements', requireStaff, handle(async (request, response, division) => response.json({ statements: await database.listStatements(division.id) }), false));
+  app.get(base + '/statements', requireStaff, handle(async (request, response, division) => {
+    const { cycleId, payeeId, payeeType } = request.query;
+    if (cycleId !== undefined && (typeof cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(cycleId))
+      || payeeId !== undefined && (typeof payeeId !== 'string' || !/^[a-f\d]{24}$/i.test(payeeId))
+      || payeeType !== undefined && !['provider', 'operator'].includes(payeeType)) throw new StatementError('Choose a valid statement history.');
+    response.json({ statements: await database.listStatements(division.id, { cycleId, payeeId, payeeType }) });
+  }, false));
   app.get(base + '/statements/preview', requireStaff, handle(async (request, response, division) => response.json(await preview(request.query, division))));
   app.get(base + '/statements/:statementId', requireStaff, handle(async (request, response, division) => {
     const statement = await database.getStatement(division.id, request.params.statementId);

@@ -197,6 +197,23 @@ function masterInput() {
       daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '08:00', endTime: '17:00', status: 'active', weekdayOverrides: [{ day: 'TUE', fields: ['provider'], providerId: 'other' }] }] }] };
 }
 
+test('holiday targets keep all worked hours and trip core while recalculating the earned tier', () => {
+  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 20, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
+  const inputs = { ...masterInput(), ...mileageInput([5, 8, 10]), orionCommitments: orionHistory(20) };
+  const worked = fact({ route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: '2026-11-16T14:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const before = calculate([worked], [contracted], inputs, 'standard', null, 'DIV_13');
+  // Even when work occurred on the selected holiday, its hours remain credited.
+  const after = calculate([worked], [contracted], { ...inputs, holidayCalculation: { id: 'holiday', dates: ['2026-11-16'] } }, 'standard', null, 'DIV_13');
+  assert.equal(before.weekly[0].tui.hours, 9); assert.equal(after.weekly[0].tui.hours, 9);
+  assert.equal(before.weekly[0].contractedHours, 20); assert.equal(after.weekly[0].contractedHours, 10);
+  assert.equal(after.weekly[0].attainment, .9); assert.equal(before.weekly[0].attainment, .45);
+  assert.equal(after.calculation.estimatedCoreCents, before.calculation.estimatedCoreCents);
+  assert.equal(after.summary.completedTrips, before.summary.completedTrips);
+  assert.equal(after.calculation.earnedIncentiveCents, 338);
+  assert.equal(after.calculation.tripDetails.reduce((sum, trip) => sum + trip.incentiveCents, 0), 338);
+});
+
 test('entered mileage TUI tiers calculate per week from clipped contract attainment and add each earned increment once', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 10, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };

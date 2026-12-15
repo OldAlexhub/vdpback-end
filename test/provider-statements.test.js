@@ -205,6 +205,12 @@ test('statement API enforces authentication, division, shared cycles and unchang
   assert.equal((await get(base + '/statements/' + id)).status, 200);
   assert.equal((await get(base + '/statements')).status, 200);
   failDirectory = false;
+  const compact = await get(base + '/statement-options?view=queue&year=2026');
+  assert.equal(compact.status, 200);
+  assert.deepEqual(Object.keys(await compact.json()).sort(), ['asOf', 'cycles']);
+  const scoped = await (await get(base + '/statements?' + new URLSearchParams({ cycleId: cycle.id, payeeId: providerId, payeeType: 'provider' }))).json();
+  assert.deepEqual(scoped.statements.map(row => row.id), [id]);
+  assert.equal((await get(base + '/statements?payeeType=all')).status, 400);
   const failed = await get(previewUrl);
   assert.equal(failed.status, 503);
   assert.ok(!(await failed.text()).includes('secret'));
