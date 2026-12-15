@@ -136,11 +136,29 @@ export function createProjectDatabase(storage) {
       }, ['statementHolidayCalculations']);
       return structuredClone(saved);
     },
-    async getStatementTollEvidence(divisionId, payee, period) {
-      const data = await read(['statements', 'statementTollEvidence'], { divisionId, cycleId: `VDP-${period.from}`, payeeType: payee.type, payeeId: payee.id });
-      const key = [divisionId, payee.type, payee.id, `VDP-${period.from}`].join(':');
-      return statementTollEvidence([{ tollEvidence: (data.statementTollEvidence || []).find(row => row.id === key)?.records || [] }, ...(data.statements || []).filter(row => row.division.id === divisionId && row.cycle.startDate === period.from
-        && row.cycle.endDate === period.to && (row.payee?.type || 'provider') === payee.type && (row.payee?.id || row.provider.id) === payee.id)]);
+    async getStatementTollEvidence(divisionId, payee, period, vehicleIds = []) {
+      const cycleId = `VDP-${period.from}`, vehicles = new Set(vehicleIds);
+      // sourceProviderIds comes from the canonical independent-payee directory,
+      // never from a request body. Old grouping statements can hold the only
+      // surviving transaction evidence after the source history rolls forward.
+      const recipients = [{ type: payee.type, id: payee.id }, ...(payee.type === 'operator' && vehicles.size
+        ? [...new Set(payee.sourceProviderIds || [])].map(id => ({ type: 'provider', id })) : [])];
+      const scopes = recipients.map(row => ({ divisionId, cycleId, payeeType: row.type, payeeId: row.id }));
+      const data = await read(['statements', 'statementTollEvidence'], scopes.length === 1 ? scopes[0] : { any: scopes });
+      const evidence = recipients.map((recipient, index) => {
+        const key = [divisionId, recipient.type, recipient.id, cycleId].join(':');
+        const rows = [{ tollEvidence: (data.statementTollEvidence || []).find(row => row.id === key)?.records || [] }, ...(data.statements || []).filter(row => row.division.id === divisionId && row.cycle.startDate === period.from
+          && row.cycle.endDate === period.to && (row.payee?.type || 'provider') === recipient.type && (row.payee?.id || row.provider.id) === recipient.id)];
+        const entries = statementTollEvidence(rows);
+        if (!index) return entries;
+        // Import transaction evidence only for vehicles observed for this
+        // operator in the cycle. Dated ownership is checked again downstream;
+        // provider totals and other operators' charges are never allocated.
+        return entries.filter(row => [row.vehicleId, ...(row.candidateVehicleIds || [])].some(id => vehicles.has(id)));
+      });
+      // A later operator-specific correction/conflict must not be replaced by
+      // a copy from the former consolidated grouping statement.
+      return [...new Map([...evidence.slice(1).flat(), ...evidence[0]].map(row => [row.id, row])).values()];
     },
     async saveStatement(statement, actor, now = new Date()) {
       let saved;

@@ -61,7 +61,7 @@ async function start() {
   const computation = createWarehouseCompute(); resources.push(computation);
   if (sourceSync) resources.push(sourceSync);
   const warehouse = createWarehouseService({ source: warehouseSource, financeSource, identitySource: orionContracts, fuelPrices,
-    retainedTolls: (divisionId, payee, period) => database.getStatementTollEvidence(divisionId, payee, period),
+    retainedTolls: (divisionId, payee, period, vehicleIds) => database.getStatementTollEvidence(divisionId, payee, period, vehicleIds),
     compute: computation.compute, sourceSync, reportNamespace: sqlSourceNamespace(process.env, `reports-v2:${performanceSource?.namespace || 'warehouse'}`),
     ...(sourceSync ? { sourceVersion: sourceSync.version, isFreshRead: sourceSync.isFresh, cacheMs: Infinity } : {}) });
   const contractHours = createContractHoursService({ source: warehouseSource, orion: orionContracts });

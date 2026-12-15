@@ -197,7 +197,7 @@ test('Mongo scoped reviews, releases, approvals and questions preserve history a
   await storage.close();
 });
 
-test('empty-cycle drafts leave the actionable queue while real financial records and all saved history remain', async () => {
+test('Division 13 drafts without service leave the queue, including financial-only drafts; saved records remain', async () => {
   const fake = fakeMongo(), storage = await openMongoProjectState(config, fake), database = createProjectDatabase(storage);
   const division = { id: 'division-13', code: 'DIV_13' }, cycle = { id: 'VDP-2026-11-16' };
   const empty = { id: 'empty', version: 1, createdAt: '2026-12-01', division, cycle, provider: { id: 'idle', name: 'Previously active' },
@@ -209,13 +209,14 @@ test('empty-cycle drafts leave the actionable queue while real financial records
   await importProjectState(storage, { version: 1, users: [], statements: [empty, working, credit] });
   const before = await storage.read(['statements']);
   for (const row of fake.tables.get('compass_finance_state').values()) if (row.key === 'statements' && row.kind === 'item') {
-    row.summaryVersion = 1;
-    const summary = JSON.parse(row.summaryJson); delete summary.hasStatementData; row.summaryJson = JSON.stringify(summary);
+    row.summaryVersion = 4;
+    const summary = JSON.parse(row.summaryJson); delete summary.hasStatementService; row.summaryJson = JSON.stringify(summary);
   }
   const queue = await database.statementQueue(division.id, cycle.id);
-  assert.deepEqual(queue.map(row => row.id).sort(), ['credit', 'working']);
+  assert.deepEqual(queue.map(row => row.id).sort(), ['working']);
   assert.equal(queue.find(row => row.id === 'working').readiness.gaps[0].records[0].dutyId, 'worked-duty');
-  assert.equal(queue.find(row => row.id === 'credit').readiness.amountCents, 5000);
+  assert.equal((await database.getStatement(division.id, credit.id)).calculation.knownSubtotalCents, 5000);
+  await assert.rejects(database.reviewStatement(division.id, { statementId: credit.id }, { id: 'staff' }), /no reported trips or worked hours/);
   assert.equal((await database.listStatements(division.id)).length, 3);
   assert.deepEqual(await database.getStatement(division.id, empty.id), empty);
   await assert.rejects(database.reviewStatement(division.id, { statementId: empty.id }, { id: 'staff' }), /no reported activity or financial record/);

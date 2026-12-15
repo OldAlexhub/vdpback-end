@@ -128,7 +128,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
         leaseInput.operatorLinks = identities.filter((link) => link.kind === 'operator');
         const usedVehicles = new Set(data.facts.filter((fact) => operatorIds.has(fact.operatorId)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
-        const previousTolls = data.division.code === 'DIV_13' ? await retainedTolls?.(divisionId, payee, period) || [] : [];
+        const previousTolls = data.division.code === 'DIV_13' ? await retainedTolls?.(divisionId, payee, period, [...usedVehicles]) || [] : [];
         const raw = prepareFastrakTolls(data, identities, prepareSunpassTolls(data, identities, retainHistoricalTolls(data, await financeSource.load({
           operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator' && link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
           vehicleIds: [...new Set(identities.filter((link) => link.kind === 'vehicle' && link.profiles.some((profile) => usedVehicles.has(profile.entityId))).map((link) => link.sourceId))], period,

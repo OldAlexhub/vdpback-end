@@ -4,7 +4,7 @@ import { retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
 import { isIndependentGroup } from '../domain/payees.js';
-import { hasStatementData } from '../domain/statement-activity.js';
+import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
 import { holidaysAreCurrent } from '../domain/statement-holidays.js';
 
@@ -75,7 +75,16 @@ export function statementWorkflow(read, update, readApprovalState = read) {
     },
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
-      return currentStatements(data, divisionId, cycleId).filter(statement => hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement))).map(statement => {
+      return currentStatements(data, divisionId, cycleId).map(statement => {
+        if (statement.division.code !== 'DIV_13' || hasStatementService(statement)) return statement;
+        const release = releaseFor(data, statementStream(statement));
+        return release ? (data.statements || []).find(row => row.id === release.statementId) || statement : statement;
+      }).filter(statement => {
+        // Delivered/approved history remains accessible, including after recall.
+        if (releaseFor(data, statementStream(statement))?.statementId === statement.id) return true;
+        if (statement.division.code === 'DIV_13') return hasStatementService(statement);
+        return hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement));
+      }).map(statement => {
         const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []);
         const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
         const stream = statementStream(statement), review = hoursChanged || holidaysChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
@@ -97,6 +106,7 @@ export function statementWorkflow(read, update, readApprovalState = read) {
         const statement = getStatement(data, divisionId, input?.statementId);
         assertCurrent(data, statement);
         if (!hasStatementData(statement)) fail('There is no reported activity or financial record to include in a VDP for this cycle.', 409);
+        if (statement.division.code === 'DIV_13' && !hasStatementService(statement)) fail('There are no reported trips or worked hours to include in a VDP for this cycle.', 409);
         if (statement.contentHash !== input.contentHash) fail('This calculation changed. Refresh before reviewing.', 409);
         const readiness = statementReadiness(statement);
         if (!readiness.ready) fail('Resolve the reported calculation gaps and refresh before marking this VDP reviewed.', 409);
