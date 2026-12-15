@@ -14,6 +14,8 @@ import { contractHoursHistory } from './domain/contract-hours-amendments.js';
 export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
   const runs = new Map();
   const freshReads = action => sourceSync ? sourceSync.fresh(action) : action();
+  const savedReads = action => sourceSync?.savedOnly ? sourceSync.savedOnly(action) : action();
+  const calculationError = (error, fallback) => error instanceof StatementError || error.code === 'SAVED_SOURCE_UNAVAILABLE' ? error.message : fallback;
   const base = '/api/staff/divisions/:divisionId';
   const handle = (action, resolveDivision = true) => async (request, response) => {
     try {
@@ -33,22 +35,23 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const schedule = await database.getPayCycleSchedule(chosen);
     return schedule.cycles.filter((row) => row.startDate >= historyStartDate(division.serviceType) && row.endDate <= today);
   }
-  async function preview(input, division) {
+  async function preview(input, division, context = null) {
     if (!input || typeof input.providerId !== 'string' || !/^[a-f\d]{24}$/i.test(input.providerId) || typeof input.cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(input.cycleId) || input.scheduleId !== undefined && (typeof input.scheduleId !== 'string' || input.scheduleId.length > 150)) throw new StatementError('Choose a provider, completed pay cycle and valid Schedule A reference.');
-    const cycle = (await cyclesFor(division, input.cycleId.slice(4, 8))).find((row) => row.id === input.cycleId);
+    const cycle = context?.cycle || (await cyclesFor(division, input.cycleId.slice(4, 8))).find((row) => row.id === input.cycleId);
     if (!cycle) throw new StatementError('Choose a completed cycle from the shared payment calendar within the available history.');
     const payeeType = input.payeeType || 'provider';
     if (!['provider', 'operator'].includes(payeeType)) throw new StatementError('Choose a valid statement recipient.');
-    const history = reportingPeriod({}, now(), division.serviceType);
-    const directory = await warehouse.directory(division.id, history, history);
+    const history = context?.history || reportingPeriod({}, now(), division.serviceType);
+    const directory = context?.directory || await warehouse.directory(division.id, history, history);
     const payee = directory && directoryPayees(directory, division).find((row) => row.type === payeeType && row.id === input.providerId.toLowerCase());
     if (!payee) throw new StatementError('This recipient is unavailable. Big Star division groups use individual operator statements.', 404);
-    await reconcileProviderHandovers(database, division, directory, now());
-    const [library, revisions, holidayCalculation] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycle.id)]);
+    if (!context) await reconcileProviderHandovers(database, division, directory, now());
+    const [library, revisions, holidayCalculation] = context ? [context.library, context.revisions, context.holidayCalculation]
+      : await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycle.id)]);
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
-      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], payeeType === 'provider' ? holidayCalculation : null);
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], payeeType === 'provider' ? holidayCalculation : null, context?.prepared || null);
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     return { ...buildStatement({ division, cycle, data, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
@@ -57,7 +60,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   const savedSelection = saved => saved.selection || { providerId: saved.payee?.id || saved.provider.id, payeeType: saved.payee?.type || 'provider', cycleId: saved.cycle.id };
   const sameSelection = (left, right) => !!left && !!right && left.providerId === right.providerId && left.payeeType === right.payeeType && (left.scheduleId || '') === (right.scheduleId || '');
   const runSummary = run => run ? { id: run.id, running: run.running, queued: run.queued, refreshing: run.force, kind: run.kind, phase: run.phase, startedAt: run.startedAt, completedAt: run.completedAt,
-    total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, errors: run.errors } : null;
+    total: run.total, processed: run.processed, changed: run.changed, unchanged: run.unchanged, ready: run.ready, pending: run.pending, currentPayee: run.currentPayee || null, errors: run.errors } : null;
   const runStatus = run => run ? { ...runSummary(run), completed: run.completed || [] } : null;
   async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null, kind = 'source') {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
@@ -81,24 +84,43 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         // Scheduled generation follows reconciliation; only explicit Sync now
         // requests recollection and another live source check.
         if (force) warehouse.refresh?.(division.id);
-        const history = reportingPeriod({}, now(), division.serviceType), directory = await warehouse.directory(division.id, history, history);
+        const history = reportingPeriod({}, now(), division.serviceType);
+        let context = null;
+        if (kind === 'holiday') {
+          run.phase = 'preparing';
+          context = await savedReads(async () => {
+            const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
+            const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
+            const directory = prepared?.data || await warehouse.directory(division.id, history, history);
+            const [library, revisions, holidayCalculation] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId)]);
+            return { cycle, history, prepared, directory, library, revisions, holidayCalculation };
+          });
+        }
+        const directory = context?.directory || await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
-        const payees = directoryPayees(directory, division).filter(row => run.selection
-          ? row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider') : row.hasOperations && (kind !== 'holiday' || row.type === 'provider'));
+        const payees = directoryPayees(directory, division).filter(row => {
+          if (run.selection) return row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider');
+          if (kind === 'holiday') return row.type === 'provider' && (context.prepared ? context.prepared.serviceProviderIds.includes(row.id) : row.hasOperations);
+          return row.hasOperations;
+        });
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
         const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.contentHash]));
         run.total = payees.length;
+        run.phase = 'calculating';
         for (const payee of payees) {
+          run.currentPayee = payee.name;
           try {
-            const statement = await preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division);
+            const calculatePayee = () => preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division, context);
+            const statement = await (kind === 'holiday' ? savedReads(calculatePayee) : calculatePayee());
             const saved = await database.saveStatement(statement, actor, now());
             if (heads.get(`${payee.type}:${payee.id}`) === saved.contentHash) run.unchanged++; else run.changed++;
             if (statementReadiness(saved).ready) run.ready++; else run.pending++;
-          } catch (error) { run.errors.push({ payee: { id: payee.id, type: payee.type, name: payee.name }, message: error instanceof StatementError ? error.message : 'Source data could not be loaded. The previous VDP is retained.' }); }
+          } catch (error) { run.errors.push({ payee: { id: payee.id, type: payee.type, name: payee.name }, message: calculationError(error, 'Source data could not be loaded. The previous VDP is retained.') }); }
           run.processed++;
         }
-      } catch (error) { run.errors.push({ message: error instanceof StatementError ? error.message : 'The warehouse is unavailable. Previously calculated VDPs are retained.' }); }
+      } catch (error) { run.errors.push({ message: calculationError(error, 'The warehouse is unavailable. Previously calculated VDPs are retained.') }); }
+      finally { run.currentPayee = null; }
     };
     run.promise = (async () => {
       if (previous?.running) await previous.promise;

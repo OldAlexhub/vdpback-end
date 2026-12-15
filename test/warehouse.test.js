@@ -38,6 +38,30 @@ function rawFixture() {
   };
 }
 
+test('a prepared statement cycle shares large inputs once and produces identical holiday calculations', async () => {
+  const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_13', timezone: 'America/Chicago' };
+  const history = orionHistory(40, 'DIV_13', '2026-11-29', ids.provider, ids.division);
+  let snapshots = 0, inputs = 0, identities = 0, clock = 0;
+  const warehouse = createWarehouseService({ clock: () => clock, cacheMs: 1,
+    source: { loadSnapshot: async () => { snapshots++; return raw; }, loadProviderLinks: async () => history.links,
+      loadAdjustmentLinks: async () => { identities++; return []; }, loadCalculationInputs: async () => { inputs++; return {}; } },
+    financeSource: { load: async () => ({ bonuses: [], deductions: [] }) },
+    identitySource: { loadContractHourHistory: async () => ({ snapshots: history.snapshots, eligibilities: history.eligibilities }) },
+  });
+  const holiday = { id: 'holiday', dates: ['2026-12-01'] };
+  const expected = await warehouse.statement(ids.division, ids.provider, period, period, [], null, [], holiday);
+  const prepared = await warehouse.prepareStatementCycle(ids.division, period);
+  const before = { snapshots, inputs, identities };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    clock += 10000;
+    assert.deepEqual(await warehouse.statement(ids.division, ids.provider, period, period, [], null, [], holiday, prepared), expected);
+  }
+  assert.equal(snapshots, before.snapshots, 'A slow cycle does not repeatedly rebuild the roster.');
+  assert.equal(inputs - before.inputs, 1); assert.equal(identities - before.identities, 1);
+  assert.deepEqual(prepared.serviceProviderIds, [ids.provider]);
+  await assert.rejects(warehouse.statement(ids.other, ids.provider, period, period, [], null, [], holiday, prepared), /does not match/);
+});
+
 test('standard provider statements load exact Orion history separately from financial outages; independent and Uber statements do not', async () => {
   const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_13', timezone: 'America/Chicago' };
   const history = orionHistory(40, 'DIV_13', '2026-11-29', ids.provider, ids.division);

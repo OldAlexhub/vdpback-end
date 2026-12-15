@@ -9,7 +9,10 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
   const loaders = new Map(), lanes = new Map(), pending = new Map(), refreshing = new Map(), cache = new Map();
   const derived = new Set(), dependencies = new AsyncLocalStorage(), refreshAllowed = new Map();
   const freshReads = new AsyncLocalStorage();
+  const savedReads = new AsyncLocalStorage();
+  const savedUnavailable = () => Object.assign(new Error('Stored calculation inputs are incomplete. Run Sync now for this cycle, then retry Holiday calculation. Previous VDPs were retained.'), { code: 'SAVED_SOURCE_UNAVAILABLE' });
   const readWork = createWorkGate({ concurrency: 2, maxQueued: 64 });
+  const savedWork = createWorkGate({ concurrency: 2, maxQueued: 64 });
   const sqlWork = createWorkGate({ concurrency: 1, maxQueued: 64 });
   const apiWork = createWorkGate({ concurrency: 1, maxQueued: 64 });
   const workFor = namespace => derived.has(namespace) ? action => action() : lanes.get(namespace) === 'sql' ? sqlWork : lanes.get(namespace) === 'api' ? apiWork : readWork;
@@ -67,6 +70,19 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     if (materialized) derived.add(namespace);
     const read = async query => {
       const id = sourceHash(`${namespace}:${encodeSourceValue(query)}`);
+      // Local recalculations must never start or wait behind an upstream read.
+      // A swallowed optional-source error still prevents publishing a partial draft.
+      const savedScope = savedReads.getStore();
+      if (savedScope) {
+        try {
+          if (cache.has(id)) { const entry = cache.get(id); return { result: entry.value, hash: entry.hash }; }
+          return await savedWork(async () => {
+            const saved = await store.getFeed(id);
+            if (!saved) throw savedUnavailable();
+            return loadSaved(saved);
+          });
+        } catch { savedScope.failed = true; throw savedUnavailable(); }
+      }
       const fresh = freshReads.getStore();
       if (fresh && !fresh.checked.has(id)) {
         if (!fresh.reads.has(id)) fresh.reads.set(id, (async () => {
@@ -155,7 +171,13 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     return running;
   }
   return {
-    reader, wrap, run, track, version: () => epoch, isFresh: () => !!freshReads.getStore(),
+    reader, wrap, run, track, version: () => epoch, isFresh: () => !!freshReads.getStore(), isSavedOnly: () => !!savedReads.getStore(),
+    async savedOnly(action) {
+      if (savedReads.getStore()) return action();
+      const scope = { failed: false };
+      try { return await freshReads.run(null, () => savedReads.run(scope, action)); }
+      finally { if (scope.failed) throw savedUnavailable(); }
+    },
     // Reuse a synchronized SQL roster only after a live canonical identity read
     // has verified its exact revision/ownership. Other financial reads stay fresh.
     reuse: action => freshReads.run(null, action),

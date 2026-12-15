@@ -63,9 +63,12 @@ test('holiday updates invalidate the cycle drafts and stale saves, while a relea
 
 test('holiday endpoint queues all providers from saved source data without requesting recollection', async t => {
   const { database } = await fixture(t); const calculated = [], recollections = [];
+  let directoryReads = 0, savedReads = 0, incomplete = false;
   const app = createApp({ database, sessionSecret: 'holiday-fixture-session-secret-32-characters', now: () => now,
     divisionDirectory: { listDivisions: async () => [division] }, pivitRecollection: { refresh: async () => { recollections.push(true); } },
-    warehouse: { directory: async () => ({ providers: [provider, other] }), statement: async (divisionId, providerId, period, history, terms, operatorId, amendments, holidayCalculation) => {
+    sourceSync: { savedOnly: async action => { savedReads++; const value = await action();
+      if (incomplete && value.contentHash) throw Object.assign(new Error('Stored calculation inputs are incomplete.'), { code: 'SAVED_SOURCE_UNAVAILABLE' }); return value; } },
+    warehouse: { directory: async () => { directoryReads++; return { providers: [provider, other] }; }, statement: async (divisionId, providerId, period, history, terms, operatorId, amendments, holidayCalculation) => {
       calculated.push(providerId); return { ...data(providerId === provider.id ? provider : other), holidayCalculation };
     } } });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -87,7 +90,21 @@ test('holiday endpoint queues all providers from saved source data without reque
   }
   assert.equal(queue.run.running, false); assert.deepEqual(queue.run.errors, []);
   assert.deepEqual(calculated.sort(), [provider.id, other.id].sort()); assert.deepEqual(recollections, []);
+  assert.equal(directoryReads, 1, 'The roster is prepared once, not reloaded for every provider.');
+  assert.equal(savedReads, 3, 'Preparation and each provider must pass stored-only validation before saving.');
   assert.equal(queue.rows.length, 2); assert.ok(queue.rows.every(row => !row.holidaysChanged));
+  const fixed = await Promise.all(queue.rows.map(row => database.getStatement(division.id, row.id)));
+  incomplete = true;
+  const retry = await fetch(base + '/statement-holidays', { method: 'POST', headers, body: JSON.stringify({ cycleId: cycle.id, dates: ['2026-11-27'], expectedId: result.holiday.id }) });
+  assert.equal(retry.status, 202);
+  for (let attempt = 0; attempt < 30; attempt++) {
+    queue = await (await fetch(base + '/statement-queue?cycleId=' + cycle.id, { headers })).json();
+    if (!queue.run.running) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(queue.run.errors.length, 2); assert.equal(queue.run.running, false);
+  assert.ok(queue.run.errors.every(row => /Stored calculation inputs/.test(row.message)));
+  for (const original of fixed) assert.deepEqual(await database.getStatement(division.id, original.id), original, 'An incomplete stored source cannot replace the previous draft.');
 });
 
 test('changing one draft invalidates review even after reverting; released and recalled documents remain fixed', async t => {

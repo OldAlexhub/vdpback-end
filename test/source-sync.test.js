@@ -7,6 +7,26 @@ import { createWarehouseSource } from '../db/source-warehouse.js';
 import { sqlSourceNamespace } from '../db/source-sql.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
 
+test('stored-only recalculation never starts or waits for a source read, including swallowed optional failures', async () => {
+  const { store: opening } = fixtureStore(), store = await opening;
+  const first = createSourceSync({ store });
+  await first.reader('holiday-inputs', async () => [{ amount: 42 }])({ cycle: 'saved' });
+  await first.close();
+  let calls = 0, release;
+  const sync = createSourceSync({ store });
+  const read = sync.reader('holiday-inputs', async () => { calls++; await new Promise(resolve => { release = resolve; }); return [{ amount: 84 }]; });
+  const refresh = sync.fresh(() => read({ cycle: 'saved' }));
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await sync.savedOnly(() => read({ cycle: 'saved' })), [{ amount: 42 }]);
+  const sourceCalls = calls;
+  await assert.rejects(sync.savedOnly(async () => { try { await read({ cycle: 'missing' }); } catch {} return 'partial calculation'; }), /Stored calculation inputs are incomplete/);
+  await assert.rejects(sync.savedOnly(() => sync.fresh(() => read({ cycle: 'missing' }))), /Stored calculation inputs are incomplete/);
+  assert.equal(calls, sourceCalls);
+  release(); await refresh;
+  assert.deepEqual(await sync.savedOnly(() => read({ cycle: 'saved' })), [{ amount: 84 }]);
+  await sync.close();
+});
+
 test('replacing the SQL endpoint isolates its saved records and failed checks retain the last complete result', async () => {
   const fixture=fixtureStore(),store=await fixture.store,base={database:'fixture',tenant_ID:'tenant',Application_client_ID:'client'};
   const first=createSourceSync({store});
@@ -299,6 +319,25 @@ test('slow Compass API reads cannot block reopening saved reports from the proje
       const timer = setTimeout(() => reject(new Error('Saved report queued behind API')), 1000); timer.unref();
     })]))[0].trips, 25);
   } finally { release(); await blocked; await sync.close(); }
+});
+
+test('holiday preparation bypasses an in-flight live snapshot and reuses the saved report', async () => {
+  const store = await fixtureStore().store, sync = createSourceSync({ store });
+  const period = { from: '2026-11-16', to: '2026-11-29' };
+  const raw = { division: { _id: 'division', code: 'DIV_13', type: 'standard' }, operators: [], providers: [], vehicles: [], entries: [], uberDays: [], issues: [], routes: [] };
+  let release, slow = false;
+  const warehouse = createWarehouseService({ sourceSync: sync, isFreshRead: sync.isFresh,
+    source: { loadSnapshot: async () => { if (slow) await new Promise(resolve => { release = resolve; }); return raw; } } });
+  await warehouse.directory('division', period);
+  slow = true;
+  const live = sync.fresh(() => { warehouse.refresh('division'); return warehouse.directory('division', period); });
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  try {
+    const prepared = await Promise.race([sync.savedOnly(() => warehouse.prepareStatementCycle('division', period)), new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Holiday preparation joined the live snapshot')), 1000); timer.unref();
+    })]);
+    assert.deepEqual(prepared.serviceProviderIds, []);
+  } finally { release(); await live; await sync.close(); }
 });
 
 test('a concurrent source correction cannot publish a calculation with an incorrect dependency version', async () => {

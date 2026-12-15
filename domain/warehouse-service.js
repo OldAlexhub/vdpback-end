@@ -11,12 +11,15 @@ import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 import { retainHistoricalTolls } from './retained-tolls.js';
+import { hasReportedService } from './statement-activity.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, retainedTolls, clock = Date.now, compute, sourceSync, reportNamespace = 'reports-v1', sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
   const cache = new Map();
   const snapshotBudget = 8 * 1024 * 1024;
   const snapshots = createWorkGate(), statements = createWorkGate();
   const persist = (name, loader) => sourceSync ? sourceSync.reader(`${reportNamespace}:${name}`, loader, { materialized: true }) : loader;
+  const loadFuelPrices = sourceSync ? sourceSync.reader('statement-fuel-prices-v1', ({ benchmark, from, to }) => fuelPrices?.load(benchmark, from, to), { lane: 'api' })
+    : ({ benchmark, from, to }) => fuelPrices?.load(benchmark, from, to);
   const loadSnapshot = persist('snapshot', async ({ divisionId, period }) => {
     const raw = await source.loadSnapshot(divisionId, period);
     if (!raw) return null;
@@ -44,8 +47,16 @@ export function createWarehouseService({ source, financeSource, identitySource, 
   }
   async function snapshot(divisionId, period, historyPeriod = period) {
     const key = `${divisionId}:${historyPeriod.from}:${historyPeriod.to}`;
-    let entry = cache.get(key);
-    if (!entry || entry.completedAt !== null && (entry.refreshPending || clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion())) {
+    let entry = cache.get(key), storedEntry = false;
+    // An unrelated live load may already be in the snapshot work queue. A
+    // stored-only recalculation reads its persisted report without joining it.
+    if (sourceSync?.isSavedOnly?.() && (!entry || entry.completedAt === null || entry.sourceVersion !== sourceVersion())) {
+      const saved = await loadSnapshot({ divisionId, period: historyPeriod });
+      if (saved) saved.resolveOperator = value => { const key = id(value); return Object.hasOwn(saved.operatorAliases || {}, key) ? saved.operatorAliases[key] : key; };
+      entry = { completedAt: clock(), sourceVersion: sourceVersion(), promise: Promise.resolve(saved), trips: new Map(), adjustments: new Map() };
+      storedEntry = true;
+    }
+    if (!storedEntry && (!entry || entry.completedAt !== null && (entry.refreshPending || clock() - entry.completedAt > cacheMs || entry.sourceVersion !== sourceVersion()))) {
       entry = { createdAt: clock(), completedAt: null, sourceVersion: sourceVersion(), fresh: isFreshRead(), trips: new Map(), adjustments: new Map() };
       entry.promise = snapshots(async () => {
         const result = await loadSnapshot({ divisionId, period: historyPeriod });
@@ -61,7 +72,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       }).catch((error) => { if (cache.get(key) === entry) cache.delete(key); throw error; });
       cache.set(key, entry);
     }
-    else { cache.delete(key); cache.set(key, entry); }
+    else if (cache.get(key) === entry) { cache.delete(key); cache.set(key, entry); }
     const history = await entry.promise;
     await sourceSync?.track(`${reportNamespace}:snapshot`, { divisionId, period: historyPeriod }, history);
     // A cached-data load cannot satisfy a requested source verification. Wait
@@ -81,6 +92,17 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
   const service = {
+    async prepareStatementCycle(divisionId, period, historyPeriod = period) {
+      const prepared = await snapshot(divisionId, period, historyPeriod);
+      if (!prepared.data) return null;
+      // Only one cycle's large inputs are held, for the lifetime of this run.
+      // Do not memoize failed reads: each provider must retain its own failure.
+      const once = loader => { let pending; return () => pending ||= loader().catch(error => { pending = null; throw error; }); };
+      return { divisionId, period, historyPeriod, data: prepared.data, history: prepared.history,
+        inputs: once(async () => await source.loadCalculationInputs?.(divisionId, period) || null),
+        identities: once(async () => adjustmentIdentities(prepared.data, await source.loadAdjustmentLinks(prepared.data))),
+        serviceProviderIds: [...new Set(prepared.data.facts.filter(hasReportedService).map(row => row.providerId))] };
+    },
     async invoicing(divisionId, period) {
       const { data } = await snapshot(divisionId, period);
       if (!data || data.division.code !== 'DIV_13') return null;
@@ -107,8 +129,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
       return resolveProviderIdentity(data, providerId, links, registrations);
     },
-    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null) {
-      const { data, history } = await snapshot(divisionId, period, historyPeriod);
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null, prepared = null) {
+      if (prepared && (prepared.divisionId !== divisionId || prepared.period.from !== period.from || prepared.period.to !== period.to
+        || prepared.historyPeriod.from !== historyPeriod.from || prepared.historyPeriod.to !== historyPeriod.to)) throw new Error('Statement cycle context does not match the selection.');
+      const { data, history } = prepared || await snapshot(divisionId, period, historyPeriod);
       const payee = data?.payees.find((row) => row.type === (operatorId ? 'operator' : 'provider') && row.id === (operatorId || providerId));
       if (!payee) return null; // Big Star grouping providers cannot receive a consolidated draft.
       const operatorIds = operatorId ? new Set([operatorId]) : new Set(data.operators.filter((operator) => operator.providerId === providerId || history.facts.some((fact) => fact.providerId === providerId && fact.operatorId === operator.id)).map((row) => row.id));
@@ -125,7 +149,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       } catch { /* A missing identity must not block unrelated adjustments. */ }
       try {
         if (!financeSource) throw new Error('Financial source unavailable.');
-        const identities = adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
+        const identities = prepared ? await prepared.identities() : adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
         leaseInput.operatorLinks = identities.filter((link) => link.kind === 'operator');
         const usedVehicles = new Set(data.facts.filter((fact) => operatorIds.has(fact.operatorId)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
         const previousTolls = data.division.code === 'DIV_13' ? await retainedTolls?.(divisionId, payee, period, [...usedVehicles]) || [] : [];
@@ -156,7 +180,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         });
       } catch { /* Keep service activity available; missing financial data is never zero. */ }
       let inputs = null;
-      try { inputs = await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
+      try { inputs = prepared ? await prepared.inputs() : await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
       if (holidayCalculation) inputs = { ...inputs, holidayCalculation };
       if (data.division.type !== 'uber' && payee.type === 'provider') {
         let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
@@ -169,7 +193,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       }
       const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
-        try { return await fuelPrices?.load(benchmark, period.from, period.to); } catch { return null; }
+        try { return await loadFuelPrices({ benchmark, from: period.from, to: period.to }); } catch { return null; }
       }));
       const args = [{ ...providerStatementData(data, providerId, financial, payee, leaseInput), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
       return compute ? compute('statement', args) : calculateStatement(...args);
