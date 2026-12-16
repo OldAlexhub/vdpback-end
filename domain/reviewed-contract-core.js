@@ -3,6 +3,7 @@ import reviewed from './reviewed-div13-core.json' with { type: 'json' };
 import agreements from './reviewed-div13-agreements.json' with { type: 'json' };
 import { engineFields } from './engine-rules.js';
 import { validateCore } from './contract-core.js';
+import { reviewedScheduleRecipient } from './division13-contract-hours.js';
 
 // User approved execution-date applicability on 2026-12-04. This narrow import
 // appends structured copies of already reviewed profile terms. It cannot relax
@@ -14,13 +15,16 @@ export function reviewedCoreAdditions(library, revisions, division, now = new Da
   if (!schedule) return [];
   const scopes = new Map();
   for (const record of [...reviewed].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))) {
-    const same = row => row.divisionId === division.id && row.kind === 'schedules'
-      && (record.ownerType === 'operator' ? row.operatorId === record.ownerId && !row.providerId : row.providerId === record.ownerId && !row.operatorId);
+    const recipient = reviewedScheduleRecipient(record);
+    if (recipient.divisionId && recipient.divisionId !== division.id) continue;
+    const scope = (type, id) => row => row.divisionId === division.id && row.kind === 'schedules'
+      && (type === 'operator' ? row.operatorId === id && !row.providerId : row.providerId === id && !row.operatorId);
+    const same = scope(recipient.type, recipient.id);
     const own = revisions.filter(same);
-    const original = own.find(row => row.documentId === schedule.id && row.reason === `DIV13.zip reviewed Schedule A ${record.proofHash.slice(0, 16)}`
+    const original = revisions.filter(scope(record.ownerType, record.ownerId)).find(row => row.documentId === schedule.id && row.reason === `DIV13.zip reviewed Schedule A ${record.proofHash.slice(0, 16)}`
       && row.terms.notes?.some(note => note === `Original PDF SHA-256: ${record.proofHash}`));
     if (!original) continue;
-    const key = `reviewed-core:${record.ownerType}:${record.ownerId}:${record.sourceHash}:${record.effectiveFrom}`;
+    const key = `reviewed-core:${recipient.type}:${recipient.id}:${record.sourceHash}:${record.effectiveFrom}`;
     if ([...revisions, ...additions].some(row => row.migrationKey === key)) continue;
     // Never displace a separately entered historical contract or engine.
     if (own.some(row => !row.migrationKey && row.id !== original.id && row.effectiveFrom <= record.effectiveFrom)) continue;
@@ -31,19 +35,22 @@ export function reviewedCoreAdditions(library, revisions, division, now = new Da
       contractReference: `${record.sourceFile}; executed ${record.effectiveFrom}`,
       notes: [
         `Structured Schedule A terms from the supplied signed contract, executed ${record.effectiveFrom}.`,
-        `Contracted core hours per week: ${core.weeklyHours}; ${record.ownerType === 'provider' ? 'provider total' : 'individual operator'}.`,
+        `Contracted core hours per week: ${core.weeklyHours}; ${recipient.type === 'provider' ? 'provider total' : 'individual operator'}.`,
         ...core.routes.map(row => `Incentive ${row.route}: ${row.days.join(', ')} ${row.start}-${row.end}, ${core.timezone}.`),
         ...originalTerms.notes.filter(note => /^(TUI:|Printed tier table|Printed prose|Schedule A references:|Standby guarantee)/.test(note)),
         `Source: ${record.sourceFile}`, `Source PDF SHA-256: ${record.sourceHash}`,
         'Execution-date applicability approved by the user on 2026-12-04. Existing versions and saved statements are retained.',
       ] };
     additions.push({ id: randomUUID(), number: own.length + additions.filter(same).length + 1, divisionId: division.id,
-      documentId: schedule.id, kind: 'schedules', providerId: record.ownerType === 'provider' ? record.ownerId : null,
-      ...(record.ownerType === 'operator' ? { operatorId: record.ownerId } : {}), effectiveFrom: record.effectiveFrom,
+      documentId: schedule.id, kind: 'schedules', providerId: recipient.type === 'provider' ? recipient.id : null,
+      ...(recipient.type === 'operator' ? { operatorId: recipient.id } : {}), effectiveFrom: record.effectiveFrom,
       terms, migrationKey: key, sourceRevisionId: original.id, correctionOf: null,
       reason: 'Apply reviewed contracted core hours and route windows from signed execution date', createdAt: now.toISOString(),
       createdBy: { id: 'reviewed-contract-core-import', name: 'Compass Finance reviewed contract import' } });
-    scopes.set(`${record.ownerType}:${record.ownerId}`, { record, original, same });
+    // A source imported under the old typed recipient cannot justify renewing
+    // that recipient's later signed rate settings.
+    const proof = reviewed.find(row => row.sourceHash === record.proofHash);
+    if (proof && reviewedScheduleRecipient(proof).id === recipient.id) scopes.set(`${recipient.type}:${recipient.id}`, { record, same });
   }
   // The December 4 import remains in history. Append an enriched copy at each
   // later version boundary, preserving its own rates, activation and amendments.

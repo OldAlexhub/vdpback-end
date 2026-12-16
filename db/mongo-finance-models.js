@@ -12,14 +12,14 @@ const migrationRequired = () => Object.assign(new Error('Finance storage migrati
 // Native documents in named project collections. The domain transaction API is
 // retained so authentication, scoped statement writes and audit events commit
 // together. The source connection is never passed into this adapter.
-export async function openMongoFinanceModels(config, { createClient = (uri, options) => new mongoose.mongo.MongoClient(uri, options), initialize = true } = {}) {
+export async function openMongoFinanceModels(config, { createClient = (uri, options) => new mongoose.mongo.MongoClient(uri, options), initialize = true, requireExisting = false } = {}) {
   const selected = projectMongoConfig(config); let client, stage = 'connection';
   try {
     client = createClient(selected.uri, { appName: 'CompassFinance-models', maxPoolSize: 8, serverSelectionTimeoutMS: 10000, connectTimeoutMS: 10000, compressors: ['zlib'], zlibCompressionLevel: 1 });
     await client.connect();
     const db = client.db(selected.databaseName), metadata = db.collection(FINANCE_META);
     const schema = await metadata.findOne({ _id: 'schema' });
-    if (schema && schema.layout !== FINANCE_LAYOUT) throw migrationRequired();
+    if ((schema || requireExisting) && schema?.layout !== FINANCE_LAYOUT) throw migrationRequired();
     if (!schema) {
       if (await db.collection('compass_finance_state').findOne({ _id: { $ne: '__compass_finance_state__' } })) throw migrationRequired();
       if (initialize) {

@@ -111,12 +111,16 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
         return fresh.reads.get(id);
       }
       if (cache.has(id)) { const entry = cache.get(id); return { result: entry.value, hash: entry.hash }; }
-      if (!pending.has(id)) pending.set(id, (async () => {
-        const saved = await store.getFeed(id);
-        // Reusing a projected SQL result reads only the project database. It
-        // must not queue behind a slow request to the SQL warehouse itself.
-        return saved ? readWork(() => loadSaved(saved)) : workFor(namespace)(async () => fetchFeed(namespace, query, id, null));
-      })().finally(() => pending.delete(id)));
+      if (!pending.has(id)) {
+        const activeRefresh = refreshing.get(id);
+        pending.set(id, (async () => {
+          const saved = await store.getFeed(id);
+          if (saved) return savedWork(() => loadSaved(saved));
+          // Only join a refresh that started before this pending read. A
+          // refresh started later may already be waiting for this read.
+          return activeRefresh || workFor(namespace)(async () => fetchFeed(namespace, query, id, null));
+        })().finally(() => pending.delete(id)));
+      }
       return pending.get(id);
     };
     const resultReader = async input => {

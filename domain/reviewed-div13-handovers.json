@@ -1,0 +1,17 @@
+[
+  {
+    "divisionId": "6abd47dbef25333d6b05ca0d",
+    "operatorId": "6ae8e3db3b1451a2a6f6c4b8",
+    "sourceProviderId": "6abfa718eb26af3a76eea94f",
+    "providerId": "cd4dede87134db6dd04c2010",
+    "runCutId": "6ac3d81e1668fb293acf2d33",
+    "routeId": "6ac3d81e1668fb293acf2d32",
+    "independentFrom": "2026-10-30",
+    "lastIndependentDate": "2026-12-02",
+    "lastIndependentDutyId": "6b06f944e99d083d48e6afb7",
+    "effectiveFrom": "2026-12-07",
+    "firstProviderDutyId": "6b0d7e9ce99d083d4805837d",
+    "independentScheduleHash": "4b487fd9a14556a77980f784550b04e77abe2905169200c1565b084c2a4de94b",
+    "providerScheduleHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3"
+  }
+]

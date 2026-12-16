@@ -29,7 +29,10 @@ export function providerHandovers(snapshot) {
     // A same-day/overlapping group assignment does not establish a clean
     // change date. A later move elsewhere also must not infer this handover.
     if (snapshot.facts.some(fact => fact.operatorId === operatorId && fact.date >= first && fact.providerId !== provider.id && hasOperations(fact))) continue;
+    const ownershipEvidence = snapshot.reviewedHandovers?.find(row => row.providerId === provider.id && row.operatorId === operatorId
+      && row.effectiveFrom === first && row.lastIndependentDate === last);
     handovers.push({ providerId: provider.id, operatorId, operatorName: operator.name, effectiveFrom: first,
+      ...(ownershipEvidence ? { ownershipEvidence } : {}),
       lastIndependentDate: last, sourceProviderIds: [...new Set(prior.filter(fact => groups.has(fact.providerId)).map(fact => fact.providerId))].sort() });
   }
   return handovers;
@@ -66,7 +69,8 @@ export function statementPayeeTransition(directory, payee) {
   const row = candidates[0], provider = directory.providers?.find(item => item.id === row.providerId);
   if (!provider?.name || !row.operatorName || !row.effectiveFrom) return null;
   return { operatorId: row.operatorId, operatorName: row.operatorName, providerId: row.providerId, providerName: provider.name,
-    effectiveFrom: row.effectiveFrom, lastIndependentDate: row.lastIndependentDate || null, rule: 'sole_operator_new_provider' };
+    effectiveFrom: row.effectiveFrom, lastIndependentDate: row.lastIndependentDate || null, rule: 'sole_operator_new_provider',
+    ...(row.ownershipEvidence ? { ownershipEvidence: row.ownershipEvidence } : {}) };
 }
 
 // A matched operator can identify a draft in search before its dated handover

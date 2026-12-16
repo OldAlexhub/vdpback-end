@@ -4,6 +4,7 @@ import { summarizeUber, UBER_FIELDS } from './uber-performance.js';
 import { connectReportedVehicles, vehicleBelongsToProvider } from './vehicle-connections.js';
 import { publishedSchedules } from './operations-commitment.js';
 import { compassPerformanceFacts, compassScheduleEntries } from './compass-performance.js';
+import { reconcileReviewedOwnership } from './reviewed-handover-ownership.js';
 
 export const historyStartDate = (serviceType) => serviceType === 'uber' ? '2026-09-28' : '2026-10-01';
 
@@ -220,7 +221,10 @@ export function buildWarehouseSnapshot(raw, period) {
       otp: otpContribution(), outcome: record.complete === false ? 'Provisional' : 'Reported', provisional: record.complete !== true,
     });
   }
-  const facts = [...factsByKey.values()];
+  const { facts, scheduledDuties, reviewedHandovers } = reconcileReviewedOwnership({
+    division: raw.division, period, providers: raw.providers, operators: raw.operators, facts: [...factsByKey.values()],
+    scheduledDuties: publishedSchedules(raw.compassPerformance ? { ...raw, entries: compassScheduleEntries(raw.compassPerformance, divisionId) } : raw, resolveOperator),
+  });
   const submissionFacts = new Map();
   for (const fact of facts) {
     if (!fact.submissionId) continue;
@@ -321,7 +325,7 @@ export function buildWarehouseSnapshot(raw, period) {
     };
   }).sort(natural);
   return { division: raw.division, period, providers, operators, vehicles, facts, events, resolveOperator,
-    scheduledDuties: publishedSchedules(raw.compassPerformance ? { ...raw, entries: compassScheduleEntries(raw.compassPerformance, divisionId) } : raw, resolveOperator), routes: raw.routes,
+    scheduledDuties, ...(reviewedHandovers.length ? { reviewedHandovers } : {}), routes: raw.routes,
     operatorAliases: Object.fromEntries(raw.operators.map((record) => [id(record), resolveOperator(record)])),
     vehicleAliases: Object.fromEntries(raw.vehicles.map((record) => [id(record), resolveVehicle(record)])),
     unassignedRecords: facts.filter((fact) => !knownOperators.has(fact.operatorId)).length,

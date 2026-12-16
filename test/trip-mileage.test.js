@@ -22,6 +22,18 @@ test('canonical merged identities and exact source-duty IDs connect without usin
   assert.equal(read({ ...fact, dutyId: null }).trips[0].miles, 10);
   assert.equal(read({ ...fact, providerId: 'new-current-provider' }).trips.length, 0);
 });
+
+test('reviewed dated ownership keeps Pivit mileage tied to the exact published duty and recipient evidence', () => {
+  const read = createMileageReader(input());
+  const reconciled = { ...fact, providerId: 'independent-group', publishedProviderId: 'provider',
+    reviewedOwnership: { operatorId: fact.operatorId, sourceProviderId: 'independent-group', providerId: 'provider' } };
+  const [trip] = read(reconciled).trips;
+  assert.equal(trip.miles, 10);
+  assert.equal(trip.evidence.publishedProviderId, 'provider');
+  assert.equal(trip.evidence.bookedProviderId, 'independent-group');
+  assert.deepEqual(read({ ...reconciled, dutyId: null }).trips, []);
+  assert.deepEqual(read({ ...reconciled, publishedProviderId: 'other-provider' }).trips, []);
+});
 test('conflicting ownership, mileage and zero values retain exact trip-level findings', () => {
   const inputs = input(), batch = inputs.pivitDays[0];
   batch.trips[0].googleCalculatedMileage = '0';

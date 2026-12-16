@@ -18,16 +18,26 @@ export function providerHandoverRevisions({ library, revisions, division, handov
     if (![providerId, operatorId].every(value => typeof value === 'string' && /^[a-f\d]{24}$/.test(value))
       || typeof effectiveFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) || effectiveFrom > today
       || !Number.isFinite(Date.parse(effectiveFrom)) || new Date(effectiveFrom).toISOString().slice(0, 10) !== effectiveFrom) continue;
-    // Existing provider settings (including future versions and earlier
-    // automatic carryovers) always win. This also makes retries idempotent.
-    if (revisions.some(row => row.kind !== 'contract_hours' && row.divisionId === division.id && sameScope(row, providerId))) continue;
+    const companyTerms = revisions.filter(row => row.kind !== 'contract_hours' && row.divisionId === division.id && sameScope(row, providerId));
+    const companySchedule = activeProviderEngine(revisions, division.id, providerId, effectiveFrom);
+    const approvedProof = handover.ownershipEvidence?.providerScheduleHash;
+    // A reviewed company's own signed rates win. Its existing service terms
+    // also win, including future versions. A general roster match alone cannot
+    // extend an agreement when the provider already has profile settings.
+    const agreementOnly = companySchedule && approvedProof
+      && companySchedule.terms.notes?.includes(`Source PDF SHA-256: ${approvedProof}`)
+      && companyTerms.every(row => row.kind === 'schedules');
+    if (companyTerms.length && !agreementOnly) continue;
     const source = activeProviderEngine(revisions, division.id, null, effectiveFrom, operatorId);
     const document = source && library.schedules.find(row => row.id === source.documentId && row.divisionCodes.includes(division.code));
     if (!document || document.effectiveFrom && document.effectiveFrom > effectiveFrom) continue;
     const agreements = library.agreements.filter(row => (!row.divisionCodes || row.divisionCodes.includes(division.code))
       && (!row.effectiveFrom || row.effectiveFrom <= effectiveFrom));
     let agreement;
-    try { agreement = agreementForSchedule(source.terms, agreements); } catch { continue; }
+    try {
+      agreement = agreementForSchedule(source.terms, agreements);
+      if (agreementOnly && agreementForSchedule(companySchedule.terms, agreements).id !== agreement.id) continue;
+    } catch { continue; }
     const service = effectiveRevision(revisionTimeline(agreement, 'agreements', revisions, division.id, null, operatorId), effectiveFrom);
     const carry = original => ({
       id: randomUUID(), number: 1, divisionId: division.id, providerId, kind: original.kind,
@@ -37,7 +47,7 @@ export function providerHandoverRevisions({ library, revisions, division, handov
       handover: { operatorId, operatorName: handover.operatorName || '', effectiveFrom,
         sourceProviderIds: [...(handover.sourceProviderIds || [])], sourceRevisionId: original.id, rule: 'sole_operator_new_provider' },
     });
-    additions.push(carry(source));
+    if (!agreementOnly) additions.push(carry(source));
     // A shared default is not an entered individual agreement. Keep that gap
     // visible when no dated service terms exist for the independent operator.
     if (service && service.id !== 'original') additions.push(carry(service));

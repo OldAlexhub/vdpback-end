@@ -84,5 +84,5 @@ export function relatedIndependentHours(inputs, snapshot, payee, from, to) {
   const owners = [...new Set(assignment.days.flatMap(day => day.routes.map(route => route.providerId)))];
   if (!Number.isFinite(assignment.hours) || !owners.length || owners.some(id => !groups.has(id))) return null;
   return { id: operator.id, name: operator.name, hours: assignment.hours, providers: owners.map(id => groups.get(id)),
-    revisions: assignment.masterRevisions };
+    revisions: assignment.masterRevisions, days: assignment.days };
 }

@@ -9,13 +9,15 @@ import { initialCalculationLibrary, calculationEngineView } from '../domain/calc
 import { documentTerms } from '../domain/calculation-revisions.js';
 import { providerHandoverRevisions } from '../domain/provider-handovers.js';
 import { contractStatus } from '../domain/profile-contracts.js';
-import { statementTerms } from '../domain/provider-statements.js';
+import { buildStatement, statementTerms } from '../domain/provider-statements.js';
+import { combineTransitionStatements } from '../domain/statement-transitions.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
 import { payeeDirectory, statementPayeeTransition, statementRelatedOperator, payeeOwnsFact } from '../domain/payees.js';
 import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
 import { createApp } from '../app.js';
 import { statementRecordMetadata } from '../db/project-statement-records.js';
+import reviewedHandovers from '../domain/reviewed-div13-handovers.json' with { type: 'json' };
 
 const id = number => number.toString(16).padStart(24, '0');
 const division = { id: id(1), code: 'DIV_13', serviceType: 'standard' }, operatorId = id(2), providerId = id(3);
@@ -89,6 +91,50 @@ test('full-history detection distinguishes a new sole-operator company from exis
   const directory = await service.directory(division.id, { from: '2026-11-24', to: '2026-11-24' }, { from: '2026-10-01', to: '2026-12-04' });
   assert.equal(directory.providerHandovers[0].effectiveFrom, '2026-11-23');
   assert.equal(directory.providers.find(row => row.id === providerId).summary.completedTrips, 4);
+});
+
+test('a reviewed handover keeps operations and comparable Monday hours when publication relabels the earlier duties', async () => {
+  const reviewed = reviewedHandovers[0], { operatorId, sourceProviderId, providerId, runCutId, routeId } = reviewed;
+  const division = { id: reviewed.divisionId, code: 'DIV_13', serviceType: 'standard', timezone: 'America/Chicago' };
+  const period = { from: '2026-11-30', to: '2026-12-13' };
+  const cycle = { id: 'VDP-2026-11-30', startDate: period.from, endDate: period.to };
+  const raw = { division: { ...division, _id: division.id, type: 'standard' },
+    providers: [{ _id: sourceProviderId, name: 'Big Star 13' }, { _id: providerId, name: 'Company' }],
+    operators: [{ _id: operatorId, division: division.id, name: 'Owner', provider: providerId }],
+    entries: [], issues: [], routes: [{ _id: routeId, code: '311' }], vehicles: [], uberDays: [],
+    compassPerformance: [[reviewed.lastIndependentDate, reviewed.lastIndependentDutyId, 16], [reviewed.effectiveFrom, reviewed.firstProviderDutyId, 18]]
+      .map(([date, runCutDayId, trips]) => ({ id: runCutDayId, date, source: 'pivit', operatorId, providerId, runCutId, runCutDayId,
+        routeId, route: '311', serviceHours: 10, revenueHours: 9, trips, hasTripData: true, otpOnTimeCount: trips, otpEligibleCount: trips })),
+  };
+  const master = compassHistory(60, { providerId: sourceProviderId, operatorId });
+  Object.assign(master.revisions[0].assignments[0], { assignmentId: runCutId, routeId });
+  const service = createWarehouseService({ source: { loadSnapshot: async () => raw, loadCalculationInputs: async () => master } });
+  const prepared = await service.prepareStatementCycle(division.id, period);
+  const provider = prepared.data.payees.find(row => row.id === providerId), transition = statementPayeeTransition(prepared.data, provider);
+  assert.equal(transition.effectiveFrom, reviewed.effectiveFrom);
+  assert.equal(prepared.data.facts[0].publishedProviderId, providerId);
+  assert.equal(raw.compassPerformance[0].providerId, providerId);
+  const part = async (providerId, operatorId) => {
+    const terms = statementTerms(library, [], division, cycle, '', providerId, operatorId);
+    const data = await service.statement(division.id, providerId, period, period, terms, operatorId, [], null, prepared);
+    return buildStatement({ division, cycle, data, terms });
+  };
+  const independent = await part(null, operatorId), company = await part(providerId, null);
+  const combined = combineTransitionStatements(independent, company, transition);
+  assert.deepEqual(combined.recipientSections.map(row => row.summary.completedTrips), [16, 18]);
+  assert.deepEqual(combined.weekly.map(row => [row.from, row.commitment.signedSchedule.weeklyHours, row.commitment.compassComparison.hours, row.contractedHours]),
+    [['2026-11-30', 57.5, 60, 57.5], ['2026-12-07', 57.5, 60, 57.5]]);
+  assert.equal(combined.weekly[1].commitment.compassComparison.linkedAssignment.assignmentId, runCutId);
+  assert.equal(combined.weekly[1].commitment.signedSchedule.hash, reviewed.providerScheduleHash);
+  assert.equal(combined.weekly[0].commitment.signedSchedule.hash, reviewed.independentScheduleHash);
+  assert.equal(combined.calculation.gaps.find(row => row.code === 'compass_hours_discrepancy').severity, 'warning');
+  assert.ok(!combined.calculation.gaps.some(row => row.code === 'compass_contract_hours'));
+
+  const corrected = structuredClone(raw);
+  corrected.compassPerformance[0].hasAssignmentOverride = true;
+  const conflict = payeeDirectory(buildWarehouseSnapshot(corrected, period));
+  assert.equal(conflict.facts[0].providerId, providerId);
+  assert.deepEqual(conflict.providerHandovers, []);
 });
 
 test('carryover copies the dated individual terms once, including inactive TUI tiers, core windows and agreement', () => {

@@ -45,9 +45,21 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const compass = weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases);
     const related = Number.isFinite(compass.hours) ? null : relatedIndependentHours(inputs, snapshot, payee, week.from, week.to);
     if (related) {
+      const { days, ...operator } = related;
       const operatorSchedule = reviewedScheduleFor(snapshot.division, { id: related.id, type: 'operator' }, week.from);
-      compass.relatedOperator = { ...related, signedHours: operatorSchedule?.weeklyHours ?? null };
-      compass.reason = `${related.name} is the only reported operator. The Compass Monday master assigns ${related.hours} hours to that operator under ${related.providers.join(', ')}, while Compass performance lists the service under ${payee.name}.`;
+      compass.relatedOperator = { ...operator, signedHours: operatorSchedule?.weeklyHours ?? null };
+      const reviewed = snapshot.providerHandovers?.find(row => row.providerId === payee.id && row.operatorId === related.id
+        && row.effectiveFrom <= week.from)?.ownershipEvidence;
+      const routes = days.flatMap(day => day.routes);
+      if (signed?.hash && reviewed?.providerScheduleHash === signed.hash && routes.length
+        && routes.every(route => route.assignmentId === reviewed.runCutId && route.routeId === reviewed.routeId
+          && route.providerId === reviewed.sourceProviderId && route.operatorId === reviewed.operatorId)) {
+        compass.linkedAssignment = { hours: related.hours, operatorId: related.id, providerId: reviewed.sourceProviderId,
+          assignmentId: reviewed.runCutId, masterRevisions: related.revisions };
+        compass.days = days;
+        compass.masterRevisions = related.revisions;
+        compass.reason = `Compass still lists this assignment under ${related.providers.join(', ')} for ${related.name} at the Monday cutoff. The signed Schedule A applies to ${payee.name} from the dated handover.`;
+      } else compass.reason = `${related.name} is the only reported operator. The Compass Monday master assigns ${related.hours} hours to that operator under ${related.providers.join(', ')}, while Compass performance lists the service under ${payee.name}.`;
     }
     return division13WeekTarget({ signed, amendment,
       correction: inputs?.statementHoursCorrections?.find(row => row.weekFrom === week.from),
@@ -99,7 +111,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       && (comparison.status !== 'matching' || comparison.relatedOperator) && facts.some(row => row.date >= week.from && row.date <= week.to)) {
       const applied = sourceTarget.hours, master = comparison.hours;
       const reason = comparison.status === 'different'
-        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday provider assignments: ${master} hours. Difference: ${comparison.differenceHours} hours.`
+        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday ${comparison.linkedAssignment ? 'linked operator assignment' : 'assignment'}: ${master} hours. Difference: ${comparison.differenceHours} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
         : (comparison.reason || 'Signed contracted hours are unavailable for comparison with Compass.')
           + (Number.isFinite(comparison.relatedOperator?.signedHours) ? ` That operator’s signed Schedule A states ${comparison.relatedOperator.signedHours} hours.` : '');
       gap('compass_hours_discrepancy', 'Contracted hours need reconciliation with Compass.', 'Compare the dated signed terms and any hours amendment with the Compass master. Correct the draft’s contracted hours if needed.', 1,

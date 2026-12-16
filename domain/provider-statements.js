@@ -50,10 +50,17 @@ export function providerStatementData(data, providerId, financial = { status: 'u
     summary: summarizePerformance(facts.filter((row) => row.operatorId === operator.id), events.filter((row) => row.operatorId === operator.id)),
   }));
   const daily = [...new Set([...facts, ...events].map((row) => row.date))].sort().map((date) => ({ date, summary: summaryFor(date, date) }));
+  const transition = data.division?.code === 'DIV_13' && data.providerHandovers?.find(row =>
+    (payee.type === 'operator' ? row.operatorId === payee.id : row.providerId === payee.id)
+    && row.effectiveFrom > data.period.from && row.effectiveFrom <= data.period.to
+    && data.facts.some(fact => fact.date < row.effectiveFrom && fact.operatorId === row.operatorId
+      && row.sourceProviderIds?.includes(fact.providerId) && hasReportedService(fact))
+    && data.facts.some(fact => fact.date >= row.effectiveFrom && fact.providerId === row.providerId
+      && fact.operatorId === row.operatorId && hasReportedService(fact)));
   const weekly = [0, 7].map((offset) => {
     const from = addDays(data.period.from, offset), to = addDays(from, 6);
     return { from, to, summary: summaryFor(from, to), contractedHours: null, qualifyingHours: null, attainment: null, tier: null };
-  });
+  }).filter(week => !transition || (payee.type === 'operator' ? week.from < transition.effectiveFrom : week.to >= transition.effectiveFrom));
   let ownershipReview = 0, sourceReview = 0;
   const candidates = [], ownershipRecords = [], reviewRecords = new Map();
   for (const result of financial.operators) {

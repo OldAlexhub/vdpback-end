@@ -16,7 +16,7 @@ import { contractStatus } from '../domain/profile-contracts.js';
 const core = { weeklyHours: 57.5, timezone: 'America/Chicago', routes: [{ route: '308', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '06:00', end: '18:00' }] };
 const from = '2026-11-16', to = '2026-11-22';
 const term = (patch = {}) => ({ from, through: to, schedule: { id: 'schedule', tuiMode: 'tui', contractCore: structuredClone(core) }, ...patch });
-const division = { id: 'test-division', code: 'DIV_13' }, library = initialCalculationLibrary(), now = new Date('2026-12-04T18:00:00Z');
+const division = { id: '6abd47dbef25333d6b05ca0d', code: 'DIV_13' }, library = initialCalculationLibrary(), now = new Date('2026-12-04T18:00:00Z');
 
 test('signed weekly target stays fixed; dated route amendments are allowed but missing coverage and changed targets are explicit', () => {
   assert.equal(weeklyContractCore([term()], from, to).hours, 57.5);
@@ -76,7 +76,10 @@ test('approved historical import appends exact payee versions, preserves amendme
   const revisions = imports(), before = structuredClone(revisions);
   const john = reviewed.find(row => row.name === 'John Riley');
   const additions = reviewedCoreAdditions(library, revisions, division, now);
-  assert.equal(additions.length, 33); // 12 signed Schedule As + 10 enriched boundaries + 11 agreements.
+  assert.equal(additions.length, 32); // 12 signed Schedule As + 9 enriched boundaries + 11 agreements.
+  const company = reviewed.find(row => row.recipient);
+  assert.ok(additions.some(row => row.providerId === company.recipient.id && row.effectiveFrom === company.effectiveFrom));
+  assert.ok(!additions.some(row => row.operatorId === company.ownerId && row.terms.contractReference?.startsWith(company.sourceFile)));
   assert.deepEqual(revisions, before);
   assert.deepEqual(reviewedCoreAdditions(library, [...revisions, ...additions], division, now), []);
   const owner = { type: 'operator', id: john.ownerId, hasOperations: true };
@@ -103,7 +106,7 @@ test('startup applies the append-only migration once in a temporary project stor
   const fixture = { version: 1, users: [], calculationLibrary: library, calculationRevisions: imports(), providerStatements: [{ id: 'saved', amount: 12345, terms: 'original' }] };
   await writeFile(path.join(directory, 'project-demo.json'), JSON.stringify(fixture));
   const database = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
-  assert.equal(await database.initializeReviewedContractCore(division, now), 33);
+  assert.equal(await database.initializeReviewedContractCore(division, now), 32);
   assert.equal(await database.initializeReviewedContractCore(division, now), 0);
   const after = JSON.parse(await readFile(path.join(directory, 'project-demo.json'), 'utf8'));
   assert.deepEqual(after.providerStatements, fixture.providerStatements);

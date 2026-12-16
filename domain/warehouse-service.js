@@ -23,7 +23,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
   const persist = (name, loader) => sourceSync ? sourceSync.reader(`${reportNamespace}:${name}`, loader, { materialized: true }) : loader;
   const loadFuelPrices = sourceSync ? sourceSync.reader('statement-fuel-prices-v1', ({ benchmark, from, to }) => fuelPrices?.load(benchmark, from, to), { lane: 'api' })
     : ({ benchmark, from, to }) => fuelPrices?.load(benchmark, from, to);
-  const loadSnapshot = persist('snapshot', async ({ divisionId, period }) => {
+  const snapshotReport = 'snapshot-v2';
+  const loadSnapshot = persist(snapshotReport, async ({ divisionId, period }) => {
     const raw = await source.loadSnapshot(divisionId, period);
     if (!raw) return null;
     const result = compute ? await compute('snapshot', { raw, period }) : payeeDirectory(buildWarehouseSnapshot(raw, period));
@@ -77,7 +78,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     }
     else if (cache.get(key) === entry) { cache.delete(key); cache.set(key, entry); }
     const history = await entry.promise;
-    await sourceSync?.track(`${reportNamespace}:snapshot`, { divisionId, period: historyPeriod }, history);
+    await sourceSync?.track(`${reportNamespace}:${snapshotReport}`, { divisionId, period: historyPeriod }, history);
     // A cached-data load cannot satisfy a requested source verification. Wait
     // for it, then coalesce the fresh replacement instead of queuing duplicates.
     if (entry.refreshPending && isFreshRead()) {

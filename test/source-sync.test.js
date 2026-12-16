@@ -370,6 +370,45 @@ test('slow Compass API reads cannot block reopening saved reports from the proje
   } finally { release(); await blocked; await sync.close(); }
 });
 
+test('saved reports reopen while both warehouse source slots are busy', async () => {
+  const store = await fixtureStore().store, first = createSourceSync({ store });
+  await first.reader('saved-report', async () => [{ trips: 25 }], { materialized: true })({});
+  await first.close();
+  const sync = createSourceSync({ store }), releases = [];
+  const source = sync.reader('warehouse-source', () => new Promise(resolve => releases.push(resolve)));
+  const blocked = [source({ day: 1 }), source({ day: 2 })];
+  while (releases.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const report = sync.reader('saved-report', () => assert.fail('Must reopen the saved report'), { materialized: true });
+  try {
+    const value = await Promise.race([report({}), new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('Saved report queued behind warehouse reads')), 1000);
+      timer.unref();
+    })]);
+    assert.deepEqual(value, [{ trips: 25 }]);
+  } finally {
+    releases.forEach(resolve => resolve([]));
+    await Promise.all(blocked);
+    await sync.close();
+  }
+});
+
+test('a cold view shares a source refresh already started by reconciliation', async () => {
+  const store = await fixtureStore().store, sync = createSourceSync({ store });
+  let release, calls = 0;
+  const read = sync.reader('warehouse-source', async () => {
+    if (++calls === 1) await new Promise(resolve => { release = resolve; });
+    return [{ trips: 25 }];
+  });
+  const reconcile = sync.fresh(() => read({}));
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  const view = read({});
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  assert.deepEqual(await view, await reconcile);
+  assert.equal(calls, 1);
+  await sync.close();
+});
+
 test('holiday preparation bypasses an in-flight live snapshot and reuses the saved report', async () => {
   const store = await fixtureStore().store, sync = createSourceSync({ store });
   const period = { from: '2026-11-16', to: '2026-11-29' };

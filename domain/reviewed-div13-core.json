@@ -60,6 +60,11 @@
     "proofHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3",
     "sourceHash": "df037e74cadc03519577febe029a5493736680cf3b163e7ea23ba63ed9d736e3",
     "sourceFile": "CBJ DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
+    "recipient": {
+      "type": "provider",
+      "id": "cd4dede87134db6dd04c2010",
+      "divisionId": "6abd47dbef25333d6b05ca0d"
+    },
     "effectiveFrom": "2026-12-03",
     "core": {
       "weeklyHours": 57.5,

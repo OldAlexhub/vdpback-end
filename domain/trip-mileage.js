@@ -31,7 +31,12 @@ export function createMileageReader(inputs, snapshot = {}) {
       const ledger = (batch.publishedLedgerRows || []).filter(row => {
         const sameDuty = fact.dutyId && id(row.runCutDay) ? fact.dutyId === id(row.runCutDay)
           : !!fact.sourceDutyId && String(row.sourceDutyId) === String(fact.sourceDutyId);
-        return sameDuty && canonical(row.operator) === fact.operatorId && id(row.provider) === fact.providerId;
+        const sourceProvider = id(row.provider);
+        const ownership = fact.reviewedOwnership;
+        const reviewedSource = ownership && fact.dutyId && fact.dutyId === id(row.runCutDay)
+          && ownership.operatorId === fact.operatorId && ownership.sourceProviderId === fact.providerId
+          && ownership.providerId === sourceProvider && fact.publishedProviderId === sourceProvider;
+        return sameDuty && canonical(row.operator) === fact.operatorId && (sourceProvider === fact.providerId || reviewedSource);
       });
       for (const duty of ledger) for (const trip of duty.tripRecords || []) {
         if (trip.tripStatus !== 'performed') continue;
@@ -47,7 +52,8 @@ export function createMileageReader(inputs, snapshot = {}) {
         else if (miles === null) problem = 'Mileage is not supplied for this completed trip.';
         matches.push({ id: tripId, miles: problem ? null : miles, reason: problem,
           pickupAt: trip.actualPickupAt || null, dropoffAt: trip.actualDropoffAt || null,
-          evidence: { batchId: id(batch), publishedAt: batch.publishedAt, field: 'googleCalculatedMileage', pinned } });
+          evidence: { batchId: id(batch), publishedAt: batch.publishedAt, field: 'googleCalculatedMileage', pinned,
+            ...(fact.reviewedOwnership ? { publishedProviderId: id(duty.provider), bookedProviderId: fact.providerId } : {}) } });
       }
     }
     const grouped = new Map();
