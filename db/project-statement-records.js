@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
+import { statementRelatedOperator } from '../domain/payees.js';
 
 export const STATEMENT_SUMMARY_VERSION = 8;
 
@@ -18,9 +19,11 @@ const weeklySummary = week => ({ from: week.from, commitment: {
 export function statementRecordMetadata(statement) {
   if (!statement?.division?.id || !statement?.cycle?.id) return {};
   const { id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, calculation } = statement;
+  const relatedOperator = statementRelatedOperator(statement);
   const summaryJson = JSON.stringify({ id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, holidayCalculation: statement.holidayCalculation ? { id: statement.holidayCalculation.id } : null, hasStatementData: hasStatementData(statement),
     hasStatementService: hasStatementService(statement),
     ...(statement.payeeTransition ? { payeeTransition: statement.payeeTransition } : {}),
+    ...(relatedOperator ? { relatedOperator } : {}),
     ...(statement.recipientSections ? { recipientSections: statement.recipientSections.map(section => ({ division: section.division, cycle: section.cycle, payee: section.payee,
       holidayCalculation: section.holidayCalculation ? { id: section.holidayCalculation.id } : null,
       weekly: (section.weekly || []).map(weeklySummary) })) } : {}),

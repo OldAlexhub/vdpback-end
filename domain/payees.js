@@ -68,3 +68,15 @@ export function statementPayeeTransition(directory, payee) {
   return { operatorId: row.operatorId, operatorName: row.operatorName, providerId: row.providerId, providerName: provider.name,
     effectiveFrom: row.effectiveFrom, lastIndependentDate: row.lastIndependentDate || null, rule: 'sole_operator_new_provider' };
 }
+
+// A matched operator can identify a draft in search before its dated handover
+// is reconciled. The link has no effect on calculation or recipient scope.
+export function statementRelatedOperator(statement) {
+  if (statement.division.code !== 'DIV_13' || statement.payeeTransition || statement.payee?.type !== 'provider') return null;
+  const candidates = new Map();
+  for (const week of statement.weekly || []) {
+    const operator = week.commitment?.compassComparison?.relatedOperator;
+    if (operator?.id && operator.name) candidates.set(operator.id, { id: operator.id, name: operator.name });
+  }
+  return candidates.size === 1 ? candidates.values().next().value : null;
+}

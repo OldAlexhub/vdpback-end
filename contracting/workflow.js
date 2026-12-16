@@ -1,6 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
 import { buildPdf } from './signedPdf.js';
@@ -29,7 +28,13 @@ export async function bundledTemplates(division, existing) {
   for (const row of rows) {
     if (existing.some((item) => item.family === `bundled-${row.id}`)) continue;
     const source = contractFiles.find((item) => item.financeId === row.id);
-    const bytes = await readFile(fileURLToPath(new URL(`../../Documents/Contracting/${source.file}`, import.meta.url)));
+    const directory = source.packaged ? './templates/' : '../../Documents/Contracting/';
+    let bytes;
+    try { bytes = await readFile(new URL(`${directory}${source.file}`, import.meta.url)); }
+    catch (error) {
+      if (error.code === 'ENOENT') fail(`The built-in contract template for ${row.name} is unavailable.`, 503);
+      throw error;
+    }
     if (hash(bytes) !== source.sha256) fail('A reference PDF has changed and needs review.', 409);
     const parsed = await parseTemplate(bytes, row.source.filename, row.branch);
     added.push({ ...parsed, id: randomUUID(), family: `bundled-${row.id}`, version: 1, name: row.name, filename: row.source.filename, branch: row.branch,

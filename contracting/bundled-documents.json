@@ -2,12 +2,14 @@
   {
     "financeId": "service-tui-2027",
     "file": "service-tui-2027.pdf",
+    "packaged": true,
     "filename": "MASTER TUI Contract for Transportation Services_2027.pdf",
     "sha256": "6686497f377584676e3209fa9e3b794a0a905ffcdd1a461804e83235a210fc68"
   },
   {
     "financeId": "service-standard-2027",
     "file": "service-standard-2027.pdf",
+    "packaged": true,
     "filename": "MASTER Contract for Transportation Services_2027.pdf",
     "sha256": "412e97584bbdeea1645aa313ff1a56ca546f0e6594b6644ea079b5d760377536"
   },
@@ -92,6 +94,7 @@
   {
     "financeId": "div13-provider",
     "file": "div13-provider.pdf",
+    "packaged": true,
     "filename": "DIV13 PROVIDER Schedule A TUI Rates 2026.pdf",
     "sha256": "9b5ad85a3340c60f18862d7cb88c0eec3189c0f59b88b4c9a644dde9bd6a1a26"
   },

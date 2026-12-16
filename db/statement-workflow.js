@@ -3,7 +3,7 @@ import { StatementError, statementTerms } from '../domain/provider-statements.js
 import { retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
-import { isIndependentGroup } from '../domain/payees.js';
+import { isIndependentGroup, statementRelatedOperator } from '../domain/payees.js';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
 import { holidaysAreCurrent } from '../domain/statement-holidays.js';
@@ -104,9 +104,11 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
           (section.weekly || []).some(week => week.commitment?.compassComparison && week.commitment.compassComparison.status !== 'matching'));
         const stream = statementStream(statement), review = hoursChanged || holidaysChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
+        const relatedOperator = statement.relatedOperator || statementRelatedOperator(statement);
         if (hoursChanged || holidaysChanged) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
           ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
+          ...(relatedOperator ? { relatedOperator } : {}),
           readiness, review, hoursChanged, holidaysChanged, compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,

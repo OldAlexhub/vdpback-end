@@ -12,7 +12,7 @@ import { contractStatus } from '../domain/profile-contracts.js';
 import { statementTerms } from '../domain/provider-statements.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { createWarehouseService } from '../domain/warehouse-service.js';
-import { payeeDirectory, statementPayeeTransition, payeeOwnsFact } from '../domain/payees.js';
+import { payeeDirectory, statementPayeeTransition, statementRelatedOperator, payeeOwnsFact } from '../domain/payees.js';
 import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
 import { createApp } from '../app.js';
 import { statementRecordMetadata } from '../db/project-statement-records.js';
@@ -41,6 +41,18 @@ function rawFixture() {
         assignment: { operator: operatorId, provider }, completedTrips: trips }] })) };
 }
 const candidates = raw => payeeDirectory(buildWarehouseSnapshot(raw, { from: '2026-10-01', to: '2026-12-04' })).providerHandovers;
+
+test('the compact statement queue can show a linked operator without declaring a handover', () => {
+  const operator = { id: operatorId, name: 'Owner Operator', hours: 57.5 };
+  const week = relatedOperator => ({ commitment: { compassComparison: { relatedOperator } } });
+  const provider = { type: 'provider', id: providerId, name: 'New Owner Company' };
+  const statement = { id: 'fixture', division, provider, payee: provider, cycle: { id: 'VDP-2026-11-16' }, weekly: [week(operator), week(operator)] };
+  const summary = JSON.parse(statementRecordMetadata(statement).summaryJson);
+  assert.deepEqual(summary.relatedOperator, { id: operator.id, name: operator.name });
+  assert.equal(summary.payeeTransition, undefined);
+  statement.weekly.push(week({ ...operator, id: id(8) }));
+  assert.equal(statementRelatedOperator(statement), null);
+});
 
 test('the warehouse transition connects the two names while keeping earlier and later service in their typed streams', async () => {
   const raw = rawFixture(), period = { from: '2026-11-16', to: '2026-11-29' };

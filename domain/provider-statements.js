@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { summarizePerformance } from './warehouse-performance.js';
 import { calculationEngineView } from './calculation-engine.js';
-import { payeeOwnsFact } from './payees.js';
+import { payeeOwnsFact, statementRelatedOperator } from './payees.js';
 import { datedOrionOwner } from './operations-commitment.js';
 import { hasReportedService } from './statement-activity.js';
 import { reviewedScheduleFor } from './division13-contract-hours.js';
@@ -174,9 +174,10 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
 }
 
 export function buildStatement({ division, cycle, data, terms }) {
+  const relatedOperator = statementRelatedOperator({ division, ...data });
   const content = { schemaVersion: data.calculation ? 2 : 1, status: 'draft', currency: 'USD',
     division: { id: division.id, code: division.code, name: division.name, serviceType: division.serviceType },
-    cycle, ...data, terms,
+    cycle, ...data, terms, ...(relatedOperator ? { relatedOperator } : {}),
     pending: data.calculation ? data.calculation.gaps.map((gap) => gap.message) : [
       'Service income and net payment await confirmed provider contract assignment, billable activity and incentive eligibility.',
       'Vehicle lease deductions have not been configured.',

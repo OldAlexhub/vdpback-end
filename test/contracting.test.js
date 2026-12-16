@@ -160,6 +160,34 @@ test('new onboarding packages derive core hours and time zone on the server and 
   assert.deepEqual(state.revisions.find(row=>row.kind==='schedules').terms.contractCore,core);
 });
 
+test('contract preparation loads the bundled templates and Division Needs for an empty template store', async t => {
+  const { database } = await setup(t);
+  await database.updateContracting(state => { state.templates.length = 0; });
+  await database.seedStaff({ username: 'tester', password: 'test-password' });
+  const routeReads = [];
+  const server = createApp({ database, sessionSecret: 'contract-tests-secret-at-least-32-characters', now: () => now,
+    divisionDirectory: { listDivisions: async () => [division] }, warehouse: { directory: async () => ({ payees: [owner] }),
+      contractRoutes: async (...args) => { routeReads.push(args); return routeOptions; } } }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${origin}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'tester', password: 'test-password', role: 'staff' }) });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const url = `${origin}/api/staff/divisions/${division.id}/contracting/prepare?${new URLSearchParams({ payeeKey: owner.key })}`;
+  const first = await fetch(url, { headers: { cookie } });
+  assert.equal(first.status, 200);
+  const prepared = await first.json();
+  assert.deepEqual(prepared.contractRoutes, routeOptions);
+  assert.ok(prepared.templates.some(row => row.financeId === 'div13-provider' && row.status === 'ready'));
+  assert.ok(prepared.templates.some(row => row.financeId === 'service-tui-2027' && row.status === 'ready'));
+  const refreshed = await fetch(`${url}&refresh=true`, { headers: { cookie } });
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual((await refreshed.json()).templates, prepared.templates);
+  assert.deepEqual(routeReads, [[division.id, false], [division.id, true]]);
+  assert.equal((await database.getContractingState()).contracts.length, 0);
+});
+
 test('completed contract sync refuses intervening profile updates and never backdates the new version',async(t)=>{
   const {database}=await setup(t);const state=await database.getContractingState();const c=createContract(state,division,owner,input(),actor,now);const stored=state.contracts[0];
   const terms=stored.documents[1].finance.terms;
