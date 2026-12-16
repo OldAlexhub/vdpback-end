@@ -1,6 +1,6 @@
 import { scheduledInstant } from './tui-hours.js';
 import { plusDays } from './statement-inputs.js';
-import { sourceHash, encodeSourceValue } from '../db/source-sync-store.js';
+import { sourceHash, encodeSourceValue } from '../db/source-codec.js';
 
 export const COMPASS_HOURS_POLICY = 'monday_master_route_windows_v1';
 const id = value => value == null ? null : String(value._id || value);

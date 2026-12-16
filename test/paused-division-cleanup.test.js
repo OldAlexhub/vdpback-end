@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { packSourceResult, encodeSourceValue, sourceRecordIds } from '../db/source-sync-store.js';
+import { packSourceResult, sourceRecordIds } from '../db/source-feed-codec.js';
+import { encodeSourceValue } from '../db/source-codec.js';
 import { encodeSourceRecord } from '../db/source-record-codec.js';
 import { planPausedDivisionCleanup, applyPausedDivisionCleanup } from '../db/paused-division-cleanup.js';
 

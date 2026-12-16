@@ -1,4 +1,5 @@
-import { encodeSourceValue, decodeSourceValue, sourceHash, packSourceResult, unpackSourceValues, sourceRecordIds } from '../db/source-sync-store.js';
+import { encodeSourceValue, decodeSourceValue, sourceHash } from '../db/source-codec.js';
+import { packSourceResult, unpackSourceValues, sourceRecordIds } from '../db/source-feed-codec.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createWorkGate } from './work-gate.js';
 import { reconciliationSchedule, reconciliationWindow, RECONCILIATION_RETRY_MS } from './reconciliation-schedule.js';

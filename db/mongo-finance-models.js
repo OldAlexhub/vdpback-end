@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
-import { projectMongoConfig } from './mongo-project-state.js';
+import { projectMongoConfig } from './project-mongo-config.js';
 import { projectMongoStartupError } from './mongo-startup-error.js';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { createCurrentSourceCache } from './current-source-cache.js';

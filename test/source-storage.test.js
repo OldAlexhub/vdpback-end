@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { serialize, deserialize, ObjectId, calculateObjectSize } from 'bson';
 import { encodeSourceRecord, decodeSourceRecord } from '../db/source-record-codec.js';
 import { compactSourceRecords } from '../db/compact-source-records.js';
-import { packSourceResult, unpackSourceResult } from '../db/source-sync-store.js';
+import { packSourceResult, unpackSourceResult } from '../db/source-feed-codec.js';
 
 const evidence = { _id: new ObjectId('000000000000000000000013'), serviceDate: new Date('2026-12-14T00:00:00Z'), count: 134,
   trips: Array.from({ length: 1000 }, (_, index) => ({ id: `trip-${index}`, miles: 15.2, onTime: true, source: 'confirmed-report', amountCents: 1234 })) };

@@ -1,6 +1,7 @@
 import { calculateObjectSize } from 'bson';
 import { decodeSourceRecord } from './source-record-codec.js';
-import { decodeSourceValue, encodeSourceValue, sourceHash, sourceRecordIds } from './source-sync-store.js';
+import { decodeSourceValue, encodeSourceValue, sourceHash } from './source-codec.js';
+import { sourceRecordIds } from './source-feed-codec.js';
 
 const FEEDS = 'compass_finance_source_feeds', RECORDS = 'compass_finance_source_records';
 const fingerprint = value => sourceHash(encodeSourceValue(value));

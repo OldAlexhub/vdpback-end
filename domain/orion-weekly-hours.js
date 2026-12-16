@@ -1,4 +1,4 @@
-import { sourceHash, encodeSourceValue } from '../db/source-sync-store.js';
+import { sourceHash, encodeSourceValue } from '../db/source-codec.js';
 import { id } from './warehouse-performance.js';
 import { orionEligibilityMatchesDivision, orionLocationMatchesDivision } from './contract-hours.js';
 

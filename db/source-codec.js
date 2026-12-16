@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { EJSON } from 'bson';
 
 // Canonical EJSON without constructing three full recursive copies. Keep this
@@ -12,3 +13,5 @@ export function encodeSourceValue(value) {
   });
 }
 export const decodeSourceValue = value => EJSON.deserialize(JSON.parse(value), { relaxed: true });
+
+export const sourceHash = value => createHash('sha256').update(value).digest('hex');

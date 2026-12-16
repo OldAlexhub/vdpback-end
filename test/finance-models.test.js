@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openMongoFinanceModels } from '../db/mongo-finance-models.js';
 import { createProjectDatabase } from '../db/project-database.js';
-import { encodeProjectState } from '../db/mongo-project-state.js';
+import { encodeProjectState } from '../db/project-state-codec.js';
 import { financeDocuments, financeValue, FINANCE_META } from '../db/finance-models.js';
 import { planFinanceModels, migrateFinanceModels } from '../db/finance-model-migration.js';
 import { createSourceSync } from '../domain/source-sync.js';

@@ -1,6 +1,6 @@
 import { gzip, gunzipSync } from 'node:zlib';
 import { promisify } from 'node:util';
-import { encodeSourceValue, decodeSourceValue, sourceHash } from './source-sync-store.js';
+import { encodeSourceValue, decodeSourceValue, sourceHash } from './source-codec.js';
 
 const compress = promisify(gzip), MAX_BYTES = 64 * 1024 * 1024, CHUNK_BYTES = 4 * 1024 * 1024;
 const omitReadTime = value => {

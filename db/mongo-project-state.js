@@ -1,60 +1,18 @@
+// Legacy adapter retained for maintenance and migration verification. New runtime uses mongo-finance-models.
 import mongoose from 'mongoose';
-import { createHash } from 'node:crypto';
 import { MongoSessionStore } from '../auth/mongo-session-store.js';
 import { projectMongoStartupError } from './mongo-startup-error.js';
 import { createMongoSourceSyncStore } from './source-sync-store.js';
 import { statementRecordFilter, statementRecordMetadata, STATEMENT_SUMMARY_VERSION } from './project-statement-records.js';
 
+import { projectMongoConfig } from './project-mongo-config.js';
+import { encodeProjectState, decodeProjectState } from './project-state-codec.js';
+// Preserve the maintenance API for existing local tools.
+export { projectMongoConfig } from './project-mongo-config.js';
+export { encodeProjectState, decodeProjectState } from './project-state-codec.js';
+
 const META = '__compass_finance_state__';
-const empty = () => ({ version: 1, users: [] });
 const options = { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' };
-export function projectMongoConfig({ uri, databaseName, sourceUri, sourceDatabaseName }) {
-  if (typeof uri !== 'string' || !/^mongodb(?:\+srv)?:\/\//.test(uri)) throw new Error('Set MONGO_URL_PROJECT_DATABASE to the dedicated project MongoDB URL, or demo://compass-finance for local development.');
-  if (uri === sourceUri) throw new Error('The project connection must be separate from MONGO_URL_READ_ONLY.');
-  const pathName = value => { try { return decodeURIComponent(value.split('?')[0].split('://')[1].split('/').slice(1).join('/')); } catch { return ''; } };
-  const selected = databaseName || pathName(uri) || 'compass_finance';
-  const protectedNames = ['admin', 'config', 'local', 'bigstar_db', sourceDatabaseName, sourceUri && pathName(sourceUri)].filter(Boolean).map(value => value.toLowerCase());
-  if (!/^[a-zA-Z0-9_-]{1,63}$/.test(selected) || protectedNames.includes(selected.toLowerCase())) throw new Error('Choose a dedicated MONGO_PROJECT_DATABASE; source and system databases cannot store Finance data.');
-  return { uri, databaseName: selected };
-}
-
-// Each array item is its own document. Statements and contracts never share a
-// single growing BSON document. Keep the existing domain model and audit IDs.
-export function encodeProjectState(state) {
-  if (state.version !== 1 || !Array.isArray(state.users)) throw new Error('Unsupported project data format.');
-  const rows = new Map();
-  const add = row => {
-    if (Buffer.byteLength(row.json || '', 'utf8') > 15 * 1024 * 1024) throw new Error('A project record exceeds the MongoDB document limit. Existing data was retained.');
-    if (rows.has(row._id)) throw new Error('Duplicate project record identity. Existing data was retained.');
-    rows.set(row._id, row);
-  };
-  for (const [key, value] of Object.entries(state)) {
-    if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('Invalid project data key.');
-    if (!Array.isArray(value)) { add({ _id: `root:${key}`, key, kind: 'value', json: JSON.stringify(value) }); continue; }
-    add({ _id: `root:${key}`, key, kind: 'array' });
-    value.forEach((item, position) => {
-      const identity = typeof item?.id === 'string' ? `id:${item.id}` : `position:${position}`;
-      add({ _id: createHash('sha256').update(`${key}:${identity}`).digest('hex'), key, kind: 'item', position, json: JSON.stringify(item),
-        ...(key === 'statements' ? statementRecordMetadata(item) : {}) });
-    });
-  }
-  return rows;
-}
-export function decodeProjectState(rows) {
-  if (!rows.length) return empty();
-  const result = {};
-  for (const row of rows.filter(row => row.kind !== 'item')) {
-    if (['__proto__', 'constructor', 'prototype'].includes(row.key)) throw new Error('Invalid project data key.');
-    result[row.key] = row.kind === 'array' ? [] : JSON.parse(row.json);
-  }
-  for (const row of rows.filter(row => row.kind === 'item').sort((a, b) => a.position - b.position)) {
-    if (!Object.hasOwn(result, row.key) || !Array.isArray(result[row.key])) throw new Error('Invalid project data structure.');
-    result[row.key].push(JSON.parse(row.json));
-  }
-  if (result.version !== 1 || !Array.isArray(result.users)) throw new Error('Unsupported project data format.');
-  return result;
-}
-
 export async function openMongoProjectState(config, { createClient = (uri, opts) => new mongoose.mongo.MongoClient(uri, opts), initialize = true } = {}) {
   const { uri, databaseName } = projectMongoConfig(config);
   let client, stage = 'connection configuration';

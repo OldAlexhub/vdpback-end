@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { serialize, deserialize, calculateObjectSize } from 'bson';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { writeFile, readFile } from 'node:fs/promises';
-import { projectMongoConfig } from '../db/mongo-project-state.js';
+import { projectMongoConfig } from '../db/project-mongo-config.js';
 dotenv.config({ path: new URL('../.env', import.meta.url), quiet: true });
 let client;
 try {

@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { EJSON } from 'bson';
 import { mkdir, open, writeFile } from 'node:fs/promises';
-import { projectMongoConfig } from '../db/mongo-project-state.js';
+import { projectMongoConfig } from '../db/project-mongo-config.js';
 import { createDivisionDirectory } from '../db/source-divisions.js';
 import { planPausedDivisionCleanup, applyPausedDivisionCleanup } from '../db/paused-division-cleanup.js';
 import { WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';

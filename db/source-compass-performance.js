@@ -1,4 +1,4 @@
-import { sourceHash, encodeSourceValue } from './source-sync-store.js';
+import { sourceHash, encodeSourceValue } from './source-codec.js';
 
 const fields = (value, names) => Object.fromEntries(names.map(name => [name, value?.[name] ?? null]));
 const recordFields = 'id componentKey divisionId date source route routeId routeType operatorId providerId vehicleId runCutId runCutDayId sourceDutyId actualSubmissionId serviceHours revenueHours trips otpPct otpOnTimeCount otpEligibleCount otpPopulation lateDeploy lateToFirst outcome hasAssignmentOverride updatedAt'.split(' ');

@@ -1,7 +1,7 @@
 // Read-only storage inventory. Does not open, initialize, or index any source.
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
-import { projectMongoConfig } from '../db/mongo-project-state.js';
+import { projectMongoConfig } from '../db/project-mongo-config.js';
 dotenv.config({ path: new URL('../.env', import.meta.url), quiet: true });
 let client;
 try {

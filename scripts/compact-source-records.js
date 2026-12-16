@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
-import { projectMongoConfig } from '../db/mongo-project-state.js';
+import { projectMongoConfig } from '../db/project-mongo-config.js';
 import { compactSourceRecords } from '../db/compact-source-records.js';
 import { SOURCE_RECORD_ENCODING } from '../db/source-record-codec.js';
 dotenv.config({ path: new URL('../.env', import.meta.url), quiet: true });

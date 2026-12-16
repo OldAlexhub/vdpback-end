@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
-import { createMongoSourceSyncStore, encodeSourceValue, decodeSourceValue, packSourceResult } from '../db/source-sync-store.js';
+import { createMongoSourceSyncStore } from '../db/source-sync-store.js';
+import { encodeSourceValue, decodeSourceValue } from '../db/source-codec.js';
+import { packSourceResult } from '../db/source-feed-codec.js';
 import { createSourceSync, SOURCE_SYNC_INTERVAL_MS } from '../domain/source-sync.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
 import { sqlSourceNamespace } from '../db/source-sql.js';

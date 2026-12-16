@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { encodeProjectState } from './mongo-project-state.js';
+import { encodeProjectState } from './project-state-codec.js';
 
 export function importSummary(data) {
   encodeProjectState(data);
