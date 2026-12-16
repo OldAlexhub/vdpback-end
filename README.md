@@ -50,4 +50,6 @@ The shared calendar (`domain/pay-cycles.js`) supplies biweekly Monday-to-Sunday 
 
 Contracting retains initial setup for existing providers, dated revisions and hours amendments, template reviews, signing links and audited signatures. Account/permission changes invalidate old sessions. Division guards apply to direct staff/provider/signing routes, not just navigation. Provider performance does not require statement delivery.
 
-See [product rules](../AGENTS.md), [cleanup notes](CLEANUP.md) and [deployment configuration](../RENDER.md). Code changes stay local until the user reviews and explicitly approves deployment. A successful test/build is not permission to push, deploy or migrate.
+The selected production cutover is a [users-only reset in the same database](USERS_ONLY_RESET.md), replacing the earlier full-history migration. Preserve accounts, clear other existing Finance data, then reread available Division 13 sources using the new build. This is an explicit one-time operation; ordinary runtime retention rules remain in force afterward.
+
+See [product rules](../AGENTS.md), [cleanup notes](CLEANUP.md) and [deployment configuration](../RENDER.md). Code changes stay local until the user reviews and explicitly approves deployment. A successful test/build is not permission to push or deploy.
