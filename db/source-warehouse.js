@@ -45,6 +45,8 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     shouldRefresh: query => !(performanceSource && query.collection === 'networkkpientries' && query.filter.date && query.projection['metrics.completedTrips']),
   });
   const read = (collection, filter, projection, limit = 25000, sort) => (syncedRead || readNative)({ collection, filter, projection, limit, ...(sort ? { sort } : {}) });
+  const divisionForHours = division => read('divisions', { _id: division }, fields('code name type timezone thresholds.breakMinutes thresholds.revenueRatio'), 1);
+  const divisionThresholds = division => read('divisionthresholdchanges', { division }, fields('effectiveDate breakMinutes revenueRatio'));
   async function roster(collection, filter, projection) {
     if (!sqlRoster) return read(collection, filter, projection);
     const identities = await read(collection, filter, fields('division provider mergedInto active updatedAt'));
@@ -133,6 +135,11 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     async loadMasterHistory(divisionId) {
       return read('masterruncutrevisions', { division: objectId(divisionId) }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId operatorId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId providerOwnershipEstablished startTime endTime status')}`), 1500);
     },
+    async loadDivisionHourSettings(divisionId) {
+      const division = objectId(divisionId);
+      const [divisions, thresholds] = await Promise.all([divisionForHours(division), divisionThresholds(division)]);
+      return divisions[0] ? { division: divisions[0], thresholds } : null;
+    },
     async loadCalculationInputs(divisionId, period) {
       const division = objectId(divisionId);
       const dateRange = { $gte: period.from, $lte: period.to };
@@ -202,12 +209,12 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     },
     async loadContractHours(divisionId) {
       const division = objectId(divisionId);
-      const divisions = await read('divisions', { _id: division }, fields('code name type timezone thresholds.breakMinutes thresholds.revenueRatio'), 1);
+      const divisions = await divisionForHours(division);
       if (!divisions.length) return null;
       const [runCuts, plans, thresholds, routes, operators] = await Promise.all([
         read('runcuts', { division }, fields(`division route provider providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime ${nested('weekdayOverrides', 'day fields provider providerOwnershipEstablished startTime endTime status')}`)),
         read('weeklysupplyplans', { division }, fields('division provider active contractedWeeklyHours commitmentVersions.effectiveFrom commitmentVersions.hours commitmentVersions.active')),
-        read('divisionthresholdchanges', { division }, fields('effectiveDate breakMinutes revenueRatio')),
+        divisionThresholds(division),
         read('routes', { division }, fields('type active')),
         read('operators', { division }, fields('provider')),
       ]);

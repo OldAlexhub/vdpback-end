@@ -357,6 +357,7 @@ test('source facade exposes only projected reads; all performance queries are di
   await source.loadTrips(snapshot, ids.operator);
   await source.loadAdjustmentLinks(snapshot, ids.operator);
   await source.loadContractHours(ids.division);
+  await source.loadDivisionHourSettings(ids.division);
   await source.loadCalculationInputs(ids.division, period);
   await source.loadProviderLinks(ids.provider);
   await source.loadInvoiceInputs(ids.division, period);
@@ -372,7 +373,7 @@ test('source facade exposes only projected reads; all performance queries are di
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);
   assert.equal(dated.settings.projection['actualReconciliation.baseline.revenueHours'], 1);
   assert.equal(options.retryWrites, false);
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
   assert.ok(calls.some((call) => call.collection === 'rostersourcelinks' && call.filter.kind === 'provider' && String(call.filter['profiles.entityId']) === ids.provider));
   for (const call of calls) {
     assert.ok(call.settings.projection);

@@ -10,7 +10,9 @@ const payee = { type: 'provider', id: 'provider' };
 const assignment = (patch = {}) => ({ assignmentId: 'cut', routeId: 'route', routeActive: true, routeType: 'core', providerId: 'provider', operatorId: 'operator',
   providerOwnershipEstablished: true, daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '06:00', endTime: '17:30', status: 'active', ...patch });
 const revision = (sequence, effectiveAt, assignments) => ({ _id: 'revision-' + sequence, sequence, recordedAt: effectiveAt, effectiveAt, ownershipVersion: 1, assignments });
-const inputs = revisions => ({ master: { division: { ...division, thresholds: { breakMinutes: 90, revenueRatio: .5 } }, runCuts: [assignment({ endTime: '23:00' })] }, revisions });
+const inputs = revisions => ({ master: { division: { ...division, thresholds: { breakMinutes: 90, revenueRatio: .5 } },
+  thresholds: [{ _id: 'threshold-1', effectiveDate: '2026-10-01', breakMinutes: 0, revenueRatio: .5 }],
+  runCuts: [assignment({ endTime: '23:00' })] }, revisions });
 
 test('a reported sole operator can be matched to the independent group’s dated master without transferring group hours', () => {
   const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment({ providerId: 'group' }),
@@ -26,13 +28,37 @@ test('a reported sole operator can be matched to the independent group’s dated
   assert.equal(relatedIndependentHours(data, snapshot, payee, '2026-11-16', '2026-11-22'), null);
 });
 
-test('Compass targets use each dated master week, gross windows and weekday ownership without current-master backdating', () => {
+test('Compass targets use each dated master week and weekday ownership without current-master backdating', () => {
   const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()]), revision(2, '2026-11-23T06:00:00Z', [assignment({ endTime: '16:00',
     weekdayOverrides: [{ day: 'FRI', fields: ['provider'], providerId: 'other' }] }), assignment({ assignmentId: 'off', status: 'off' }), assignment({ assignmentId: 'standby', routeType: 'standby' })])]);
   assert.equal(weeklyCompassHours(data, division, payee, '2026-11-16').hours, 57.5);
   const next = weeklyCompassHours(data, division, payee, '2026-11-23');
   assert.equal(next.hours, 40); assert.equal(next.historical, true); assert.equal(next.masterRevisions[0].sequence, 2);
   assert.equal(weeklyCompassHours(data, division, payee, '2026-11-09').hours, null);
+});
+
+test('the dated division lunch rule stays fixed through Sunday and ignores the revenue ratio', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment({ endTime: '18:00' })])]);
+  data.master.thresholds = [
+    { _id: 'later', effectiveDate: new Date('2026-11-18T00:00:00Z'), breakMinutes: 45, revenueRatio: .25 },
+    { _id: 'first', effectiveDate: '2026-10-01', breakMinutes: 30, revenueRatio: .8 },
+  ];
+  const week = from => weeklyCompassHours(data, division, payee, from);
+  const first = week('2026-11-16');
+  assert.equal(first.hours, 57.5);
+  assert.equal(first.days[2].scheduledHours, 12);
+  assert.equal(first.days[2].hoursAfterLunch, 11.5);
+  assert.deepEqual(first.breakRule, { id: 'first', effectiveFrom: '2026-10-01', minutes: 30 });
+  assert.equal(week('2026-11-23').hours, 56.25);
+  const otherDivision = { ...division, code: 'DIV_5' };
+  const other = inputs(data.revisions);
+  other.master.thresholds[0].breakMinutes = 15;
+  assert.equal(weeklyCompassHours(other, otherDivision, payee, '2026-11-23').hours, 58.75);
+  data.master.thresholds.push({ _id: 'conflict', effectiveDate: '2026-11-18', breakMinutes: 15 });
+  assert.match(week('2026-11-23').reason, /Conflicting Compass lunch rules/);
+  data.master.thresholds = [];
+  assert.equal(week('2026-11-23').hours, null);
+  assert.match(week('2026-11-23').reason, /No dated Compass lunch rule/);
 });
 
 test('independent operators receive only their own dated master routes; duplicates, overnight windows and conflicts are resolved', () => {

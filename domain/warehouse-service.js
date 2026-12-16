@@ -99,8 +99,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     async compassContractWeek(division, payee, on, directory) {
       const from = mondayOf(on), to = plusDays(from, 6);
       try {
-        const revisions = await source.loadMasterHistory(division.id);
-        return weeklyCompassHours({ revisions }, division, payee, from, to, directory.operatorAliases);
+        const [revisions, master] = await Promise.all([source.loadMasterHistory(division.id), source.loadDivisionHourSettings(division.id)]);
+        return weeklyCompassHours({ revisions, master }, division, payee, from, to, directory.operatorAliases);
       } catch {
         return { from, to, hours: null, reason: 'Compass master history is temporarily unavailable.', days: [], masterRevisions: [] };
       }
@@ -161,6 +161,12 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         leaseInput.providerLinks = (await Promise.all(owners.map((owner) => source.loadProviderLinks(owner)))).flat();
         leaseInput.linksAvailable = true;
       } catch { /* A missing identity must not block unrelated adjustments. */ }
+      const reviewedHandover = operatorId && data.division.code === 'DIV_13' && history.providerHandovers?.find(row =>
+        row.operatorId === operatorId && row.ownershipEvidence && period.from < row.effectiveFrom);
+      if (reviewedHandover) {
+        try { leaseInput.handoverProviderLinks = await source.loadProviderLinks(reviewedHandover.providerId); }
+        catch { /* The independent lease still uses its verified owner where available. */ }
+      }
       try {
         if (!financeSource) throw new Error('Financial source unavailable.');
         const identities = prepared ? await prepared.identities() : adjustmentIdentities(data, await source.loadAdjustmentLinks(data));

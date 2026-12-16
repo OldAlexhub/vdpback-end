@@ -2,6 +2,7 @@ import { id } from './warehouse-performance.js';
 import { moneyCents } from './operator-adjustments.js';
 import { addDays } from './provider-statements.js';
 import { payeeOwnsFact } from './payees.js';
+import { hasReportedService } from './statement-activity.js';
 
 const key = (value) => String(value ?? '').trim().toLowerCase();
 const region = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 8: 'OH', 10: 'OR', 11: 'GA', 12: 'PA', 13: 'ATX', 14: 'KTX' };
@@ -91,8 +92,12 @@ export function calculateLeases({ data, snapshot, input, gap }) {
     gap(code, reason, `${payee.name || data.provider.name}: ${week.from} through ${week.to}. Only the affected lease charge is excluded.`);
   };
   const owners = payee.type === 'operator' ? payee.sourceProviderIds || [] : [payee.id];
-  const providerLinks = linkedIds(input?.providerLinks, owners, id(division), false, snapshot.providers && new Set(snapshot.providers.map((row) => row.id)));
+  const providerIds = snapshot.providers && new Set(snapshot.providers.map(row => row.id));
+  const providerLinks = linkedIds(input?.providerLinks, owners, id(division), false, providerIds);
   const operatorLinks = linkedIds(input?.operatorLinks, [payee.id], id(division), true, snapshot.operators && new Set(snapshot.operators.map((row) => row.id)));
+  const handover = division.code === 'DIV_13' && payee.type === 'operator' && snapshot.providerHandovers?.find(row =>
+    row.operatorId === payee.id && owners.includes(row.ownershipEvidence?.sourceProviderId));
+  const companyLinks = handover && linkedIds(input?.handoverProviderLinks, [handover.providerId], id(division), false, providerIds);
   const providerHistory = new Map(providerLinks.sources.map((sourceId) => [sourceId, history((input?.providers || []).filter((row) => key(row.providerId) === sourceId), 'provider')]));
   const agreements = new Map();
   for (const raw of input?.agreements || []) {
@@ -106,6 +111,12 @@ export function calculateLeases({ data, snapshot, input, gap }) {
   for (const week of data.weekly) {
     if (!input?.available) { pending(week, 'lease_source', 'The Orion lease feed or its identity links could not be loaded.'); continue; }
     if (reportedLease) { pending(week, 'lease_reported_deduction', 'A lease deduction is already present in reported adjustments; an additional lease charge is excluded to avoid charging twice.'); continue; }
+    const datedFacts = payee.type === 'operator' ? snapshot.facts.filter(fact => fact.operatorId === payee.id
+      && fact.date >= week.from && fact.date <= week.to) : [];
+    const review = handover?.ownershipEvidence;
+    const reviewedLeaseWeek = review && week.from >= review.independentFrom && week.to < handover.effectiveFrom
+      && datedFacts.some(hasReportedService)
+      && datedFacts.every(fact => payeeOwnsFact(payee, fact) && fact.dutyId && fact.runCutId === review.runCutId && fact.routeId === review.routeId);
     const states = []; let reason = null, code = 'lease_record';
     for (let on = week.from; on <= week.to; on = addDays(on, 1)) {
       let state;
@@ -116,11 +127,17 @@ export function calculateLeases({ data, snapshot, input, gap }) {
         if (matching.length !== 1 || operatorLinks.ambiguous.has(matching[0]?.sourceId)) { reason = 'A unique dated Orion operator lease amount is not available for this independent operator.'; break; }
         state = matching[0];
         if (!validAmount(state)) { reason = 'The operator lease amount is missing or invalid in Orion.'; break; }
-        if (state.amountCents && (!providerLinks.sources.includes(state.providerId) || providerLinks.ambiguous.has(state.providerId))) { reason = 'The dated Orion operator lease belongs to a different or unresolved provider assignment.'; code = 'lease_ownership'; break; }
-        const datedFacts = snapshot.facts.filter((fact) => fact.operatorId === payee.id && fact.date >= week.from && fact.date <= week.to);
+        const formerOwner = providerLinks.sources.includes(state.providerId) && !providerLinks.ambiguous.has(state.providerId);
+        // Orion can relabel the operator's unchanged individual lease before
+        // the company starts service. Require a full verified independent week
+        // and the company's exact Orion link. Provider lease rates stay separate.
+        const linkedCompany = reviewedLeaseWeek && companyLinks.sources.includes(state.providerId) && !companyLinks.ambiguous.has(state.providerId);
+        if (state.amountCents && !formerOwner && !linkedCompany) { reason = 'The dated Orion operator lease belongs to a different or unresolved provider assignment.'; code = 'lease_ownership'; break; }
         if (state.amountCents && datedFacts.some((fact) => !payeeOwnsFact(payee, fact))) { reason = 'This operator changes payee ownership within the lease week; the individual charge needs an allocation rule.'; code = 'lease_ownership'; break; }
         reason = state.amountCents ? serviceIssue(state.eligibilities, division) : null;
-        state = { ...state, source: 'Orion operator lease', basis: 'Dated operator lease amount', active: true };
+        state = { ...state, source: 'Orion operator lease', basis: 'Dated operator lease amount', active: true,
+          ...(linkedCompany && !formerOwner ? { ownershipEvidence: { source: review.source, providerId: handover.providerId,
+            operatorId: payee.id, effectiveFrom: handover.effectiveFrom, assignmentId: review.runCutId } } : {}) };
       } else {
         const identities = [...providerHistory.entries()].map(([sourceId, rows]) => ({ sourceId, row: asOf(rows, on) || rows[0] })).filter(({ row }) => row && sameRegion(row.location, division));
         if (!identities.length || identities.some(({ sourceId, row }) => row.problem || providerLinks.ambiguous.has(sourceId))) { reason = 'A unique Orion provider identity in this division could not be established for its lease.'; code = 'lease_identity'; break; }

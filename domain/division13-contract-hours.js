@@ -26,11 +26,12 @@ export function division13WeekTarget({ compass, signed, amendment, correction })
   return {
     ...compass, hours, source, historical: Number.isFinite(hours),
     basis: source === 'statement_hours_correction' ? 'Contracted hours entered for this VDP week' : amendment ? 'Dated contracted-hours amendment'
-      : signed ? 'Signed Schedule A contracted hours' : 'Compass Monday assignment (no signed hours on record for this week)',
+      : signed ? 'Signed Schedule A contracted hours' : 'Compass Monday assignment after scheduled lunch (no signed hours on record for this week)',
     ...(signed ? { signedSchedule: signed } : {}), ...(amendment ? { amendment } : {}), ...(correction ? { correction } : {}),
     reason: Number.isFinite(hours) ? null : compass.reason || 'Signed contracted hours and a dated Compass assignment are unavailable.',
     compassComparison: { status: differenceHours === null ? 'unavailable' : differenceHours === 0 ? 'matching' : 'different',
       hours: comparisonHours, differenceHours, effectiveFrom: compass.from, reason: compass.reason || null, masterRevisions: compass.masterRevisions,
+      ...(compass.breakRule ? { breakRule: compass.breakRule } : {}),
       ...(compass.linkedAssignment ? { linkedAssignment: compass.linkedAssignment } : {}),
       ...(compass.relatedOperator ? { relatedOperator: compass.relatedOperator } : {}) },
   };

@@ -3,18 +3,34 @@ import { plusDays } from './statement-inputs.js';
 import { sourceHash, encodeSourceValue } from '../db/source-codec.js';
 import { isIndependentGroup } from './payees.js';
 
-export const COMPASS_HOURS_POLICY = 'monday_master_route_windows_v1';
+export const COMPASS_HOURS_POLICY = 'monday_master_route_windows_after_lunch_v2';
 const id = value => value == null ? null : String(value._id || value);
 const weekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const round = value => Math.round(value * 1e6) / 1e6;
 const effectiveTime = row => row.effectiveAt || row.recordedAt ? +new Date(row.effectiveAt || row.recordedAt) : NaN;
 
-// Contract targets come from the effective master, including unworked routes.
-// Never backdate today's master, apply utilization ratios, or allocate a
-// provider's total to each independent operator.
+function mondayBreakRule(thresholds, monday) {
+  // Compass threshold history stores effective service dates at UTC midnight.
+  const cutoff = Date.parse(monday + 'T00:00:00Z');
+  const eligible = (thresholds || []).filter(row => row.effectiveDate)
+    .map(row => ({ row, time: +new Date(row.effectiveDate) }))
+    .filter(({ time }) => Number.isFinite(time) && time <= cutoff)
+    .sort((a, b) => b.time - a.time || (id(a.row._id) || '').localeCompare(id(b.row._id) || ''));
+  const selected = eligible[0];
+  if (!selected) return { reason: `No dated Compass lunch rule covers the Monday cutoff ${monday}.` };
+  const minutes = selected.row.breakMinutes;
+  if (!Number.isFinite(minutes) || minutes < 0) return { reason: `The dated Compass lunch duration is invalid for ${monday}.` };
+  if (eligible.some(({ row, time }) => time === selected.time && row.breakMinutes !== minutes)) {
+    return { reason: `Conflicting Compass lunch rules cover the Monday cutoff ${monday}.` };
+  }
+  return { id: id(selected.row._id), effectiveFrom: new Date(selected.time).toISOString().slice(0, 10), minutes };
+}
+
+// The dated assignment and lunch policy stay fixed for the whole service week.
+// Only each payee's own windows contribute, including scheduled unworked routes.
 export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(from, 6), operatorAliases = {}) {
   const base = { source: 'compass_master', policy: COMPASS_HOURS_POLICY, hours: null, historical: false,
-    basis: 'Compass dated master scheduled route-window hours', from, to, days: [], masterRevisions: [] };
+    basis: 'Compass dated master route-window hours after scheduled lunch', from, to, days: [], masterRevisions: [] };
   const pending = reason => ({ ...base, reason });
   if (division.type === 'uber' || !['provider', 'operator'].includes(payee.type)) return pending('The Compass route-window target does not apply to this payee.');
   const timezone = inputs?.master?.division?.timezone || division.timezone;
@@ -30,6 +46,8 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
   const revisionKey = id(revision._id) || String(revision.sequence), signature = sourceHash(encodeSourceValue(revision.assignments));
   if (candidates.some(row => row !== revision && +new Date(row.effectiveAt || row.recordedAt) === +new Date(revision.effectiveAt || revision.recordedAt)
     && row.sequence === revision.sequence && sourceHash(encodeSourceValue(row.assignments)) !== signature)) return pending(`Conflicting Compass master snapshots cover the Monday cutoff ${from}.`);
+  const breakRule = mondayBreakRule(inputs.master?.thresholds, from);
+  if (breakRule.reason) return pending(breakRule.reason);
   const days = [], evidence = new Map();
   for (let date = from; date <= to; date = plusDays(date, 1)) {
     evidence.set(revisionKey, { id: revisionKey, sequence: revision.sequence, effectiveAt: revision.effectiveAt || revision.recordedAt,
@@ -56,16 +74,21 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
       if (start === null || end === null || end <= start) return pending(`The Compass route window is ambiguous on ${date}.`);
       const assignmentId = id(assignment.assignmentId);
       if (!assignmentId) return pending(`A Compass master assignment has no canonical identity on ${date}.`);
-      const row = { assignmentId, routeId: id(assignment.routeId), providerId, operatorId, startTime, endTime, scheduledHours: round((end - start) / 3600000) };
+      const scheduledHours = (end - start) / 3600000;
+      const row = { assignmentId, routeId: id(assignment.routeId), providerId, operatorId, startTime, endTime,
+        scheduledHours: round(scheduledHours), hoursAfterLunch: round(Math.max(0, scheduledHours - breakRule.minutes / 60)) };
       if (selected.has(assignmentId) && encodeSourceValue(selected.get(assignmentId)) !== encodeSourceValue(row)) return pending(`Conflicting copies of a Compass assignment cover ${date}.`);
       selected.set(assignmentId, row);
     }
     const routes = [...selected.values()];
-    days.push({ date, scheduledHours: round(routes.reduce((sum, row) => sum + row.scheduledHours, 0)), routes, masterRevisionId: revisionKey });
+    // Holiday weighting still uses each day's share of the scheduled windows.
+    days.push({ date, scheduledHours: round(routes.reduce((sum, row) => sum + row.scheduledHours, 0)),
+      hoursAfterLunch: round(routes.reduce((sum, row) => sum + row.hoursAfterLunch, 0)), routes, masterRevisionId: revisionKey });
   }
-  const hours = round(days.reduce((sum, row) => sum + row.scheduledHours, 0));
-  return { ...base, hours: hours > 0 ? hours : null, historical: hours > 0, timezone, cutoffAt: new Date(cutoff).toISOString(), days, masterRevisions: [...evidence.values()],
-    reason: hours > 0 ? null : 'No dated Compass master route windows establish a target for this payee and week.' };
+  const hasSchedule = days.some(day => day.routes.length);
+  const hours = hasSchedule ? round(days.reduce((sum, row) => sum + row.hoursAfterLunch, 0)) : null;
+  return { ...base, hours, historical: hasSchedule, timezone, cutoffAt: new Date(cutoff).toISOString(), breakRule, days, masterRevisions: [...evidence.values()],
+    reason: hasSchedule ? null : 'No dated Compass master route windows establish a target for this payee and week.' };
 }
 
 // Performance and master ownership can disagree during an independent-to-

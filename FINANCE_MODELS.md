@@ -28,11 +28,11 @@ The source cache retains projected inputs needed to reproduce displayed calculat
 
 For each Monday, use the latest master revision whose `effectiveAt` (or `recordedAt` when no effective timestamp exists) is at or before 00:00 in the division's timezone. A source snapshot recorded shortly afterward with an explicit midnight effective time applies at that effective time. Later daily changes wait until the next Monday. Current master values never fill missing historical ownership.
 
-Sum the recurring gross route windows for the week, including overnight windows and weekday overrides. Ignore break/revenue settings and inactive/off/standby assignments. Independent operators receive only their own canonical assignments under their dated group providers. Missing or conflicting ownership/windows remain pending, rather than zero.
+Sum the recurring route windows after subtracting the division's scheduled lunch per duty. Use the dated break rule in effect on Monday from the read-only Compass threshold history. Include overnight windows and weekday overrides, and exclude inactive, off and standby assignments. Revenue ratios do not apply. Independent operators receive only their own canonical assignments under their dated group providers. Missing or conflicting ownership, windows or lunch rules leave the comparison pending.
 
 A dated Finance hours amendment wins. The statement records the original Compass hours, amendment and reason, difference, Monday cutoff, and master revision evidence. A mismatch or missing comparison is visible in the statement and queue; the override remains effective. Selected holidays reduce the target by the dated schedule's daily share without removing worked hours, trips or core earnings.
 
-Read-only Compass verification on December 15 found Melinio's Monday baselines:
+Read-only Compass verification on December 15 found these gross master windows for Melinio:
 
 | Monday | Gross hours | Master sequence |
 | --- | ---: | ---: |
@@ -42,7 +42,7 @@ Read-only Compass verification on December 15 found Melinio's Monday baselines:
 | December 7, 2026 | 250 | 135 |
 | December 14, 2026 | 250 | 145 |
 
-The recorded 242.5-hour amendment for November 23 therefore has a -7.5-hour difference before holidays. No Compass source record was changed.
+With the dated Division 13 lunch rule, the November 23 master windows yield 237.5 hours. An applied target of 242.5 hours for that week has a +5-hour difference before holidays.
 
 ## Review and migration
 

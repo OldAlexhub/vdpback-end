@@ -110,15 +110,16 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (useCompassHours && (sourceTarget?.source !== 'compass_master' || comparison?.relatedOperator) && comparison
       && (comparison.status !== 'matching' || comparison.relatedOperator) && facts.some(row => row.date >= week.from && row.date <= week.to)) {
       const applied = sourceTarget.hours, master = comparison.hours;
+      const lunch = comparison.breakRule ? ` after ${comparison.breakRule.minutes} min scheduled lunch per duty` : '';
       const reason = comparison.status === 'different'
-        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday ${comparison.linkedAssignment ? 'linked operator assignment' : 'assignment'}: ${master} hours. Difference: ${comparison.differenceHours} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
+        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday ${comparison.linkedAssignment ? 'linked operator assignment' : 'assignment'}: ${master} hours${lunch}. Difference: ${comparison.differenceHours} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
         : (comparison.reason || 'Signed contracted hours are unavailable for comparison with Compass.')
           + (Number.isFinite(comparison.relatedOperator?.signedHours) ? ` That operator’s signed Schedule A states ${comparison.relatedOperator.signedHours} hours.` : '');
       gap('compass_hours_discrepancy', 'Contracted hours need reconciliation with Compass.', 'Compare the dated signed terms and any hours amendment with the Compass master. Correct the draft’s contracted hours if needed.', 1,
         [record(week, { field: 'Contracted hours comparison', reason, signedHours: sourceTarget.signedSchedule?.weeklyHours,
           compassHours: master, contractedHours: applied, differenceHours: comparison.differenceHours, correctionReason: sourceTarget.correction?.reason })]);
     }
-    // A historical utilization ratio is not required to validate gross Compass
+    // A historical utilization ratio is not required to validate Compass
     // contract hours. Actual duty attendance still has its own completeness check.
     const attendanceEstablished = operationsSchedule.attendanceComplete ?? (useCompassHours || operationsSchedule.historical);
     const contractCore = !uber && weekTui ? weeklyContractCore(terms, week.from, week.to, sourceTarget) : null;

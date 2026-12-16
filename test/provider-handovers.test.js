@@ -106,7 +106,7 @@ test('a reviewed handover keeps operations and comparable Monday hours when publ
       .map(([date, runCutDayId, trips]) => ({ id: runCutDayId, date, source: 'pivit', operatorId, providerId, runCutId, runCutDayId,
         routeId, route: '311', serviceHours: 10, revenueHours: 9, trips, hasTripData: true, otpOnTimeCount: trips, otpEligibleCount: trips })),
   };
-  const master = compassHistory(60, { providerId: sourceProviderId, operatorId });
+  const master = compassHistory(60, { providerId: sourceProviderId, operatorId, breakMinutes: 30 });
   Object.assign(master.revisions[0].assignments[0], { assignmentId: runCutId, routeId });
   const service = createWarehouseService({ source: { loadSnapshot: async () => raw, loadCalculationInputs: async () => master } });
   const prepared = await service.prepareStatementCycle(division.id, period);
@@ -123,7 +123,8 @@ test('a reviewed handover keeps operations and comparable Monday hours when publ
   const combined = combineTransitionStatements(independent, company, transition);
   assert.deepEqual(combined.recipientSections.map(row => row.summary.completedTrips), [16, 18]);
   assert.deepEqual(combined.weekly.map(row => [row.from, row.commitment.signedSchedule.weeklyHours, row.commitment.compassComparison.hours, row.contractedHours]),
-    [['2026-11-30', 57.5, 60, 57.5], ['2026-12-07', 57.5, 60, 57.5]]);
+    [['2026-11-30', 57.5, 57.5, 57.5], ['2026-12-07', 57.5, 57.5, 57.5]]);
+  assert.equal(combined.weekly[1].commitment.compassComparison.breakRule.minutes, 30);
   assert.equal(combined.weekly[1].commitment.compassComparison.linkedAssignment.assignmentId, runCutId);
   assert.equal(combined.weekly[1].commitment.signedSchedule.hash, reviewed.providerScheduleHash);
   assert.equal(combined.weekly[0].commitment.signedSchedule.hash, reviewed.independentScheduleHash);

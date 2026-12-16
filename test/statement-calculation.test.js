@@ -245,11 +245,11 @@ test('entered mileage TUI tiers calculate per week from clipped contract attainm
   assert.ok(partial.calculation.gaps.some(row => row.code === 'tui_attendance'));
 });
 
-test('Division 13 statements pin Monday gross hours, defer daily changes, and keep worked hours through holidays', () => {
+test('Division 13 statements pin Monday hours after lunch, defer daily changes, and keep worked hours through holidays', () => {
   const contract = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
   contract.agreement = { scope: 'provider', revisionId: 'agreement' };
-  const inputs = { ...compassHistory(10, { days: ['MON'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
+  const inputs = { ...compassHistory(10, { days: ['MON'], start: '08:00', breakMinutes: 30 }), ...mileageInput([5, 8, 10]) };
   appendCompassRevision(inputs, 20, '2026-11-18T18:00:00Z', { days: ['MON', 'TUE'], start: '08:00' });
   appendCompassRevision(inputs, 30, '2026-11-23T18:00:00Z', { days: ['MON', 'TUE', 'WED'], start: '08:00' });
   inputs.pivitDays.push({ ...structuredClone(inputs.pivitDays[0]), serviceDate: '2026-11-23', collectedAt: '2026-11-24T08:00:00Z', publishedAt: '2026-11-24T09:00:00Z' });
@@ -257,12 +257,12 @@ test('Division 13 statements pin Monday gross hours, defer daily changes, and ke
     actualStartAt: `${date}T14:00:00Z`, actualEndAt: `${date}T23:00:00Z`, serviceHoursBasis: 'pivit_pullout_pullin' } });
   const run = () => calculate([worked(period.from), worked('2026-11-23')], [contract], inputs, 'standard', null, 'DIV_13');
   const before = run();
-  assert.deepEqual(before.weekly.map(row => row.contractedHours), [10, 20]);
+  assert.deepEqual(before.weekly.map(row => row.contractedHours), [9.5, 19]);
   assert.deepEqual(before.weekly.map(row => row.commitment.masterRevisions[0].sequence), [1, 2]);
-  assert.deepEqual(before.weekly.map(row => row.attainment), [.9, .45]);
+  assert.deepEqual(before.weekly.map(row => row.attainment), [9 / 9.5, 9 / 19]);
   inputs.holidayCalculation = { id: 'holiday', dates: ['2026-11-24'] };
   const after = run();
-  assert.deepEqual(after.weekly.map(row => row.contractedHours), [10, 10]);
+  assert.deepEqual(after.weekly.map(row => row.contractedHours), [9.5, 9.5]);
   assert.deepEqual(after.weekly.map(row => row.qualifyingHours), [9, 9]);
   assert.equal(after.summary.completedTrips, before.summary.completedTrips);
   assert.equal(after.calculation.estimatedCoreCents, before.calculation.estimatedCoreCents);

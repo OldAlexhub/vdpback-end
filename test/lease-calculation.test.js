@@ -93,6 +93,26 @@ test('operator rate and ownership changes isolate the affected week, with explic
   assert.equal(result.amountCents, 26000); assert.equal(result.gaps[0][0], 'lease_partial_week');
 });
 
+test('a reviewed handover retains the exact operator lease when Orion changes only its company label', () => {
+  const week = { from: '2026-11-30', to: '2026-12-06' };
+  const handover = { operatorId: independent.id, providerId: 'company', effectiveFrom: '2026-12-07',
+    ownershipEvidence: { source: 'reviewed_dated_warehouse_handover', sourceProviderId: 'group', independentFrom: '2026-10-30',
+      runCutId: 'cut', routeId: 'route' } };
+  const row = { operatorId: independent.id, providerId: 'group', date: '2026-12-02',
+    dutyId: 'duty', runCutId: 'cut', routeId: 'route', completedTrips: 5 };
+  const source = operatorInput({ handoverProviderLinks: [link('orion-company', 'company')],
+    operators: [operatorRow(), operatorRow({ providerId: 'orion-company', request_date: '2026-12-04', ingestion_date: '2026-12-05T12:00:00Z' })] });
+  const evaluate = (changes = {}) => run(source, { data: { payee: independent, weekly: [week] },
+    snapshot: { facts: [row], providerHandovers: [handover], ...changes } });
+  const result = evaluate();
+  assert.equal(result.amountCents, 26000);
+  assert.deepEqual(result.gaps, []);
+  assert.ok(result.rows[0].evidence.some(entry => entry.ownershipEvidence?.providerId === 'company'));
+  assert.equal(evaluate({ providerHandovers: [] }).gaps[0][0], 'lease_ownership');
+  assert.equal(evaluate({ facts: [{ ...row, routeId: 'other' }] }).gaps[0][0], 'lease_ownership');
+  assert.equal(evaluate({ facts: [row, { ...row, providerId: 'company' }] }).gaps[0][0], 'lease_ownership');
+});
+
 test('conflicts, missing amounts and feed failures remain specific gaps instead of silently becoming zero', () => {
   for (const records of [[agreement(), agreement({ leaseAmount: 999 })], [agreement({ leaseAmount: null })], [agreement({ leaseStartDate: null })], [agreement({ leaseEndDate: 'bad-date' })]]) {
     const result = run(input({ agreements: records })); assert.equal(result.amountCents, null); assert.ok(result.gaps.length);
