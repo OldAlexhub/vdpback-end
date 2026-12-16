@@ -7,6 +7,7 @@ import { isIndependentGroup } from '../domain/payees.js';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
 import { holidaysAreCurrent } from '../domain/statement-holidays.js';
+import { statementHoursAreCurrent } from '../domain/statement-hours-corrections.js';
 
 const fail = (message, status = 400) => { throw new StatementError(message, status); };
 const who = actor => ({ id: actor.id, name: actor.displayName || actor.username, role: actor.role || 'staff' });
@@ -20,6 +21,7 @@ const activeAccount = (data, statement) => (data.users || []).some(user => user.
 const assertCurrent = (data, statement) => {
   if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
+  if (!statementHoursAreCurrent(statement, data.statementHoursCorrections)) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
   if (data.calculationLibrary && statement.selection) {
     const payee = statementPayee(statement);
@@ -96,7 +98,7 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         if (statement.division.code === 'DIV_13') return hasStatementService(statement);
         return hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement));
       }).map(statement => {
-        const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []);
+        const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections);
         const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
         const compassHoursReview = [statement, ...(statement.recipientSections || [])].some(section =>
           (section.weekly || []).some(week => week.commitment?.compassComparison && week.commitment.compassComparison.status !== 'matching'));

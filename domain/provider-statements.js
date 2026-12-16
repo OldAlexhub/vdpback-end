@@ -4,6 +4,7 @@ import { calculationEngineView } from './calculation-engine.js';
 import { payeeOwnsFact } from './payees.js';
 import { datedOrionOwner } from './operations-commitment.js';
 import { hasReportedService } from './statement-activity.js';
+import { reviewedScheduleFor } from './division13-contract-hours.js';
 
 export class StatementError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -145,11 +146,21 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
     if (!schedule) continue; // A new engine must never apply before its start date.
     const agreement = view.agreements.find((row) => row.id === schedule.agreementId);
     const original = (id) => [...library.schedules, ...library.agreements].find((row) => row.id === id).source;
-    const key = [schedule.id, schedule.selectedRevision.id, agreement.id, agreement.selectedRevision.id].join(':');
+    const payee = { type: operatorId ? 'operator' : 'provider', id: operatorId || providerId };
+    const reviewed = reviewedScheduleFor(division, payee, date);
+    const revision = schedule.selectedRevision;
+    const completed = division.code === 'DIV_13' && (operatorId ? revision.operatorId === operatorId : providerId && revision.providerId === providerId)
+      && revision.reason?.startsWith('Completed contract ') && Number.isFinite(schedule.contractCore?.weeklyHours)
+      ? { ...schedule.contractCore, effectiveFrom: revision.effectiveFrom, file: schedule.contractReference, revisionId: revision.id } : null;
+    const signedSchedule = completed && (!reviewed || completed.effectiveFrom >= reviewed.effectiveFrom) ? completed : reviewed;
+    const key = [schedule.id, revision.id, agreement.id, agreement.selectedRevision.id, signedSchedule?.hash || signedSchedule?.revisionId].join(':');
     if (segments.at(-1)?.key === key) { segments.at(-1).through = date; continue; }
     segments.push({ key, from: date, through: date,
       schedule: { id: schedule.id, revisionId: schedule.selectedRevision.id, name: schedule.name, tuiMode: schedule.tuiMode,
-        rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui, contractCore: schedule.contractCore, scope: schedule.selectedRevision.operatorId ? 'operator' : schedule.selectedRevision.providerId ? 'provider' : 'division', providerId: schedule.selectedRevision.providerId || null,
+        rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui,
+        contractCore: signedSchedule && !schedule.contractCore?.routes?.length
+          ? { weeklyHours: signedSchedule.weeklyHours, timezone: signedSchedule.timezone, routes: signedSchedule.routes } : schedule.contractCore,
+        ...(signedSchedule ? { signedSchedule } : {}), scope: revision.operatorId ? 'operator' : revision.providerId ? 'provider' : 'division', providerId: revision.providerId || null,
         ...(schedule.selectedRevision.operatorId ? { operatorId: schedule.selectedRevision.operatorId } : {}),
         ...(schedule.selectedRevision.handover ? { handover: structuredClone(schedule.selectedRevision.handover) } : {}),
         contractReference: schedule.contractReference,

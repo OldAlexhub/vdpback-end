@@ -1,6 +1,7 @@
 import { scheduledInstant } from './tui-hours.js';
 import { plusDays } from './statement-inputs.js';
 import { sourceHash, encodeSourceValue } from '../db/source-codec.js';
+import { isIndependentGroup } from './payees.js';
 
 export const COMPASS_HOURS_POLICY = 'monday_master_route_windows_v1';
 const id = value => value == null ? null : String(value._id || value);
@@ -65,4 +66,23 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
   const hours = round(days.reduce((sum, row) => sum + row.scheduledHours, 0));
   return { ...base, hours: hours > 0 ? hours : null, historical: hours > 0, timezone, cutoffAt: new Date(cutoff).toISOString(), days, masterRevisions: [...evidence.values()],
     reason: hours > 0 ? null : 'No dated Compass master route windows establish a target for this payee and week.' };
+}
+
+// Performance and master ownership can disagree during an independent-to-
+// company change. Compare the exact operator's assignments as evidence only.
+export function relatedIndependentHours(inputs, snapshot, payee, from, to) {
+  if (snapshot.division.code !== 'DIV_13' || payee.type !== 'provider') return null;
+  const aliases = snapshot.operatorAliases || {};
+  const observed = new Set(snapshot.facts.filter(row => row.providerId === payee.id && row.date >= from && row.date <= to
+    && (row.completedTrips > 0 || row.revenueHours > 0 || row.serviceHours > 0)).map(row => aliases[row.operatorId] || row.operatorId));
+  if (observed.size !== 1 || observed.has(null) || observed.has(undefined)) return null;
+  const operator = snapshot.operators.find(row => observed.has(row.id));
+  if (!operator) return null;
+  const groups = new Map(snapshot.providers.filter(row => isIndependentGroup(row.name, snapshot.division.code)).map(row => [row.id, row.name]));
+  if (!groups.size) return null;
+  const assignment = weeklyCompassHours(inputs, snapshot.division, { id: operator.id, type: 'operator', sourceProviderIds: snapshot.providers.map(row => row.id) }, from, to, aliases);
+  const owners = [...new Set(assignment.days.flatMap(day => day.routes.map(route => route.providerId)))];
+  if (!Number.isFinite(assignment.hours) || !owners.length || owners.some(id => !groups.has(id))) return null;
+  return { id: operator.id, name: operator.name, hours: assignment.hours, providers: owners.map(id => groups.get(id)),
+    revisions: assignment.masterRevisions };
 }

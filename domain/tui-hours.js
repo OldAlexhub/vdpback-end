@@ -8,6 +8,29 @@ const instant = (value) => {
   const number = +new Date(value);
   return Number.isFinite(number) ? number : null;
 };
+const sourceId = value => value == null ? null : String(value._id || value);
+const sourceDate = value => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || '').slice(0, 10);
+
+export function dailyRunCutAttendance(rows, snapshot) {
+  const byId = new Map();
+  for (const row of rows || []) {
+    if (!row._id || sourceId(row.division) !== sourceId(snapshot.division)) continue;
+    const key = `${sourceDate(row.date)}:${sourceId(row)}`;
+    byId.set(key, byId.has(key) ? null : row);
+  }
+  const operatorId = value => snapshot.operatorAliases?.[sourceId(value)] || sourceId(value);
+  return fact => {
+    const row = byId.get(`${fact.date}:${fact.dutyId}`), previous = fact.attendance || {};
+    const missing = scheduleIssue => ({ ...previous, scheduledStartTime: null, scheduledEndTime: null, scheduleIssue });
+    if (!row) return missing('A matching dated daily run cut is unavailable for this duty.');
+    const actual = row.actualReconciliation, baseline = actual ? actual.baseline || {} : row;
+    const assigned = operatorId(baseline.operator || actual?.operator || row.operator);
+    if (assigned && fact.operatorId !== assigned) return missing('The daily run cut and reported performance identify different operators.');
+    return { ...previous, scheduledStartTime: baseline.startTime || actual?.scheduledStartTime || null,
+      scheduledEndTime: baseline.endTime || actual?.scheduledEndTime || null, scheduleSource: 'Compass daily run cut', scheduleId: sourceId(row),
+      status: baseline.status || previous.status, isExtra: row.isExtra === true || previous.isExtra === true };
+  };
+}
 const localParts = (time, zone) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
   timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 }).formatToParts(new Date(time)).map((part) => [part.type, part.value]));
@@ -77,12 +100,14 @@ export function dutyTui(fact, zone) {
     route: fact.route, dutyId: fact.dutyId, scheduledStartTime: attendance.scheduledStartTime || null, scheduledEndTime: attendance.scheduledEndTime || null,
     actualStartAt: attendance.actualStartAt || null, actualEndAt: attendance.actualEndAt || null,
     source: fact.source, sourceBasis: attendance.serviceHoursBasis || null, timezone: zone || null,
+    ...(attendance.scheduleSource ? { scheduleSource: attendance.scheduleSource, scheduleId: attendance.scheduleId } : {}),
     intervals: [], loggedIntervals: [], outsideIntervals: [], breakIntervals: [], hours: null, loggedHours: null, outsideHours: null, breakHours: null };
   const missing = (reason, issueKind) => ({ ...base, status: 'missing', reason, ...(issueKind ? { issueKind } : {}) });
   if (fact.source === 'uber') return missing('Uber daily hour totals do not contain login/logout intervals matched to scheduled shifts.');
   if (!fact.operatorId) return missing('The dated operator identity is missing.');
   if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment has unresolved login/logout attribution.');
   if (attendance.isExtra && !fact.includeAdditionalService || ['off', 'removed', 'retired'].includes(attendance.status) || fact.routeType === 'standby') return { ...base, status: 'excluded', reason: 'This duty is outside the scheduled core assignment.', hours: 0 };
+  if (attendance.scheduleIssue) return missing(attendance.scheduleIssue);
   const start = scheduledInstant(fact.date, attendance.scheduledStartTime, zone);
   const endDate = clock(attendance.scheduledEndTime) && clock(attendance.scheduledStartTime) && attendance.scheduledEndTime < attendance.scheduledStartTime
     ? new Date(Date.parse(fact.date + 'T00:00:00Z') + DAY).toISOString().slice(0, 10) : fact.date;

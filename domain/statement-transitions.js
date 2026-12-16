@@ -47,7 +47,7 @@ export function combineTransitionStatements(independent, provider, transition) {
       adjustments: entries, totals: Object.fromEntries(totalKeys.map(key => [key, money(parts.map(row => row.totals[key]))])),
       financial: { status: parts.every(row => row.financial.status === 'available') ? 'available' : 'unavailable',
         tollCoverage: parts.find(row => row.financial.tollCoverage?.status === 'partial')?.financial.tollCoverage || provider.financial.tollCoverage },
-      calculation: { version: 1, policy: 'warehouse_transition_sections_v1', status: gaps.length || knownSubtotalCents === null ? 'partial' : 'ready',
+      calculation: { version: 1, policy: 'warehouse_transition_sections_v1', status: gaps.some(gap => gap.severity !== 'warning') || knownSubtotalCents === null ? 'partial' : 'ready',
         knownSubtotalCents, estimatedCoreCents: money(parts.map(row => row.calculation.estimatedCoreCents)),
         earnedIncentiveCents: money(parts.map(row => row.calculation.earnedIncentiveCents)),
         incentiveComplete: parts.every(row => row.calculation.incentiveComplete), gaps,

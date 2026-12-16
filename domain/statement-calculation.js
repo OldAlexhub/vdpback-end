@@ -1,6 +1,6 @@
 import { createMileageReader } from './trip-mileage.js';
 import { known, observedHours, weeklyCommitment, uberEarnings } from './statement-inputs.js';
-import { buildTuiRows, summarizeTui } from './tui-hours.js';
+import { buildTuiRows, dailyRunCutAttendance, summarizeTui } from './tui-hours.js';
 
 import { engineFields } from './engine-rules.js';
 import { tuiActive } from './tui-settings.js';
@@ -11,10 +11,11 @@ import { operationsCommitment } from './operations-commitment.js';
 import { coreSettings, weeklyContractCore } from './contract-core.js';
 import { hasReportedService, hasStatementData } from './statement-activity.js';
 import { weeklyOrionHours } from './orion-weekly-hours.js';
-import { weeklyCompassHours } from './compass-weekly-hours.js';
+import { relatedIndependentHours, weeklyCompassHours } from './compass-weekly-hours.js';
 import { amendedWeeklyHours, effectiveHoursAmendment } from './contract-hours-amendments.js';
 import { statementTripDetails } from './statement-trip-details.js';
 import { holidayTarget } from './statement-holidays.js';
+import { division13WeekTarget, reviewedScheduleFor } from './division13-contract-hours.js';
 
 export function multiplyCents(rate, quantity) {
   if (!Number.isSafeInteger(rate) || rate < 0 || !known(quantity) || !Number.isSafeInteger(Math.round(quantity * 1e6))) return null;
@@ -37,10 +38,21 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const useCompassHours = !uber && snapshot.division.code === 'DIV_13';
   const useOrionHours = !uber && payee.type === 'provider' && !useCompassHours;
   const useSourceHours = useCompassHours || useOrionHours;
-  const weeklyTargets = useSourceHours ? data.weekly.map(week => amendedWeeklyHours(
-    payee.type === 'provider' ? effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from) : null,
-    useCompassHours ? weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases)
-      : weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from))) : [];
+  const weeklyTargets = useSourceHours ? data.weekly.map(week => {
+    const amendment = payee.type === 'provider' ? effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from) : null;
+    if (!useCompassHours) return amendedWeeklyHours(amendment, weeklyOrionHours(inputs?.orionCommitments, snapshot.division, payee, week.from));
+    const signed = terms.find(term => term.from <= week.from && term.through >= week.from)?.schedule.signedSchedule || reviewedScheduleFor(snapshot.division, payee, week.from);
+    const compass = weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases);
+    const related = Number.isFinite(compass.hours) ? null : relatedIndependentHours(inputs, snapshot, payee, week.from, week.to);
+    if (related) {
+      const operatorSchedule = reviewedScheduleFor(snapshot.division, { id: related.id, type: 'operator' }, week.from);
+      compass.relatedOperator = { ...related, signedHours: operatorSchedule?.weeklyHours ?? null };
+      compass.reason = `${related.name} is the only reported operator. The Compass Monday master assigns ${related.hours} hours to that operator under ${related.providers.join(', ')}, while Compass performance lists the service under ${payee.name}.`;
+    }
+    return division13WeekTarget({ signed, amendment,
+      correction: inputs?.statementHoursCorrections?.find(row => row.weekFrom === week.from),
+      compass });
+  }) : [];
   const includeAdditionalService = snapshot.division.code === 'DIV_13';
   const facts = snapshot.facts.filter((row) => payeeOwnsFact(payee, row) && hasReportedService(row));
   const activeTerms = terms.filter(segment => facts.some(fact => segment.from <= fact.date && segment.through >= fact.date));
@@ -49,8 +61,9 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     ? operationsCommitment(snapshot, inputs, payee, week.from, week.to, leaseInput)
     : payee.type === 'operator' ? { hours: null, historical: false, basis: 'Individual contracted hours not established; group targets are not allocated to operators' }
       : weeklyCommitment(inputs, providerId, week.from));
+  const scheduledAttendance = dailyRunCutAttendance(inputs?.scheduledDays, snapshot);
   const tuiRows = buildTuiRows(facts.filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
-    .map(fact => uber ? fact : { ...fact, includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useSourceHours ? { targetSource: useCompassHours ? 'compass_master' : 'orion' } : {}) },
+    .map(fact => uber ? fact : { ...fact, ...(useCompassHours ? { attendance: scheduledAttendance(fact) } : {}), includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useSourceHours ? { targetSource: useCompassHours ? 'compass_master' : 'orion' } : {}) },
       contractRoute: snapshot.routes?.find(route => String(route._id || route.id) === fact.routeId)?.code || fact.route }), snapshot.division.timezone);
   const mileageFor = createMileageReader(inputs, snapshot);
   const record = (row, extra = {}) => ({ date: row.date || row.from, through: row.through || row.to,
@@ -61,7 +74,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const gap = (code, message, action, count = 1, records = []) => {
     const previous = gaps.get(code);
     const details = records.length ? records : [record({ from: data.weekly[0]?.from, to: data.weekly.at(-1)?.to }, { reason: message })];
-    gaps.set(code, { code, message, action, count: (previous?.count || 0) + count,
+    gaps.set(code, { code, message, action, ...(code === 'compass_hours_discrepancy' ? { severity: 'warning' } : {}), count: (previous?.count || 0) + count,
       records: [...new Map([...(previous?.records || []), ...details].map(row => [JSON.stringify(row), row])).values()] });
   };
   if (!terms.length && facts.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
@@ -81,6 +94,18 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const weekTerms = terms.filter((segment) => segment.from <= week.to && segment.through >= week.from);
     const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
     const sourceTarget = weeklyTargets[index];
+    const comparison = sourceTarget?.compassComparison;
+    if (useCompassHours && (sourceTarget?.source !== 'compass_master' || comparison?.relatedOperator) && comparison
+      && (comparison.status !== 'matching' || comparison.relatedOperator) && facts.some(row => row.date >= week.from && row.date <= week.to)) {
+      const applied = sourceTarget.hours, master = comparison.hours;
+      const reason = comparison.status === 'different'
+        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday provider assignments: ${master} hours. Difference: ${comparison.differenceHours} hours.`
+        : (comparison.reason || 'Signed contracted hours are unavailable for comparison with Compass.')
+          + (Number.isFinite(comparison.relatedOperator?.signedHours) ? ` That operator’s signed Schedule A states ${comparison.relatedOperator.signedHours} hours.` : '');
+      gap('compass_hours_discrepancy', 'Contracted hours need reconciliation with Compass.', 'Compare the dated signed terms and any hours amendment with the Compass master. Correct the draft’s contracted hours if needed.', 1,
+        [record(week, { field: 'Contracted hours comparison', reason, signedHours: sourceTarget.signedSchedule?.weeklyHours,
+          compassHours: master, contractedHours: applied, differenceHours: comparison.differenceHours, correctionReason: sourceTarget.correction?.reason })]);
+    }
     // A historical utilization ratio is not required to validate gross Compass
     // contract hours. Actual duty attendance still has its own completeness check.
     const attendanceEstablished = operationsSchedule.attendanceComplete ?? (useCompassHours || operationsSchedule.historical);
@@ -91,7 +116,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (holiday?.reason) gap('holiday_target', holiday.reason, 'Review the holiday dates and the dated contracted schedule.', 1, [record(week, { field: 'Holiday target', reason: holiday.reason })]);
     if (weekTui && useSourceHours && (sourceTarget.reason || sourceTarget.hours === 0)) {
       const reason = sourceTarget.reason || 'The contracted hours target is zero for this week; a positive TUI target is not established.';
-      gap(useCompassHours ? 'compass_contract_hours' : 'orion_contract_hours', reason, useCompassHours ? 'Review the dated Compass master run cut and its ownership. Provider hours amendments remain available in Contracting > Profile setup.' : 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
+      gap(useCompassHours ? 'compass_contract_hours' : 'orion_contract_hours', reason, useCompassHours ? 'Check the signed Schedule A and its execution date, or record a contracted-hours correction for this draft.' : 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
         [record(week, { field: 'Contracted weekly hours', hours: sourceTarget.hours, reason })]);
     }
     if (contractCore?.reason) gap('contract_core', contractCore.reason, useSourceHours
@@ -279,7 +304,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : gaps.size ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : [...gaps.values()].some(row => row.severity !== 'warning') ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,

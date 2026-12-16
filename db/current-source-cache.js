@@ -1,6 +1,6 @@
 import { gzip, gunzipSync } from 'node:zlib';
 import { promisify } from 'node:util';
-import { encodeSourceValue, decodeSourceValue, sourceHash } from './source-codec.js';
+import { encodeSourceValue, decodeSourceValue, normalizeRosterLinkQuery, sourceHash } from './source-codec.js';
 
 const compress = promisify(gzip), MAX_BYTES = 64 * 1024 * 1024, CHUNK_BYTES = 4 * 1024 * 1024;
 const omitReadTime = value => {
@@ -38,15 +38,47 @@ export async function createCurrentSourceCache(db, transaction) {
   const feeds = db.collection('compass_finance_cache_feeds'), bodies = db.collection('compass_finance_cache_bodies'), status = db.collection('compass_finance_cache_status');
   await feeds.createIndex({ namespace: 1 }); await bodies.createIndex({ feedId: 1, index: 1 }, { unique: true });
   const outward = row => row && { ...row, query: encodeSourceValue(row.query) };
+  const readResult = feed => transaction(async session => {
+    const current = await feeds.findOne({ _id: feed._id }, { session });
+    if (!current || current.namespace !== feed.namespace) throw new Error('The saved current result is unavailable.');
+    return { ...unpackCurrentResult(current, await bodies.find({ feedId: feed._id }, { session }).toArray()), hash: current.hash };
+  });
   return {
     retention: 'current_results', packResult: packCurrentResult,
     async getFeed(id) { return outward(await feeds.findOne({ _id: id })); },
+    async readSavedEquivalent(namespace, query) {
+      const normalized = normalizeRosterLinkQuery(namespace, query);
+      const rosterLookup = normalized !== query;
+      const financeQuery = namespace.startsWith('orion-finance-v5:') && namespace.endsWith(':load') && query?.length === 1 ? query[0] : null;
+      const retainedIds = financeQuery?.divisionCode === 'DIV_13' && financeQuery.includeLeaseCharges && financeQuery.retainedTransactionIds;
+      const tollLookup = Array.isArray(retainedIds) && retainedIds.length > 0;
+      if (!rosterLookup && !tollLookup) return null;
+      const financeScope = ({ retainedTransactionIds, ...scope }) => encodeSourceValue(scope);
+      const expected = rosterLookup ? encodeSourceValue(normalized) : financeScope(financeQuery);
+      const match = rosterLookup ? { 'query.collection': query.collection }
+        : { 'query.0.period.from': financeQuery.period.from, 'query.0.period.to': financeQuery.period.to };
+      // Old feeds may have identical ObjectId sets in a different order.
+      // Compare the whole query, including its clauses, projection and limit.
+      const candidates = await feeds.find({ namespace, ...match },
+        { projection: { _id: 1, query: 1, hash: 1, checkedAt: 1 } }).sort({ checkedAt: -1 }).limit(128).toArray();
+      const matching = candidates.filter(row => rosterLookup ? encodeSourceValue(normalizeRosterLinkQuery(namespace, row.query)) === expected
+        : row.query?.length === 1 && financeScope(row.query[0]) === expected);
+      const latest = matching[0];
+      if (!latest || matching.some(row => row.checkedAt === latest.checkedAt && row.hash !== latest.hash)) return null;
+      const saved = await readResult({ ...latest, namespace });
+      if (saved.hash !== latest.hash) return null;
+      if (tollLookup) {
+        // A just-saved draft can retain references from this same result. Reuse
+        // it only when every reference was queried or is already in the ranked
+        // SunPass rows. Otherwise a moved or corrected charge could be missed.
+        const covered = new Set([...(latest.query[0].retainedTransactionIds || []),
+          ...(saved.result?.sunpassTransactions || []).map(row => row.transaction_number)].map(value => String(value ?? '').trim()));
+        if (retainedIds.some(value => !covered.has(String(value ?? '').trim()))) return null;
+      }
+      return saved;
+    },
     async listFeeds() { return (await feeds.find({}).toArray()).map(outward); },
-    readResult: feed => transaction(async session => {
-      const current = await feeds.findOne({ _id: feed._id }, { session });
-      if (!current || current.namespace !== feed.namespace) throw new Error('The saved current result is unavailable.');
-      return { ...unpackCurrentResult(current, await bodies.find({ feedId: feed._id }, { session }).toArray()), hash: current.hash };
-    }),
+    readResult,
     async publish(feed, packed, previous) {
       try { return await transaction(async session => {
         const current = await feeds.findOne({ _id: feed._id }, { session });

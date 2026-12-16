@@ -11,6 +11,7 @@ import { statementReadiness, statementStream } from './domain/statement-readines
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
 import { contractHoursHistory } from './domain/contract-hours-amendments.js';
 import { combineTransitionStatements, transitionInCycle } from './domain/statement-transitions.js';
+import { activeStatementHours } from './domain/statement-hours-corrections.js';
 
 export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
   const runs = new Map();
@@ -51,8 +52,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       : await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycle.id)]);
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
+    const corrections = division.code === 'DIV_13' ? context?.hoursCorrections || await database.getStatementHoursCorrections?.(division.id, cycle.id) : [];
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
-      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null);
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null, activeStatementHours(corrections, division.id, cycle.id, payee));
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     if (data.sourceChecks?.compassContractHours === false) throw new StatementError('Compass master run-cut history could not be checked. Please retry; the previous VDP is retained.', 503);
@@ -78,8 +80,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null, kind = 'source') {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
     const key = runKey(division, cycleId), previous = runs.get(key);
+    const storedRecalculation = kind === 'holiday' || kind === 'hours';
     if (previous?.running) {
-      if (!force && kind !== 'holiday') return previous;
+      if (!force && !storedRecalculation) return previous;
       if (kind === 'holiday' && previous.kind === 'holiday' && previous.queued) return previous;
       // Coalesce fresh requests, but never let a cached calculation swallow a sync.
       // At most one fresh run waits behind the active calculation for this cycle.
@@ -100,15 +103,15 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType);
         let context = null;
-        if (kind === 'holiday') {
+        if (storedRecalculation) {
           run.phase = 'preparing';
           context = await savedReads(async () => {
             const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
             const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
             await reconcileProviderHandovers(database, division, directory, now());
-            const [library, revisions, holidayCalculation] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId)]);
-            return { cycle, history, prepared, directory, library, revisions, holidayCalculation };
+            const [library, revisions, holidayCalculation, hoursCorrections] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId)]);
+            return { cycle, history, prepared, directory, library, revisions, holidayCalculation, hoursCorrections };
           });
         }
         const directory = context?.directory || await warehouse.directory(division.id, history, history);
@@ -130,7 +133,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
           run.currentPayee = payee.name;
           try {
             const calculatePayee = () => preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division, context);
-            const statement = await (kind === 'holiday' ? savedReads(calculatePayee) : calculatePayee());
+            const statement = await (storedRecalculation ? savedReads(calculatePayee) : calculatePayee());
             const saved = await database.saveStatement(statement, actor, now());
             if (heads.get(`${saved.payee.type}:${saved.payee.id}`) === saved.contentHash) run.unchanged++; else run.changed++;
             if (run.holidayResults) {
@@ -213,6 +216,14 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const holiday = await database.saveStatementHolidays(division, cycle, request.body, request.session.user, now());
     const run = await generate(division, cycleId, request.session.user, false, null, 'holiday');
     response.status(202).json({ holiday, run: runStatus(run) });
+  }));
+  app.post(base + '/statement-hours-corrections', requireStaff, handle(async (request, response, division) => {
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit the hours correction from the staff portal.', 403);
+    const correction = await database.saveStatementHoursCorrection(division.id, request.body, request.session.user, now());
+    const draft = await database.getStatement(division.id, correction.statementId);
+    if (!draft) throw new StatementError('Reopen the current draft to recalculate its corrected hours.', 409);
+    const run = await generate(division, correction.cycleId, request.session.user, false, savedSelection(draft), 'hours');
+    response.status(202).json({ accepted: true, run: runStatus(run) });
   }));
   app.get(base + '/statement-queue', requireStaff, handle(async (request, response, division) => {
     const cycleId = request.query.cycleId;

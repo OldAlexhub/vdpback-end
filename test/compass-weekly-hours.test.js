@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { weeklyCompassHours } from '../domain/compass-weekly-hours.js';
+import { relatedIndependentHours, weeklyCompassHours } from '../domain/compass-weekly-hours.js';
 import { amendedWeeklyHours } from '../domain/contract-hours-amendments.js';
 import { holidayTarget } from '../domain/statement-holidays.js';
 import { ObjectId } from 'bson';
@@ -11,6 +11,20 @@ const assignment = (patch = {}) => ({ assignmentId: 'cut', routeId: 'route', rou
   providerOwnershipEstablished: true, daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], startTime: '06:00', endTime: '17:30', status: 'active', ...patch });
 const revision = (sequence, effectiveAt, assignments) => ({ _id: 'revision-' + sequence, sequence, recordedAt: effectiveAt, effectiveAt, ownershipVersion: 1, assignments });
 const inputs = revisions => ({ master: { division: { ...division, thresholds: { breakMinutes: 90, revenueRatio: .5 } }, runCuts: [assignment({ endTime: '23:00' })] }, revisions });
+
+test('a reported sole operator can be matched to the independent group’s dated master without transferring group hours', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment({ providerId: 'group' }),
+    assignment({ assignmentId: 'another', operatorId: 'other', providerId: 'group' })])]);
+  const snapshot = { division, operators: [{ id: 'operator', name: 'Former independent operator' }],
+    providers: [{ id: 'provider', name: 'Example LLC' }, { id: 'group', name: 'Big Star - Div 13' }],
+    facts: [{ operatorId: 'operator', providerId: 'provider', date: '2026-11-16', completedTrips: 1 }] };
+  assert.equal(weeklyCompassHours(data, division, payee, '2026-11-16').hours, null);
+  const related = relatedIndependentHours(data, snapshot, payee, '2026-11-16', '2026-11-22');
+  assert.equal(related.hours, 57.5);
+  assert.deepEqual(related.providers, ['Big Star - Div 13']);
+  snapshot.facts.push({ ...snapshot.facts[0], operatorId: 'other' });
+  assert.equal(relatedIndependentHours(data, snapshot, payee, '2026-11-16', '2026-11-22'), null);
+});
 
 test('Compass targets use each dated master week, gross windows and weekday ownership without current-master backdating', () => {
   const data = inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()]), revision(2, '2026-11-23T06:00:00Z', [assignment({ endTime: '16:00',

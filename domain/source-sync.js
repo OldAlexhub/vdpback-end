@@ -1,4 +1,4 @@
-import { encodeSourceValue, decodeSourceValue, sourceHash } from '../db/source-codec.js';
+import { encodeSourceValue, decodeSourceValue, normalizeRosterLinkQuery, sourceHash } from '../db/source-codec.js';
 import { packSourceResult, unpackSourceValues, sourceRecordIds } from '../db/source-feed-codec.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createWorkGate } from './work-gate.js';
@@ -85,8 +85,10 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
           if (cache.has(id)) { const entry = cache.get(id); return { result: entry.value, hash: entry.hash }; }
           return await savedWork(async () => {
             const saved = await store.getFeed(id);
-            if (!saved) throw savedUnavailable();
-            return loadSaved(saved);
+            if (saved) return loadSaved(saved);
+            const equivalent = await store.readSavedEquivalent?.(namespace, query);
+            if (!equivalent) throw savedUnavailable();
+            return equivalent;
           });
         } catch { savedScope.failed = true; throw savedUnavailable(); }
       }
@@ -117,7 +119,8 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
       })().finally(() => pending.delete(id)));
       return pending.get(id);
     };
-    const resultReader = async query => {
+    const resultReader = async input => {
+      const query = normalizeRosterLinkQuery(namespace, input);
       const { result, hash } = await read(query), capture = dependencies.getStore();
       if (capture) capture.set(sourceHash(`${namespace}:${encodeSourceValue(query)}`), hash);
       if (materialized && result && typeof result === 'object') Object.defineProperty(result, consumedHash, { value: hash, configurable: true });

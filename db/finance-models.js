@@ -10,7 +10,7 @@ const arrays = {
   statementReviews: 'statement_reviews', statementReviewInvalidations: 'statement_review_invalidations',
   statementReleases: 'statement_releases', statementRecalls: 'statement_recalls', statementApprovals: 'statement_approvals',
   statementQuestions: 'statement_questions', statementTollEvidence: 'toll_evidence',
-  statementHolidayCalculations: 'holiday_calculations', payCycles: 'pay_cycles', fuelBenchmarkSetup: 'setup_flags',
+  statementHolidayCalculations: 'holiday_calculations', statementHoursCorrections: 'statement_hours_corrections', payCycles: 'pay_cycles', fuelBenchmarkSetup: 'setup_flags',
 };
 const singletons = { settings: 'settings', calculationLibrary: 'calculation_library', payCyclePolicy: 'pay_cycle_policy' };
 export const FINANCE_MODEL_KEYS = Object.freeze([...Object.keys(arrays), ...Object.keys(singletons)]);

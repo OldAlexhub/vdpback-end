@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dutyTui, buildTuiRows, summarizeTui, scheduledInstant } from '../domain/tui-hours.js';
+import { dailyRunCutAttendance, dutyTui, buildTuiRows, summarizeTui, scheduledInstant } from '../domain/tui-hours.js';
 
 const zone = 'America/Chicago';
 const fact = (attendance = {}, extra = {}) => ({ id: 'one', operatorId: 'operator', providerId: 'provider', date: '2026-11-16', source: 'spare', completedTrips: 10,
@@ -101,4 +101,16 @@ test('additional route overlaps count once and core service keeps priority', () 
   assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, status: 'off' } }, zone).hours, 0);
   assert.equal(dutyTui({ ...extra, routeType: 'standby' }, zone).hours, 0);
   assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, actualEndAt: null } }, zone).hours, null);
+});
+test('daily run cut clocks cap the reported actuals without replacing them', () => {
+  const actual = fact({}, { dutyId: 'day' });
+  const snapshot = { division: { _id: 'division' }, operatorAliases: { alias: 'operator' } };
+  const row = { _id: 'day', division: 'division', date: new Date(actual.date), operator: 'alias',
+    startTime: '07:00', endTime: '17:00', actualReconciliation: { actualStartAt: '2026-11-16T12:00:00Z', baseline: { startTime: '09:00', endTime: '15:00' } } };
+  const attendance = dailyRunCutAttendance([row], snapshot)(actual);
+  assert.equal(attendance.actualStartAt, actual.attendance.actualStartAt);
+  assert.equal(attendance.scheduleSource, 'Compass daily run cut');
+  assert.equal(dutyTui({ ...actual, attendance }, zone).hours, 6);
+  const wrong = dailyRunCutAttendance([{ ...row, operator: 'unrelated' }], snapshot)(actual);
+  assert.match(dutyTui({ ...actual, attendance: wrong }, zone).reason, /different operators/);
 });

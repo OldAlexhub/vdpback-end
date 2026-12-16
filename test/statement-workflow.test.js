@@ -41,6 +41,26 @@ async function reviewed(database, draft = statement()) {
   return { saved, entry: { statementId: saved.id, reviewId: review.id } };
 }
 
+test('contracted-hours corrections are audited, reject stale drafts, and cannot edit a released VDP', async t => {
+  const { database } = await fixture(t);
+  const make = week => buildStatement({ division, cycle, terms: [], data: { ...data(), weekly: [week] } });
+  const week = { from: cycle.startDate, to: '2026-11-22', contractedHours: 57.5, commitment: {} };
+  const draft = await reviewed(database, make(week));
+  const input = { statementId: draft.saved.id, contentHash: draft.saved.contentHash, payeeType: 'provider', payeeId: provider.id,
+    weekFrom: week.from, hours: 55, reason: 'Verify with signed revision', expectedCorrectionId: null };
+  const edit = await database.saveStatementHoursCorrection(division.id, input, actor, now);
+  assert.equal(edit.previousHours, 57.5);
+  assert.equal(edit.createdBy.id, actor.id);
+  await assert.rejects(database.saveStatementHoursCorrection(division.id, input, actor, now), /Someone corrected these hours/);
+  await assert.rejects(database.saveStatement(make(week), actor, now), /correction changed/);
+  assert.equal((await database.statementQueue(division.id, cycle.id))[0].review, null);
+  const corrected = await reviewed(database, make({ ...week, contractedHours: edit.hours, commitment: { correction: edit } }));
+  assert.equal(corrected.saved.id, draft.saved.id);
+  assert.equal(corrected.saved.calculation.knownSubtotalCents, draft.saved.calculation.knownSubtotalCents);
+  await database.releaseStatements(division.id, [corrected.entry], actor, now);
+  await assert.rejects(database.saveStatementHoursCorrection(division.id, { ...input, contentHash: corrected.saved.contentHash, expectedCorrectionId: edit.id }, actor, now), /fixed or has changed/);
+});
+
 test('holiday updates invalidate the cycle drafts and stale saves, while a released statement remains fixed', async t => {
   const { database } = await fixture(t);
   const first = await reviewed(database);

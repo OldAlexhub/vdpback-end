@@ -88,6 +88,22 @@ test('current result caching replaces changed data atomically, reuses unchanged 
   assert.deepEqual(await reader({divisionId:'division'}),[{id:'one',value:5}]);assert.equal(calls,6);
 });
 
+test('holiday replay can reuse the same saved financial scope after its draft retains a toll', async () => {
+  const fake = modelMongo(), storage = await openMongoFinanceModels(config, fake), store = await storage.sourceSyncStore();
+  const namespace = 'orion-finance-v5:endpoint-v1:fixture:load';
+  const scope = { divisionCode: 'DIV_13', includeLeaseCharges: true, period: { from: '2026-11-16', to: '2026-11-29' }, vehicleIds: ['vehicle'] };
+  const original = { sunpassTransactions: [{ transaction_number: 'verified', amount: '2.26' }], orion: [{ bonusAmount: 100 }] };
+  const sync = createSourceSync({ store });
+  let liveCalls = 0;
+  const read = sync.reader(namespace, async () => { liveCalls++; return original; });
+  await read([{ ...scope, retainedTransactionIds: [] }]);
+  const replay = references => sync.savedOnly(() => read([{ ...scope, retainedTransactionIds: references }]));
+  assert.deepEqual(await replay(['verified']), original);
+  await assert.rejects(replay(['unverified']), /Stored calculation inputs are incomplete/);
+  await assert.rejects(sync.savedOnly(() => read([{ ...scope, vehicleIds: ['other'], retainedTransactionIds: ['verified'] }])), /Stored calculation inputs are incomplete/);
+  assert.equal(liveCalls, 1);
+});
+
 test('migration stops before any write when backup fails, and rejects changed originals',async()=>{
   const rows=[...encodeProjectState({version:1,users:[{id:'user'}]}).values()],plan=planFinanceModels(rows),fake=modelMongo();
   fake.tables.set('compass_finance_state',new Map(rows.map(row=>[row._id,row])));

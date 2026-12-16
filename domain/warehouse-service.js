@@ -12,6 +12,9 @@ import { buildContractRouteOptions } from './contract-route-options.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 import { retainHistoricalTolls } from './retained-tolls.js';
 import { hasReportedService } from './statement-activity.js';
+import { weeklyCompassHours } from './compass-weekly-hours.js';
+import { mondayOf } from './division13-contract-hours.js';
+import { plusDays } from './statement-inputs.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, retainedTolls, clock = Date.now, compute, sourceSync, reportNamespace = 'reports-v1', sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
   const cache = new Map();
@@ -92,6 +95,15 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
   const service = {
+    async compassContractWeek(division, payee, on, directory) {
+      const from = mondayOf(on), to = plusDays(from, 6);
+      try {
+        const revisions = await source.loadMasterHistory(division.id);
+        return weeklyCompassHours({ revisions }, division, payee, from, to, directory.operatorAliases);
+      } catch {
+        return { from, to, hours: null, reason: 'Compass master history is temporarily unavailable.', days: [], masterRevisions: [] };
+      }
+    },
     async prepareStatementCycle(divisionId, period, historyPeriod = period) {
       const prepared = await snapshot(divisionId, period, historyPeriod);
       if (!prepared.data) return null;
@@ -130,7 +142,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
       return resolveProviderIdentity(data, providerId, links, registrations);
     },
-    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null, prepared = null) {
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null, prepared = null, statementHoursCorrections = []) {
       if (prepared && (prepared.divisionId !== divisionId || prepared.period.from !== period.from || prepared.period.to !== period.to
         || prepared.historyPeriod.from !== historyPeriod.from || prepared.historyPeriod.to !== historyPeriod.to)) throw new Error('Statement cycle context does not match the selection.');
       const { data, history } = prepared || await snapshot(divisionId, period, historyPeriod);
@@ -192,7 +204,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         } catch { /* Keep reported activity and known money; missing weekly targets block only dependent calculations. */ }
         inputs = { ...inputs, orionCommitments, hoursAmendments };
       }
-      if (data.division.code === 'DIV_13') inputs = { ...inputs, hoursAmendments };
+      if (data.division.code === 'DIV_13') inputs = { ...inputs, hoursAmendments, statementHoursCorrections };
       const benchmarks = [...new Set(terms.map(({ schedule }) => fuelSettings(schedule)).filter((rule) => rule.mode !== 'off' && rule.benchmark).map((rule) => rule.benchmark))];
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await loadFuelPrices({ benchmark, from: period.from, to: period.to }); } catch { return null; }

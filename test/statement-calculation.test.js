@@ -12,10 +12,13 @@ const providerId = 'provider', operatorId = 'operator';
 const period = { from: '2026-11-16', to: '2026-11-29' };
 const fact = (patch = {}) => ({ id: 'fact', date: period.from, operatorId, providerId, source: 'pivit', dutyId: 'duty', completedTrips: 2, otp: { numerator: 2, denominator: 2 }, revenueHours: 8, serviceHours: 9, hoursBasis: 'source_reported', ...patch });
 const term = (id, patch = {}) => ({ from: period.from, through: period.to, schedule: { ...structuredClone(library.schedules.find((row) => row.id === id)), revisionId: 'original', ...patch } });
+const dailyCuts = facts => facts.filter(row => row.attendance).map(row => ({ _id: row.dutyId, division: 'division', date: row.date, operator: row.operatorId,
+  startTime: row.attendance.scheduledStartTime, endTime: row.attendance.scheduledEndTime, isExtra: row.attendance.isExtra }));
 function calculate(facts, terms, inputs = null, type = 'standard', finance = null, code = '') {
   const snapshot = { division: { _id: 'division', type, code, timezone: 'America/Chicago' }, period, providers: [{ id: providerId, name: 'Provider' }], operators: [{ id: operatorId, name: 'Operator', providerId }], facts, events: [] };
   const financial = finance || { status: 'available', operators: [{ operatorId, identityLinked: true, review: {}, rows: [] }] };
-  return calculateStatement(providerStatementData(snapshot, providerId, financial), snapshot, inputs, terms);
+  return calculateStatement(providerStatementData(snapshot, providerId, financial), snapshot,
+    code === 'DIV_13' ? { scheduledDays: dailyCuts(facts), ...inputs } : inputs, terms);
 }
 
 test('no reported service does not create missing-data errors or payable operator rows', () => {
@@ -308,7 +311,7 @@ test('independent operators retain their dated personal target without receiving
   const data = providerStatementData(snapshot, providerId, { status: 'available', operators: [] }, payee);
   const contract = term('div13-provider', { scope: 'operator', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '16:00' }] } });
-  const result = calculateStatement(data, snapshot, { ...compassHistory(16, { days: ['MON', 'TUE'], start: '08:00' }), orionCommitments: orionHistory(800) }, [contract]);
+  const result = calculateStatement(data, snapshot, { ...compassHistory(16, { days: ['MON', 'TUE'], start: '08:00' }), orionCommitments: orionHistory(800), scheduledDays: dailyCuts([worked]) }, [contract]);
   assert.equal(result.weekly[0].contractedHours, 16); assert.equal(result.weekly[0].commitment.source, 'compass_master');
   assert.equal(result.weekly[0].availableTuiAttainment, .5);
   assert.ok(!result.calculation.gaps.some(row => row.code === 'orion_contract_hours'));
@@ -325,7 +328,7 @@ test('independent holiday hours reduce only the operator target and removing hol
   const data = providerStatementData(snapshot, providerId, { status: 'available', operators: [] }, payee);
   const contract = term('div13-provider', { scope: 'operator', contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago',
     routes: [{ route: '301', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '05:30', end: '17:00' }] } });
-  const inputs = { ...compassHistory(57.5, { start: '05:30' }), orionCommitments: orionHistory(800) };
+  const inputs = { ...compassHistory(57.5, { start: '05:30' }), orionCommitments: orionHistory(800), scheduledDays: dailyCuts(facts) };
   const before = calculateStatement(data, snapshot, inputs, [contract]);
   const holidayCalculation = { id: 'holiday', dates: ['2026-11-26', '2026-11-27'] };
   const after = calculateStatement(data, snapshot, { ...inputs, holidayCalculation }, [contract]);
@@ -367,6 +370,28 @@ test('a recorded hours amendment applies from its exact Monday, overrides Compas
   inputs.hoursAmendments.push({ ...amendment, id: 'earlier-hours', effectiveFrom: '2026-11-16', weeklyHours: 275 });
   assert.equal(run().sourceChecks.compassContractHours, true);
   assert.deepEqual(original, originalCopy);
+});
+
+test('signed hours and a draft correction stay separate from Compass and from worked hours', () => {
+  const signedSchedule = { weeklyHours: 57.5, effectiveFrom: '2026-10-01', hash: 'reviewed-document' };
+  const contracted = term('div13-provider', { scope: 'provider', signedSchedule, contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago',
+    routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'agreement' };
+  const day = fact({ route: '101', attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00', actualStartAt: '2026-11-16T14:00:00Z',
+    actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
+  const inputs = compassHistory(60);
+  const original = calculate([day], [contracted], inputs, 'standard', null, 'DIV_13');
+  assert.equal(original.weekly[0].contractedHours, 57.5);
+  assert.equal(original.weekly[0].commitment.compassComparison.hours, 60);
+  const reported = original.calculation.gaps.find(row => row.code === 'compass_hours_discrepancy');
+  assert.deepEqual([reported.severity, reported.records[0].signedHours, reported.records[0].differenceHours], ['warning', 57.5, -2.5]);
+  const correction = { id: 'adjusted', weekFrom: period.from, hours: 55, reason: 'Verified correction' };
+  const adjusted = calculate([day], [contracted], { ...inputs, statementHoursCorrections: [correction] }, 'standard', null, 'DIV_13');
+  assert.equal(adjusted.weekly[0].contractedHours, 55);
+  assert.equal(adjusted.weekly[0].commitment.signedSchedule.weeklyHours, 57.5);
+  assert.equal(adjusted.weekly[0].commitment.compassComparison.hours, 60);
+  assert.equal(adjusted.weekly[0].tui.hours, original.weekly[0].tui.hours);
+  assert.equal(adjusted.summary.completedTrips, original.summary.completedTrips);
 });
 test('Division 13 lists one missing imported duty without cascading TUI notices on complete duties', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 16, timezone: 'America/Chicago',

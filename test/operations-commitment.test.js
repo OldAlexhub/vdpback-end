@@ -137,23 +137,24 @@ test('a published master duty matches operations even if only operations retaine
 
 test('statement attainment uses dated schedule and clipped attendance; cancellations do not disappear from denominator', () => {
   const snap = snapshot([entry()]);
+  const performed = scheduled({ _id: 'duty', date: new Date(period.from), status: 'active', disposition: null });
   const terms = [{ from: period.from, through: period.to, schedule: { ...initialCalculationLibrary().schedules.find(row => row.id === 'div13-provider'), revisionId: 'original',
     contractCore: { weeklyHours: 16, timezone: 'America/New_York', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '16:00' }] } } }];
   const data = providerStatementData(snap, payee.id, { status: 'available', operators: [] });
-  const result = calculateStatement(data, snap, inputs([scheduled()]), terms, [], ownership());
+  const result = calculateStatement(data, snap, inputs([performed, scheduled()]), terms, [], ownership());
   assert.equal(result.weekly[0].contractedHours, 16);
   assert.equal(result.weekly[0].qualifyingHours, 8);
   assert.equal(result.weekly[0].attainment, .5);
   assert.equal(result.weekly[0].indicative, false);
   assert.equal(result.calculation.tui.outsideHours, 1);
   assert.ok(!result.calculation.gaps.some(row => ['contract_hours', 'historical_commitment'].includes(row.code)));
-  const missing = calculateStatement(data, snap, inputs([scheduled({ disposition: null })]), terms, [], ownership());
+  const missing = calculateStatement(data, snap, inputs([performed, scheduled({ disposition: null })]), terms, [], ownership());
   assert.equal(missing.weekly[0].attainment, .5);
   assert.equal(missing.calculation.tui.missingRecords, 0);
   assert.equal(missing.calculation.tui.rows.some(row => row.factId.startsWith('schedule:')), false);
   // Missing clocks on an actual performed duty still block its TUI calculation.
   snap.facts[0].attendance.actualEndAt = null;
-  const incomplete = calculateStatement(data, snap, inputs([]), terms, [], ownership());
+  const incomplete = calculateStatement(data, snap, inputs([performed]), terms, [], ownership());
   assert.equal(incomplete.weekly[0].attainment, null);
   assert.equal(incomplete.calculation.tui.missingRecords, 1);
   assert.ok(incomplete.calculation.gaps.some(row => row.code === 'tui_attendance' && row.records[0].dutyId === 'duty'));
@@ -171,7 +172,12 @@ test('provider TUI uses the Compass Monday target once, independently of Schedul
   const snap = snapshot(entries);
   const terms = [{ from: period.from, through: period.to, schedule: { ...initialCalculationLibrary().schedules.find(row => row.id === 'div13-provider'),
     contractCore: { weeklyHours: 57.5, timezone: 'America/New_York', routes: [{ route: '101', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '06:00', end: '18:00' }] } } }];
-  const input = { ...inputs([]), ...compassHistory(57.5, { timezone: 'America/New_York' }) };
+  const dailyCuts = entries.map(row => {
+    const duty = row.deployment.assignments[0];
+    return scheduled({ _id: duty.runCutDay, date: new Date(row.date), startTime: duty.startTime, endTime: duty.endTime,
+      status: 'active', disposition: null, revenueHours: duty.scheduledRevenueHours });
+  });
+  const input = { ...inputs(dailyCuts), ...compassHistory(57.5, { timezone: 'America/New_York' }) };
   const calculate = () => calculateStatement(providerStatementData(snap, payee.id, { status: 'available', operators: [] }), snap, input, terms);
   const result = calculate();
   assert.equal(result.weekly[0].operationsSchedule.hours, 51.75);

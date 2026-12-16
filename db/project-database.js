@@ -18,6 +18,7 @@ import { statementStream } from '../domain/statement-readiness.js';
 import { invoiceStore } from './invoice-store.js';
 import { statementTollEvidence } from '../domain/retained-tolls.js';
 import { createHolidayCalculation, currentHolidayCalculation, holidaysAreCurrent } from '../domain/statement-holidays.js';
+import { createStatementHoursCorrection, statementHoursAreCurrent } from '../domain/statement-hours-corrections.js';
 
 import { openLocalProjectState } from './local-project-state.js';
 import { openMongoFinanceModels } from './mongo-finance-models.js';
@@ -42,8 +43,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
     sourceSyncStore: storage.sourceSyncStore,
     ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'statementHolidayCalculations'], scope, options),
-      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations'], scope),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scope, options),
+      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scope),
       () => read(['statementReleases', 'statementRecalls', 'statementApprovals']), { enabledDivisionCodes }),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
@@ -161,12 +162,25 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
       // a copy from the former consolidated grouping statement.
       return [...new Map([...evidence.slice(1).flat(), ...evidence[0]].map(row => [row.id, row])).values()];
     },
+    async getStatementHoursCorrections(divisionId, cycleId) {
+      const data = await read(['statementHoursCorrections']);
+      return (data.statementHoursCorrections || []).filter(row => row.divisionId === divisionId && row.cycleId === cycleId);
+    },
+    async saveStatementHoursCorrection(divisionId, input, actor, now = new Date()) {
+      let saved;
+      await updateData(current => {
+        saved = createStatementHoursCorrection(input, current, divisionId, actor, now, (message, status = 400) => { throw new StatementError(message, status); });
+        return { ...current, statementHoursCorrections: [...(current.statementHoursCorrections || []), saved] };
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementHoursCorrections'], { ids: [input?.statementId].filter(Boolean) });
+      return structuredClone(saved);
+    },
     async saveStatement(statement, actor, now = new Date()) {
       let saved;
       const scopes = (statement.recipientSections || [statement]).map(section => ({ divisionId: statement.division.id, cycleId: statement.cycle.id,
         payeeType: section.payee?.type || 'provider', payeeId: section.payee?.id || section.provider.id }));
       await updateData((current) => {
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
+        if (!statementHoursAreCurrent(statement, current.statementHoursCorrections)) throw new StatementError('The draft’s hours correction changed. Refresh the VDP before saving.', 409);
         if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
         const statements = current.statements || [];
         const stream = statements.filter((row) => row.division.id === statement.division.id && (row.payee?.type || 'provider') === (statement.payee?.type || 'provider') && (row.payee?.id || row.provider.id) === (statement.payee?.id || statement.provider.id) && row.cycle.id === statement.cycle.id);
@@ -199,7 +213,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
             ...(evidence.length ? [{ id: key, records: evidence }] : [])] } : {}),
           ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
           statementHeads: [...heads.filter(row => row.stream !== key && !removed.has(row.statementId)), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations'], scopes.length === 1 ? scopes[0] : { any: scopes });
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scopes.length === 1 ? scopes[0] : { any: scopes });
       return structuredClone(saved);
     },
     async getCalculationRevisions() {

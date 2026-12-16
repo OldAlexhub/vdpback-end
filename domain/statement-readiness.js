@@ -12,7 +12,7 @@ export function statementReadiness(statement) {
   if (!statement.calculation) gaps.push({ code: 'legacy_calculation', message: 'Refresh this historical draft to calculate current source data.', category: 'Reported data', destination: 'statements' });
   const amountCents = statement.calculation?.knownSubtotalCents;
   if (!Number.isSafeInteger(amountCents)) gaps.push({ code: 'net_missing', message: 'A complete statement amount is not available.', category: 'Reported data', destination: 'assets' });
-  return { ready: hasStatementData(statement) && gaps.length === 0, amountCents: Number.isSafeInteger(amountCents) ? amountCents : null, gaps };
+  return { ready: hasStatementData(statement) && gaps.every(gap => gap.severity === 'warning'), amountCents: Number.isSafeInteger(amountCents) ? amountCents : null, gaps };
 }
 
 export const statementStream = statement => [statement.division.id, statement.payee?.type || 'provider', statement.payee?.id || statement.provider.id, statement.cycle.id].join(':');
