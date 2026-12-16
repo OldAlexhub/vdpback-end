@@ -4,6 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 // directly to Pivit. Keep the credential exclusively on the Finance server.
 export function createPivitRecollection({ env = process.env, fetchImpl = fetch, wait = delay, timeoutMs = 240000 } = {}) {
   const key = env.FINANCE_PIVIT_SYNC_KEY;
+  // Without the optional import bridge, Sync now rereads published Compass data.
+  if (!key) return null;
   let origin;
   try {
     // The existing read-only connection can supply the origin, never its token.
@@ -26,7 +28,7 @@ export function createPivitRecollection({ env = process.env, fetchImpl = fetch, 
     async refresh(division, cycle, onProgress = () => {}) {
       if (division.code !== 'DIV_13') return;
       if (!origin) throw new Error('A new Pivit import could not be requested: the Compass refresh address is missing or invalid. Refreshing already published data will still be attempted.');
-      if (typeof key !== 'string' || key.length < 32) throw new Error('A new Pivit import could not be requested: the dedicated refresh key is not configured. Refreshing already published data will still be attempted.');
+      if (typeof key !== 'string' || key.length < 32) throw new Error('The configured Pivit refresh key must be at least 32 characters. Refreshing already published data will still be attempted.');
       const dates = [];
       for (let time = Date.parse(cycle.startDate); time <= Date.parse(cycle.endDate); time += 86400000) dates.push(new Date(time).toISOString().slice(0, 10));
       if (!dates.length || dates.length > 14) throw new Error('Choose a valid Pivit reporting cycle.');

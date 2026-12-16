@@ -21,8 +21,9 @@ test('recollection uses the existing Compass importer for the selected cycle, wa
   await source.refresh({ ...division, code: 'DIV_5' }, cycle); assert.equal(calls.length, 3);
 });
 
-test('missing configuration, incomplete publication, outages and long collection stay explicit without leaking credentials', async () => {
-  await assert.rejects(createPivitRecollection({ env: {} }).refresh(division, cycle), /address is missing or invalid/);
+test('invalid bridge configuration, incomplete publication, outages and long collection stay explicit without leaking credentials', async () => {
+  await assert.rejects(createPivitRecollection({ env: { FINANCE_PIVIT_SYNC_KEY: env.FINANCE_PIVIT_SYNC_KEY } }).refresh(division, cycle), /address is missing or invalid/);
+  await assert.rejects(createPivitRecollection({ env: { ...env, FINANCE_PIVIT_SYNC_KEY: 'short' } }).refresh(division, cycle), /must be at least 32 characters/);
   let count = 0;
   const source = createPivitRecollection({ env, timeoutMs: 6000, wait: async () => {}, fetchImpl: async () => ({ ok: true,
     json: async () => ++count === 1 ? { ticket: 'fixture' } : { status: 'pending' } }) });
@@ -34,7 +35,7 @@ test('missing configuration, incomplete publication, outages and long collection
   await assert.rejects(blocked.refresh(division, cycle), /could not publish.*2026-11-18/);
 });
 
-test('the performance address supplies only the origin; the dedicated credential remains mandatory', async () => {
+test('a Compass performance connection alone leaves the optional import bridge disabled', async () => {
   for (const name of ['compass_api', 'COMPASS_API']) {
     const calls = [];
     const config = { [name]: 'https://compass.example/api/network-success/performance', compass_key: 'read-only-token', FINANCE_PIVIT_SYNC_KEY: env.FINANCE_PIVIT_SYNC_KEY };
@@ -46,7 +47,8 @@ test('the performance address supplies only the origin; the dedicated credential
     assert.equal(calls[0].options.headers['X-Finance-Sync-Key'], env.FINANCE_PIVIT_SYNC_KEY);
     assert.equal(JSON.stringify(calls).includes('read-only-token'), false);
     delete config.FINANCE_PIVIT_SYNC_KEY;
-    await assert.rejects(createPivitRecollection({ env: config, fetchImpl: () => assert.fail('No request without dedicated key') }).refresh(division, cycle), /dedicated refresh key/);
+    assert.equal(createPivitRecollection({ env: config }), null);
+    assert.equal(createPivitRecollection({ env: { ...config, FINANCE_PIVIT_SYNC_KEY: '' } }), null);
   }
 });
 

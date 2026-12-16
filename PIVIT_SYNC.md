@@ -1,8 +1,8 @@
-# Enable Division 13 Sync now
+# Division 13 Sync now
 
-Keep these changes local until the user has reviewed the code and explicitly approved deployment. Activation then requires the matching Compass backend bridge from `D:/bigstar/BigStar Mega Project - Automation/server` and this Finance backend.
+**Sync now** rereads published Compass data using the existing `compass_api` and `compass_key` settings. The optional Pivit import bridge can request a new collection before that read. Leave `FINANCE_PIVIT_SYNC_KEY` unset to use the published-data workflow.
 
-Configure these server environment variables:
+To enable the optional import bridge, configure matching server settings on Finance and its existing Compass backend. Deployment requires code review and explicit approval.
 
 | Server | Variable | Value |
 | --- | --- | --- |
@@ -13,10 +13,10 @@ Configure these server environment variables:
 
 Do not put the secret in the frontend, reuse the Pivit API key, or grant Finance write access to the warehouse. This uses the existing Compass Pivit credentials and importer.
 
-The read-only performance token (`compass_key` / `COMPASS_KEY`) does not authorize an import. The dedicated refresh key must be provisioned on **both** backends; local `.env` changes do not configure Render. Never copy secret values into this document or a commit. Missing address/key, rejected credentials, a missing bridge and failed publication produce distinct messages. A failed import reports that the published-data refresh will be attempted; it does not claim that the subsequent warehouse read succeeded.
+The performance token (`compass_key` / `COMPASS_KEY`) authorizes published-data reads. For new collections, set the dedicated refresh key on both backends. Render reads its own environment settings. Keep secret values in server configuration. An invalid configured key, rejected credential, missing bridge, or failed publication produces a specific warning. Finance still attempts to reread published data if the import request fails.
 
-On a Division 13 VDP, **Sync now** requests the selected cycle's dates, waits for Compass publication, reads the refreshed warehouse data, and recalculates that payee. The queue's button recalculates the whole cycle. The open VDP remains visible. The single stored draft updates and invalidates stale review when its content changes; released/approved bodies stay fixed. Repeated requests coalesce; an automatic calculation cannot swallow a forced refresh.
+On a Division 13 VDP, **Sync now** recalculates that payee from refreshed source data. When the import bridge is enabled, it first requests the selected cycle's dates and waits for Compass to publish. The queue's button recalculates the whole cycle. The open VDP remains visible. Changed draft contents invalidate stale review. Released and approved bodies stay fixed. Repeated requests coalesce.
 
 The private Compass routes are `POST /api/integrations/finance/pivit-sync` and `POST /api/integrations/finance/pivit-sync/status`. They require `X-Finance-Sync-Key`; status also requires the signed request ticket. Only Division 13 and up to 14 supported service dates are accepted. Collection still uses Compass's existing worker lease, completeness checks, identity matching and publication transaction. Failed or blocked imports preserve previously published data.
 
-After deployment, open a Division 13 VDP and choose **Sync now**. Verify **Refreshing Pivit…**, followed by **Syncing data…**, then the completion result. If the data did not change, the saved VDP version should remain the same. If collection fails, its result must be shown while published warehouse data still refreshes. Review and release stay separate actions.
+After deployment, open a Division 13 VDP and choose **Sync now**. Verify **Syncing data…** and the completion result. If the import bridge is enabled, **Refreshing Pivit…** appears first. If the data did not change, the saved VDP version should remain the same. Review and release stay separate actions.

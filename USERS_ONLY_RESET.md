@@ -50,4 +50,10 @@ Production deployment remains subject to the user's explicit approval. Start onl
 
 `node --test test/finance-users-reset.test.js` uses a fake project Mongo adapter. It verifies password compatibility, exact access/link preservation, removal of non-user data, required stop/discard flags, durable backup verification, stale-account detection, unknown-collection rejection, conflicting native accounts, and safe failure during collection removal. No test writes to source or production databases.
 
-All **386 server tests passed** after adding the reset. The revised Windows export command was also run in read-only preview mode and verified an encrypted account backup end to end at `../output/finance-users-reset/accounts-wVAlS3/`, with the same account/collection fingerprint. No database reset or deployment has been performed.
+All **386 server tests passed** after adding the reset. The revised Windows export command also verified an encrypted account backup end to end in read-only preview mode.
+
+## Production cutover outcome
+
+The approved reset completed on December 15 Eastern time. The apply run verified all four accounts before clearing the five legacy collections. Its encrypted backup and result are in `../output/finance-users-reset/accounts-V20nja/`. The database now uses `collections-v2`. Render deployed `e9090a3`, and `/api/health` returned 200 with `current_results` retention. A live staff sign-in and session check passed. The staff division directory returned only `DIV_13`. A temporary database validator blocked legacy startup while Render switched builds, and a subsequent database check confirmed the legacy collections were absent.
+
+The first Division 13 sync completed at 7:51 p.m. Eastern with zero source or statement errors. The Nov. 30–Dec. 13 run processed all 12 recipients and returned five visible rows in the staff VDP queue.

@@ -95,8 +95,8 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     runs.set(key, run);
     const calculate = async () => {
       try {
-        // Scheduled generation follows reconciliation; only explicit Sync now
-        // requests recollection and another live source check.
+        // Scheduled generation follows reconciliation. Sync now reads live
+        // sources and can also request recollection when its bridge is enabled.
         if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType);
         let context = null;
