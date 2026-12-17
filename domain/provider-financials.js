@@ -3,6 +3,7 @@ import { contractHoursHistory } from './contract-hours-amendments.js';
 import { activeStatementHours } from './statement-hours-corrections.js';
 import { engineFields } from './engine-rules.js';
 import { tuiActive } from './tui-settings.js';
+import { holidayTarget } from './statement-holidays.js';
 
 const cents = value => Number.isSafeInteger(value) ? value : null;
 const key = (...parts) => JSON.stringify(parts);
@@ -33,18 +34,39 @@ function tierMilestones(week, terms, providerId) {
   });
   const thresholds = settings[0] || [];
   if (settings.some(values => key(values) !== key(thresholds))) return [];
-  const target = week.contractedHours;
+  const target = week.target;
   const validTarget = Number.isFinite(target) && target > 0;
   // The statement engine has already applied holidays, corrections and clock
   // coverage. Never infer attainment from partial hours or rounded percentages.
-  const known = validTarget && Number.isFinite(week.qualifyingHours) && Number.isFinite(week.attainment);
+  const known = validTarget && Number.isFinite(week.hours) && Number.isFinite(week.attainment);
   return thresholds.map(minPercent => {
     const requiredHours = validTarget ? target * minPercent / 100 : null;
     const reached = known ? week.attainment * 100 >= minPercent : null;
-    const minutes = known ? (requiredHours - week.qualifyingHours) * 60 : null;
+    const minutes = known ? (requiredHours - week.hours) * 60 : null;
     return { minPercent, requiredHours, reached,
       remainingMinutes: !known ? null : reached ? 0 : Math.max(1, Math.ceil(minutes - 1e-8)) };
   });
+}
+
+function weeklyProgress(week, section, providerId) {
+  const { from, to, qualifyingHours: hours } = week;
+  // With reported service the statement already includes the holiday share.
+  // Before the first duty, preview the same target without creating activity,
+  // statement gaps or tier eligibility.
+  let holiday = week.holiday;
+  if (!holiday && section.holidayCalculation?.dates?.length && week.tui?.records === 0
+    && section.terms.some(({ schedule, from: start, through }) => start <= to && through >= from
+      && schedule.scope === 'provider' && schedule.providerId === providerId && tuiActive(schedule))) {
+    holiday = holidayTarget(section.holidayCalculation, section.terms, from, to, week.contractedHours, week.commitment?.days);
+  }
+  const target = holiday ? holiday.adjustedHours : week.contractedHours;
+  const pending = holiday && (!week.holiday || holiday.reason || !(target > 0));
+  const attainment = pending ? null : week.attainment;
+  const excluded = holiday && target === 0 && holiday.originalHours > 0;
+  const progress = { from, to, target, hours, attainment, tier: excluded ? 'No TUI target' : pending ? 'Pending' : week.tier,
+    ...(holiday ? { holiday: { dates: holiday.dates, originalHours: holiday.originalHours, excludedHours: holiday.excludedHours } } : {}),
+  };
+  return { ...progress, milestones: excluded ? [] : tierMilestones(progress, section.terms, providerId) };
 }
 
 function lines(report, providerId, through) {
@@ -167,10 +189,8 @@ export function providerFinancialReport(current, released, providerId, through) 
     byOperator: [...byOperator.values()].sort((a, b) => b.incomeCents - a.incomeCents),
     incomeCents, adjustmentsCents, subtotalCents: sum([incomeCents, adjustmentsCents]),
     weekly: (section.weekly || []).filter(row => row.from <= through
-      && assignedSchedule(section.terms, providerId, row.from, row.to < through ? row.to : through)).map(row => ({
-      from: row.from, to: row.to, target: row.contractedHours, hours: row.qualifyingHours, attainment: row.attainment, tier: row.tier,
-      milestones: tierMilestones(row, section.terms, providerId),
-    })) };
+      && assignedSchedule(section.terms, providerId, row.from, row.to < through ? row.to : through))
+      .map(row => weeklyProgress(row, section, providerId)) };
 }
 
 export async function calculateProviderFinancials({ warehouse, division, providerId, cycle, history, inputs }) {

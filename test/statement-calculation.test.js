@@ -4,6 +4,7 @@ import { calculateStatement, multiplyCents } from '../domain/statement-calculati
 import { weeklyCommitment, uberEarnings, tripMileage } from '../domain/statement-inputs.js';
 import { initialCalculationLibrary, retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { providerStatementData } from '../domain/provider-statements.js';
+import { providerFinancialReport } from '../domain/provider-financials.js';
 import { orionHistory, appendOrionSnapshot } from './fixtures/orion-hours.js';
 import { compassHistory, appendCompassRevision } from './fixtures/compass-hours.js';
 
@@ -216,6 +217,45 @@ test('holiday targets keep all worked hours and trip core while recalculating th
   assert.equal(after.summary.completedTrips, before.summary.completedTrips);
   assert.equal(after.calculation.earnedIncentiveCents, 338);
   assert.equal(after.calculation.tripDetails.reduce((sum, trip) => sum + trip.incentiveCents, 0), 338);
+});
+
+test('provider TUI chart follows the weekly holiday share, including before service and after removal', () => {
+  const contracted = term('div13-provider', { scope: 'provider', providerId, contractCore: {
+    weeklyHours: 20, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
+  contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
+  const inputs = { ...compassHistory(20, { days: ['MON', 'TUE'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
+  const worked = fact({ route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00',
+    actualStartAt: '2026-11-16T14:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
+  function chart(dates, facts = [worked]) {
+    const result = calculate(facts, [contracted], { ...inputs, holidayCalculation: { id: 'holiday', dates } }, 'standard', null, 'DIV_13');
+    const report = { ...result, payee: { type: 'provider', id: providerId }, terms: [contracted] };
+    return providerFinancialReport(report, null, providerId, period.to).weekly;
+  }
+  const normal = chart([]);
+  const [adjusted, unchanged] = chart([period.from]);
+  assert.deepEqual(adjusted.holiday, { dates: [period.from], originalHours: 20, excludedHours: 10 });
+  assert.equal(adjusted.hours, 9);
+  assert.equal(adjusted.target, 10);
+  assert.equal(adjusted.attainment, .9);
+  assert.deepEqual(adjusted.milestones, [
+    { minPercent: 90, requiredHours: 9, reached: true, remainingMinutes: 0 },
+    { minPercent: 98, requiredHours: 9.8, reached: false, remainingMinutes: 48 },
+  ]);
+  assert.deepEqual(unchanged, normal[1]);
+  const [idle] = chart([period.from], []);
+  assert.equal(idle.target, 10);
+  assert.equal(idle.attainment, null);
+  assert.ok(idle.milestones.every(row => row.reached === null && row.remainingMinutes === null));
+  const [excluded] = chart([period.from, '2026-11-17']);
+  assert.equal(excluded.hours, 9);
+  assert.equal(excluded.target, 0);
+  assert.equal(excluded.attainment, null);
+  assert.deepEqual(excluded.milestones, []);
+  const [restored] = chart([]);
+  assert.equal(restored.target, 20);
+  assert.equal(restored.attainment, .45);
+  assert.equal(restored.milestones[0].remainingMinutes, 540);
+  assert.equal(restored.holiday, undefined);
 });
 
 test('entered mileage TUI tiers calculate per week from clipped contract attainment and add each earned increment once', () => {
