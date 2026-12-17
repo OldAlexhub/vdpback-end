@@ -154,7 +154,7 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
     const agreement = view.agreements.find((row) => row.id === schedule.agreementId);
     const original = (id) => [...library.schedules, ...library.agreements].find((row) => row.id === id).source;
     const payee = { type: operatorId ? 'operator' : 'provider', id: operatorId || providerId };
-    const reviewed = reviewedScheduleFor(division, payee, date);
+    const reviewed = reviewedScheduleFor(division, payee, date, revisions);
     const revision = schedule.selectedRevision;
     const completed = division.code === 'DIV_13' && (operatorId ? revision.operatorId === operatorId : providerId && revision.providerId === providerId)
       && revision.reason?.startsWith('Completed contract ') && Number.isFinite(schedule.contractCore?.weeklyHours)

@@ -7,15 +7,31 @@ export function mondayOf(date) {
 
 export const reviewedScheduleRecipient = row => row.recipient || { type: row.ownerType, id: row.ownerId };
 
-export function reviewedScheduleFor(division, payee, date) {
+export function reviewedScheduleFor(division, payee, date, revisions = []) {
   if (division.code !== 'DIV_13' || !payee) return null;
+  const divisionId = String(division._id || division.id);
   const row = reviewed.filter(item => {
     const recipient = reviewedScheduleRecipient(item);
     return recipient.type === payee.type && recipient.id === payee.id && item.effectiveFrom <= date
-      && (!recipient.divisionId || recipient.divisionId === String(division._id || division.id));
+      && (!recipient.divisionId || recipient.divisionId === divisionId);
   })
     .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0];
-  return row ? { effectiveFrom: row.effectiveFrom, ...structuredClone(row.core), file: row.sourceFile, hash: row.sourceHash } : null;
+  let signed = row ? { effectiveFrom: row.effectiveFrom, ...structuredClone(row.core), file: row.sourceFile, hash: row.sourceHash } : null;
+  // Subsequent reviewed PDFs live on the original typed revision. Ordinary
+  // profile edits cannot create signature evidence through free-text notes.
+  for (const revision of revisions) {
+    const proof = revision.signedScheduleEvidence;
+    if (!proof || revision.kind !== 'schedules' || revision.divisionId !== divisionId
+      || revision.effectiveFrom > date || revision.effectiveFrom !== proof.signedOn
+      || signed && signed.effectiveFrom > revision.effectiveFrom) continue;
+    if (payee.type !== proof.recipientType || payee.id !== proof.recipientId
+      || (revision.operatorId || null) !== (payee.type === 'operator' ? payee.id : null)
+      || (revision.providerId || null) !== (payee.type === 'provider' ? payee.id : null)) continue;
+    if (!proof.filename || !/^[a-f0-9]{64}$/.test(proof.sha256) || !Number.isFinite(revision.terms?.contractCore?.weeklyHours)) continue;
+    signed = { effectiveFrom: proof.signedOn, ...structuredClone(revision.terms.contractCore),
+      file: proof.filename, hash: proof.sha256, revisionId: revision.id };
+  }
+  return signed;
 }
 
 export function division13WeekTarget({ compass, signed, amendment, correction }) {

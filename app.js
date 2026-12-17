@@ -252,7 +252,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
       const contracts = owner && database.getContractingState ? (await database.getContractingState()).contracts.filter((row) => row.division.id === division.id && row.payee.id === owner.id && row.payee.type === owner.type).map((row) => ({ id: row.id, number: row.number, status: row.status, effectiveDate: row.effectiveDate, contractor: row.contractor, profileSync: row.profileSync })) : [];
       const compassWeek = owner && division.code === 'DIV_13' ? await warehouse.compassContractWeek?.(division, owner, on, directory) : null;
       response.json({ ...context, contracts, owner: owner || null, status: owner ? contractStatus(library, revisions, division, owner, on) : null,
-        ...(compassWeek ? { compassWeek, signedSchedule: reviewedScheduleFor(division, owner, on) } : {}),
+        ...(compassWeek ? { compassWeek, signedSchedule: reviewedScheduleFor(division, owner, on, revisions) } : {}),
         hoursAmendments: owner?.type === 'provider' && division.serviceType !== 'uber' ? contractHoursView(revisions, division.id, owner.id, on) : null,
         view: owner ? calculationEngineView(library, division, { revisions, on, today, providerId: owner.type === 'provider' ? owner.id : null, operatorId: owner.type === 'operator' ? owner.id : null }) : null });
     } catch (error) { response.status(error instanceof RevisionError ? error.status : 503).json({ message: error instanceof RevisionError ? error.message : 'Profile contracts are temporarily unavailable.' }); }

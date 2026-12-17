@@ -6,6 +6,7 @@ import path from 'node:path';
 import { validateCore, weeklyContractCore } from '../domain/contract-core.js';
 import { dutyTui } from '../domain/tui-hours.js';
 import { reviewedCoreAdditions } from '../domain/reviewed-contract-core.js';
+import { reviewedScheduleFor } from '../domain/division13-contract-hours.js';
 import reviewed from '../domain/reviewed-div13-core.json' with { type: 'json' };
 import agreements from '../domain/reviewed-div13-agreements.json' with { type: 'json' };
 import { initialCalculationLibrary, calculationEngineView } from '../domain/calculation-engine.js';
@@ -15,6 +16,23 @@ import { contractStatus } from '../domain/profile-contracts.js';
 
 const core = { weeklyHours: 57.5, timezone: 'America/Chicago', routes: [{ route: '308', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], start: '06:00', end: '18:00' }] };
 const from = '2026-11-16', to = '2026-11-22';
+
+test('reviewed standalone Schedule A evidence follows only its dated Division 13 recipient', () => {
+  const division = { code: 'DIV_13', id: 'division' }, payee = { type: 'operator', id: 'individual' };
+  const proof = { recipientType: 'operator', recipientId: payee.id, signedOn: from, filename: 'reviewed.pdf', sha256: 'e'.repeat(64) };
+  const revision = { id: 'signed', kind: 'schedules', divisionId: division.id, operatorId: payee.id, effectiveFrom: from,
+    signedScheduleEvidence: proof, terms: { contractCore: core } };
+  const revisions = [revision, { ...revision, id: 'edit', effectiveFrom: to, signedScheduleEvidence: undefined }];
+  const found = reviewedScheduleFor(division, payee, to, revisions);
+  assert.equal(found.revisionId, revision.id);
+  assert.equal(found.hash, proof.sha256);
+  assert.equal(found.weeklyHours, core.weeklyHours);
+  assert.equal(reviewedScheduleFor(division, payee, '2026-11-15', revisions), null);
+  assert.equal(reviewedScheduleFor(division, { ...payee, type: 'provider' }, to, revisions), null);
+  assert.equal(reviewedScheduleFor({ ...division, id: 'other' }, payee, to, revisions), null);
+  assert.equal(reviewedScheduleFor(division, payee, to, [{ ...revision, providerId: payee.id }]), null);
+  assert.equal(reviewedScheduleFor(division, payee, to, [{ ...revision, signedScheduleEvidence: { ...proof, sha256: '' } }]), null);
+});
 const term = (patch = {}) => ({ from, through: to, schedule: { id: 'schedule', tuiMode: 'tui', contractCore: structuredClone(core) }, ...patch });
 const division = { id: '6abd47dbef25333d6b05ca0d', code: 'DIV_13' }, library = initialCalculationLibrary(), now = new Date('2026-12-04T18:00:00Z');
 
