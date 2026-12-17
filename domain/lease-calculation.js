@@ -69,19 +69,55 @@ function agreementOn(rows, on) {
 }
 function validAmount(row) { return Number.isSafeInteger(row?.amountCents) && row.amountCents >= 0; }
 function linkedIds(links, ownerIds, divisionId, operator = false, members = null) {
-  const sources = new Set(), ambiguous = new Set();
+  const profilesBySource = new Map();
   for (const link of links || []) {
     // Some source links contain cross-products of identities and locations.
     // Only canonical members of this division can receive its statement.
     const profiles = (link.profiles || []).map((profile) => ({ entityId: id(profile.entityId), divisionId: id(profile.divisionId || profile.division) }))
       .filter((profile) => !members || members.has(profile.entityId));
-    if (!profiles.some((profile) => ownerIds.includes(profile.entityId) && profile.divisionId === divisionId)) continue;
     const sourceId = key(operator ? link.sourceId : link.orionId);
     if (!sourceId) continue;
-    sources.add(sourceId);
-    if (profiles.some((profile) => profile.divisionId === divisionId && !ownerIds.includes(profile.entityId))) ambiguous.add(sourceId);
+    const ids = profilesBySource.get(sourceId) || new Set();
+    for (const profile of profiles) if (profile.divisionId === divisionId) ids.add(profile.entityId);
+    profilesBySource.set(sourceId, ids);
   }
-  return { sources: [...sources], ambiguous };
+  const sources = [...profilesBySource.keys()].filter(source => ownerIds.some(owner => profilesBySource.get(source).has(owner)));
+  const ambiguous = new Set(sources.filter(source => [...profilesBySource.get(source)].some(entity => !ownerIds.includes(entity))));
+  return { sources, ambiguous, profilesBySource };
+}
+
+// A registration can link several roster profiles even within Austin. Require
+// the same owner on an actual duty, the dated master and Orion operator history.
+// A quiet second profile alone is insufficient to assign the whole lease.
+function sharedRegistrationEvidence(snapshot, input, payee, week, sourceId, profiles) {
+  if (snapshot.division.code !== 'DIV_13' || !week.commitment?.days || !snapshot.providers?.some(p => p.id === payee.id)) return null;
+  const service = snapshot.facts.filter(f => f.date >= week.from && f.date <= week.to && hasReportedService(f));
+  if (service.some(f => profiles.has(f.providerId) && f.providerId !== payee.id)) return null;
+  const duties = service.filter(f => f.providerId === payee.id);
+  const operators = [...new Set(duties.map(f => f.operatorId))].sort();
+  if (!operators.length || service.some(f => operators.includes(f.operatorId) && f.providerId !== payee.id)) return null;
+  const assignments = [];
+  for (const operatorId of operators) {
+    if (!operatorId || !snapshot.operators?.some(o => o.id === operatorId)) return null;
+    const links = linkedIds(input.operatorLinks, [operatorId], id(snapshot.division), true);
+    if (links.sources.length !== 1 || links.ambiguous.size) return null;
+    const [sourceOperatorId] = links.sources;
+    const rows = history((input.operators || []).filter(r => key(r.id) === sourceOperatorId), 'operator');
+    const reports = new Set();
+    for (let on = week.from; on <= week.to; on = addDays(on, 1)) {
+      const row = asOf(rows, on);
+      if (!row || row.problem || row.providerId !== sourceId || !sameRegion(row.location, snapshot.division)) return null;
+      reports.add(row);
+    }
+    const duty = duties.find(f => f.operatorId === operatorId && f.dutyId && f.runCutId && f.routeId &&
+      week.commitment.days.some(day => day.date === f.date && day.masterRevisionId && day.routes?.some(route =>
+        route.assignmentId === f.runCutId && route.routeId === f.routeId && route.operatorId === operatorId && route.providerId === payee.id)));
+    if (!duty) return null;
+    assignments.push({ operatorId, sourceOperatorId, date: duty.date, dutyId: duty.dutyId, assignmentId: duty.runCutId, routeId: duty.routeId,
+      masterRevisionId: week.commitment.days.find(day => day.date === duty.date).masterRevisionId,
+      reports: [...reports].map(({ reported, updated, location }) => ({ reported, updated, location })) });
+  }
+  return { source: 'Compass master and published duty with dated Orion operator assignment', providerId: payee.id, sourceProviderId: sourceId, assignments };
 }
 
 export function calculateLeases({ data, snapshot, input, gap }) {
@@ -89,7 +125,8 @@ export function calculateLeases({ data, snapshot, input, gap }) {
   const output = { version: 1, frequency: 'weekly', status: 'pending', complete: false, amountCents: null, rows: [] };
   const pending = (week, code, reason) => {
     output.rows.push({ from: week.from, through: week.to, status: 'pending', amountCents: null, reason });
-    gap(code, reason, `${payee.name || data.provider.name}: ${week.from} through ${week.to}. Only the affected lease charge is excluded.`);
+    gap(code, reason, 'Check the dated Orion lease and assignments for the affected week. Only that weekly charge is excluded.', 1,
+      [{ date: week.from, through: week.to, providerId: data.provider.id, providerName: payee.name || data.provider.name, field: 'Weekly lease', reason }]);
   };
   const owners = payee.type === 'operator' ? payee.sourceProviderIds || [] : [payee.id];
   const providerIds = snapshot.providers && new Set(snapshot.providers.map(row => row.id));
@@ -117,7 +154,7 @@ export function calculateLeases({ data, snapshot, input, gap }) {
     const reviewedLeaseWeek = review && week.from >= review.independentFrom && week.to < handover.effectiveFrom
       && datedFacts.some(hasReportedService)
       && datedFacts.every(fact => payeeOwnsFact(payee, fact) && fact.dutyId && fact.runCutId === review.runCutId && fact.routeId === review.routeId);
-    const states = []; let reason = null, code = 'lease_record';
+    const states = []; let reason = null, code = 'lease_record', ownershipEvidence;
     for (let on = week.from; on <= week.to; on = addDays(on, 1)) {
       let state;
       if (payee.type === 'operator') {
@@ -140,7 +177,15 @@ export function calculateLeases({ data, snapshot, input, gap }) {
             operatorId: payee.id, effectiveFrom: handover.effectiveFrom, assignmentId: review.runCutId } } : {}) };
       } else {
         const identities = [...providerHistory.entries()].map(([sourceId, rows]) => ({ sourceId, row: asOf(rows, on) || rows[0] })).filter(({ row }) => row && sameRegion(row.location, division));
-        if (!identities.length || identities.some(({ sourceId, row }) => row.problem || providerLinks.ambiguous.has(sourceId))) { reason = 'A unique Orion provider identity in this division could not be established for its lease.'; code = 'lease_identity'; break; }
+        if (!identities.length || identities.some(({ row }) => row.problem)) { reason = 'A unique Orion provider identity in this division could not be established for its lease.'; code = 'lease_identity'; break; }
+        const shared = identities.find(({ sourceId }) => providerLinks.ambiguous.has(sourceId));
+        if (shared) {
+          ownershipEvidence ??= sharedRegistrationEvidence(snapshot, input, payee, week, shared.sourceId, providerLinks.profilesBySource.get(shared.sourceId));
+          if (identities.length !== 1 || shared.row.reported > on || ownershipEvidence?.sourceProviderId !== shared.sourceId) {
+            reason = 'Several profiles share the Orion lease account. The dated duties, Compass master and Orion assignments do not confirm a single provider for this week.';
+            code = 'lease_identity'; break;
+          }
+        }
         const matching = agreementHistory.filter((rows) => identities.some(({ sourceId }) => sourceId === rows[0]?.providerId));
         if (matching.length !== 1) {
           const zero = identities.length === 1 && asOf(providerHistory.get(identities[0].sourceId), on);
@@ -156,7 +201,7 @@ export function calculateLeases({ data, snapshot, input, gap }) {
         }
       }
       if (reason) { code = 'lease_service_scope'; break; }
-      states.push(state);
+      states.push(ownershipEvidence ? { ...state, ownershipEvidence } : state);
     }
     if (reason) { pending(week, code, reason); continue; }
     const signatures = new Set(states.map((state) => JSON.stringify([state.sourceId, state.location, state.amountCents, state.active, state.source])));

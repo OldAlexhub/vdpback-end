@@ -72,6 +72,65 @@ const operatorInput = (patch = {}) => input({ providerLinks: [link('orion-group'
   operatorLinks: [{ kind: 'operator', sourceId: 'orion-operator', profiles: [{ entityId: 'operator', divisionId: 'division' }] }],
   agreements: [agreement({ providerId: 'orion-group', leaseAmount: 9999 })], operators: [operatorRow()], ...patch });
 
+function sharedRegistration() {
+  const profiles = [provider.id, 'second'].map(entityId => ({ entityId, division: 'division' }));
+  const source = input({
+    providerLinks: ['orion-provider', 'other-region'].map(orionId => ({ ...link(orionId), profiles })),
+    providers: [identity(), identity({ providerId: 'other-region', divisionId: '3 - TX' })],
+    agreements: [agreement({ leaseAmount: 260 }), agreement({ providerId: 'other-region', leaseAmount: 2397.50 })],
+    operatorLinks: operatorInput().operatorLinks,
+    operators: [operatorRow({ providerId: 'orion-provider', leaseAmount: 0 })],
+  });
+  const route = { operatorId: 'operator', providerId: provider.id, assignmentId: 'cut', routeId: 'route' };
+  const weekly = weeks.map(week => ({ ...week, commitment: { days: [
+    { date: week.from, masterRevisionId: 'revision', routes: [route] },
+  ] } }));
+  const facts = weeks.map(week => ({ date: week.from, operatorId: 'operator', providerId: provider.id,
+    runCutId: 'cut', routeId: 'route', dutyId: 'duty-' + week.from, completedTrips: 3 }));
+  const snapshot = { providers: [provider, { id: 'second' }], operators: [{ id: 'operator' }], facts };
+  return { source, snapshot, data: { weekly } };
+}
+
+test('Austin shared registration requires dated duty, master and operator evidence for each weekly aggregate', () => {
+  const { source, snapshot, data } = sharedRegistration();
+  source.operators.push(operatorRow({ providerId: 'other-region', divisionID: '3 - TX', ingestion_date: '2026-10-02T10:00:00Z' }));
+  const result = run(source, { snapshot, data });
+  assert.deepEqual(result.rows.map(row => row.amountCents), [26000, 26000]);
+  assert.equal(result.amountCents, 52000);
+  assert.deepEqual(result.gaps, []);
+  for (const row of result.rows) {
+    const evidence = row.evidence[0].ownershipEvidence;
+    assert.equal(evidence.sourceProviderId, 'orion-provider');
+    assert.equal(evidence.assignments[0].date, row.from);
+    assert.equal(evidence.assignments[0].reports[0].location, '13 - ATX');
+  }
+  snapshot.facts.push({ ...snapshot.facts[1], operatorId: 'other', providerId: 'second' });
+  const partial = run(source, { snapshot, data });
+  assert.deepEqual(partial.rows.map(row => row.amountCents), [26000, null]);
+  assert.equal(partial.gaps[0][4][0].date, weeks[1].from);
+  assert.equal(run(source, { snapshot, data: { ...data, provider: { id: 'second' } } }).amountCents, null);
+});
+
+test('shared lease stays unresolved for absent, future, ambiguous or conflicting assignments', () => {
+  for (const change of [
+    ({ data }) => { data.weekly[0].commitment.days[0].routes = []; },
+    ({ snapshot }) => { snapshot.facts[0].runCutId = 'wrong'; },
+    ({ snapshot }) => { snapshot.facts[0].completedTrips = 0; },
+    ({ source }) => { source.operatorLinks.push({ ...source.operatorLinks[0], profiles: [{ divisionId: 'division', entityId: 'another' }] }); },
+    ({ source }) => { source.operators[0].request_date = '2026-11-17'; },
+    ({ source }) => { source.operators[0].divisionID = '3 - TX'; },
+    ({ source }) => { source.operators.push(operatorRow({ providerId: 'other-region' })); },
+    ({ source }) => { source.operators.push(operatorRow({ providerId: 'other-region', request_date: '2026-11-22' })); },
+    ({ source }) => { source.providers[1].divisionId = '13 - ATX'; },
+  ]) {
+    const setup = sharedRegistration();
+    change(setup);
+    const result = run(setup.source, setup);
+    assert.equal(result.rows[0].amountCents, null);
+    assert.equal(result.gaps[0][0], 'lease_identity');
+  }
+});
+
 test('independent operators use their own historical lease amount, never the Big Star group total', () => {
   const result = run(operatorInput({ operators: [operatorRow(), operatorRow({ providerId: 'new-provider', leaseAmount: 0, request_date: '2026-11-30', ingestion_date: '2026-12-01T12:00:00Z' })] }), { data: { payee: independent } });
   assert.equal(result.amountCents, 52000); assert.equal(result.complete, true);
