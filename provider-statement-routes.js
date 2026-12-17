@@ -137,7 +137,7 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     const through = cycle.endDate < history.to ? cycle.endDate : history.to;
     const report = providerFinancialReport(current, pushed, providerId, through);
     const unavailable = current.financial?.status !== 'available';
-    res.json({ ...header, provider: { name: current.payee.name }, cycles, cycle, through,
+    res.json({ ...header, provider: { name: current.payee.name }, cycles, cycle, through, asOf: history.to,
       version: unavailable ? null : token, unavailable,
       pushedAt: pushed?.release.at || null, ...report });
   }));

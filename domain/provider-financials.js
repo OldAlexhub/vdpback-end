@@ -1,6 +1,8 @@
 import { statementTerms, StatementError } from './provider-statements.js';
 import { contractHoursHistory } from './contract-hours-amendments.js';
 import { activeStatementHours } from './statement-hours-corrections.js';
+import { engineFields } from './engine-rules.js';
+import { tuiActive } from './tui-settings.js';
 
 const cents = value => Number.isSafeInteger(value) ? value : null;
 const key = (...parts) => JSON.stringify(parts);
@@ -18,6 +20,31 @@ function providerSection(report, providerId) {
 function assignedSchedule(terms, providerId, from, through = from) {
   return terms?.find(term => term.from <= through && term.through >= from
     && term.schedule.scope === 'provider' && term.schedule.providerId === providerId)?.schedule;
+}
+
+function tierMilestones(week, terms, providerId) {
+  // Use only this provider's dated settings. A rate change can leave the
+  // thresholds intact, but conflicting thresholds have no single weekly goal.
+  const settings = terms.filter(term => term.from <= week.to && term.through >= week.from
+    && term.schedule.scope === 'provider' && term.schedule.providerId === providerId).map(({ schedule }) => {
+    if (!tuiActive(schedule)) return [];
+    const { tui } = engineFields(schedule);
+    return tui.method === 'distance_bands' ? tui.tiers.map(tier => tier.minPercent) : [];
+  });
+  const thresholds = settings[0] || [];
+  if (settings.some(values => key(values) !== key(thresholds))) return [];
+  const target = week.contractedHours;
+  const validTarget = Number.isFinite(target) && target > 0;
+  // The statement engine has already applied holidays, corrections and clock
+  // coverage. Never infer attainment from partial hours or rounded percentages.
+  const known = validTarget && Number.isFinite(week.qualifyingHours) && Number.isFinite(week.attainment);
+  return thresholds.map(minPercent => {
+    const requiredHours = validTarget ? target * minPercent / 100 : null;
+    const reached = known ? week.attainment * 100 >= minPercent : null;
+    const minutes = known ? (requiredHours - week.qualifyingHours) * 60 : null;
+    return { minPercent, requiredHours, reached,
+      remainingMinutes: !known ? null : reached ? 0 : Math.max(1, Math.ceil(minutes - 1e-8)) };
+  });
 }
 
 function lines(report, providerId, through) {
@@ -142,6 +169,7 @@ export function providerFinancialReport(current, released, providerId, through) 
     weekly: (section.weekly || []).filter(row => row.from <= through
       && assignedSchedule(section.terms, providerId, row.from, row.to < through ? row.to : through)).map(row => ({
       from: row.from, to: row.to, target: row.contractedHours, hours: row.qualifyingHours, attainment: row.attainment, tier: row.tier,
+      milestones: tierMilestones(row, section.terms, providerId),
     })) };
 }
 

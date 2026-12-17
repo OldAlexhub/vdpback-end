@@ -15,6 +15,36 @@ function sample() {
       lease: { rows: [{ from: '2026-11-30', through: '2026-12-06', amountCents: 1000, status: 'deducted' }] } },
   };
 }
+
+test('weekly milestones use each dated schedule and the adjusted target, before display rounding', () => {
+  const current = sample();
+  const schedule = { ...current.terms[0].schedule, tuiMode: 'tui',
+    tui: { enabled: true, method: 'distance_bands', tiers: [{ minPercent: 90 }, { minPercent: 98 }] } };
+  const later = structuredClone(schedule);
+  later.tui.tiers[0].minPercent = 85;
+  current.terms = [{ from: date, through: '2026-12-06', schedule }, { from: '2026-12-07', through, schedule: later }];
+  current.weekly = [
+    { from: '2026-11-30', to: '2026-12-06', contractedHours: 50, qualifyingHours: 45, attainment: .9 },
+    { from: '2026-12-07', to: through, contractedHours: 40, qualifyingHours: 33.999, attainment: 33.999 / 40 },
+  ];
+  const weeks = () => providerFinancialReport(current, null, providerId, through).weekly;
+  assert.deepEqual(weeks()[0].milestones, [
+    { minPercent: 90, requiredHours: 45, reached: true, remainingMinutes: 0 },
+    { minPercent: 98, requiredHours: 49, reached: false, remainingMinutes: 240 },
+  ]);
+  assert.deepEqual(weeks()[1].milestones[0], { minPercent: 85, requiredHours: 34, reached: false, remainingMinutes: 1 });
+  Object.assign(current.weekly[1], { qualifyingHours: 39.2, attainment: .98 });
+  assert.ok(weeks()[1].milestones.every(item => item.reached && item.remainingMinutes === 0));
+  Object.assign(current.weekly[1], { attainment: null, availableTuiAttainment: .98 });
+  assert.ok(weeks()[1].milestones.every(item => item.reached === null && item.remainingMinutes === null));
+  current.weekly[1].contractedHours = null;
+  assert.ok(weeks()[1].milestones.every(item => item.requiredHours === null));
+  current.terms[0].through = '2026-12-07';
+  current.terms[1].from = '2026-12-08';
+  assert.deepEqual(weeks()[1].milestones, []);
+  schedule.tui.enabled = false;
+  assert.deepEqual(weeks()[0].milestones, []);
+});
 test('only exact pushed lines finalize, with no draft or source details and no toll deduction', () => {
   const current = sample();
   const pending = providerFinancialReport(current, null, providerId, through);
