@@ -101,7 +101,7 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections);
         const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
         const compassHoursReview = [statement, ...(statement.recipientSections || [])].some(section =>
-          (section.weekly || []).some(week => week.commitment?.compassComparison && week.commitment.compassComparison.status !== 'matching'));
+          (section.weekly || []).some(week => week.commitment?.compassComparison?.status === 'different'));
         const stream = statementStream(statement), review = hoursChanged || holidaysChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         const relatedOperator = statement.relatedOperator || statementRelatedOperator(statement);

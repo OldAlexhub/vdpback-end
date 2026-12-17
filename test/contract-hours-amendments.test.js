@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHoursAmendment, contractHoursView, effectiveHoursAmendment, contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
-import { createCalculationRevision } from '../domain/calculation-revisions.js';
+import { createCalculationRevision, documentTerms } from '../domain/calculation-revisions.js';
+import { statementTerms } from '../domain/provider-statements.js';
 import { initialCalculationLibrary } from '../domain/calculation-engine.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { staffPermission } from '../auth/access.js';
@@ -14,6 +15,46 @@ const division = { id: '000000000000000000000013', code: 'DIV_13', serviceType: 
 const providerId = '000000000000000000000001', actor = { id: 'accounting', displayName: 'Accounting' }, now = new Date('2026-12-13T17:00:00Z');
 const input = { weeklyHours: 242.5, effectiveFrom: '2026-11-23', reason: 'Run-cut change confirmed by Larry', expectedRevisionId: null };
 const args = { division, providerId, actor, now, input, revisions: [] };
+
+test('route changes start on the selected Monday, survive hours corrections and stop at the next Schedule A', () => {
+  const library = initialCalculationLibrary();
+  const doc = library.schedules.find(row => row.id === 'div13-provider');
+  const route = { route: '101', days: ['MON', 'TUE'], start: '07:00', end: '17:00' };
+  const scoped = { ...division, timezone: 'America/Chicago' };
+  const original = { kind: 'schedules', id: 's1', documentId: doc.id, effectiveFrom: '2026-10-01', providerId, divisionId: division.id,
+    terms: { ...documentTerms(doc, 'schedules'), contractCore: { weeklyHours: 20, timezone: scoped.timezone, routes: [route] } } };
+  const revisions = [original];
+  const routeSchedule = { scheduleRevisionId: original.id, routes: [{ ...route, end: '16:00' }] };
+  const create = patch => createHoursAmendment({ ...args, division: scoped, revisions, input: { ...input, routeSchedule, ...patch } });
+  for (const bad of [null, { ...routeSchedule, routes: [] }, { ...routeSchedule, rates: [] },
+    { ...routeSchedule, routes: [{ ...route, days: ['BAD'] }] }, { ...routeSchedule, routes: [{ ...route, start: '27:00' }] },
+    { ...routeSchedule, routes: [route, route] }, { ...routeSchedule, scheduleRevisionId: 'other' }]) {
+    assert.throws(() => create({ routeSchedule: bad }));
+  }
+  const first = create({ weeklyHours: 18 });
+  revisions.push(first);
+  assert.throws(() => create({}), error => error.status === 409);
+  const hours = createHoursAmendment({ ...args, revisions, input: { ...input, expectedRevisionId: first.id, weeklyHours: 17 } });
+  revisions.push(hours);
+  const cycle = { startDate: '2026-11-16', endDate: '2026-11-29' };
+  const terms = statementTerms(library, revisions, scoped, cycle, '', providerId);
+  assert.deepEqual(terms.map(term => [term.from, term.schedule.contractCore.routes[0].end]), [['2026-11-16', '17:00'], ['2026-11-23', '16:00']]);
+  assert.equal(terms[1].schedule.routeAmendmentId, first.id);
+  assert.deepEqual(terms[0].schedule.rates, terms[1].schedule.rates);
+  assert.equal(terms[1].schedule.signedSchedule, undefined);
+  assert.equal(original.terms.contractCore.routes[0].end, '17:00');
+  const summary = JSON.parse(statementRecordMetadata({ division, provider: { id: providerId }, cycle: { id: 'cycle' },
+    weekly: [{ from: input.effectiveFrom, commitment: { amendment: hours, routeAmendmentId: first.id } }] }).summaryJson);
+  assert.equal(contractHoursAreCurrent(summary, revisions), true);
+  const correction = create({ weeklyHours: undefined, expectedRevisionId: hours.id, routeSchedule: { ...routeSchedule, routes: [route] } });
+  assert.equal(correction.routeCorrectionOf, first.id);
+  revisions.push(correction);
+  assert.equal(contractHoursAreCurrent(summary, revisions), false);
+  assert.equal(contractHoursView(revisions, division.id, providerId, input.effectiveFrom).current.weeklyHours, 17);
+  assert.equal(contractHoursView(revisions, division.id, providerId, input.effectiveFrom).currentRoutes.id, correction.id);
+  revisions.push({ ...original, id: 's2', effectiveFrom: '2026-12-07' });
+  assert.equal(contractHoursView(revisions, division.id, providerId, '2026-12-07').currentRoutes, null);
+});
 
 test('historical Monday hours amendments retain audit details, same-date corrections and derived end dates', () => {
   const first = createHoursAmendment(args), before = structuredClone(first);

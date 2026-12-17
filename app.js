@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { currentCalendarDate, FIRST_SCHEDULE_YEAR, LAST_SCHEDULE_YEAR, summarizePayCycles, validateScheduleYear } from './domain/pay-cycles.js';
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView, readCalculationDocument } from './domain/calculation-engine.js';
-import { RevisionError, validateTermsDate } from './domain/calculation-revisions.js';
+import { activeProviderEngine, RevisionError, validateTermsDate } from './domain/calculation-revisions.js';
 import { contractHoursView } from './domain/contract-hours-amendments.js';
-import { reviewedScheduleFor } from './domain/division13-contract-hours.js';
+import { compareCompassHours, reviewedScheduleFor } from './domain/division13-contract-hours.js';
 import { registerStatementRoutes } from './statement-routes.js';
 import { FUEL_BENCHMARKS } from './domain/fuel-rules.js';
 import { directoryPayees, isIndependentGroup } from './domain/payees.js';
@@ -251,9 +251,16 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
       const [library, revisions] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions()]);
       const contracts = owner && database.getContractingState ? (await database.getContractingState()).contracts.filter((row) => row.division.id === division.id && row.payee.id === owner.id && row.payee.type === owner.type).map((row) => ({ id: row.id, number: row.number, status: row.status, effectiveDate: row.effectiveDate, contractor: row.contractor, profileSync: row.profileSync })) : [];
       const compassWeek = owner && division.code === 'DIV_13' ? await warehouse.compassContractWeek?.(division, owner, on, directory) : null;
+      const hoursAmendments = owner?.type === 'provider' && division.serviceType !== 'uber'
+        ? { ...contractHoursView(revisions, division.id, owner.id, on), timezone: division.timezone } : null;
+      const signedSchedule = compassWeek && reviewedScheduleFor(division, owner, on, revisions);
+      const comparison = compassWeek && hoursAmendments && compareCompassHours({
+        compass: compassWeek, signed: signedSchedule, amendment: hoursAmendments.current,
+        profileHours: activeProviderEngine(revisions, division.id, owner.id, on)?.terms.contractCore?.weeklyHours,
+      });
       response.json({ ...context, contracts, owner: owner || null, status: owner ? contractStatus(library, revisions, division, owner, on) : null,
-        ...(compassWeek ? { compassWeek, signedSchedule: reviewedScheduleFor(division, owner, on, revisions) } : {}),
-        hoursAmendments: owner?.type === 'provider' && division.serviceType !== 'uber' ? contractHoursView(revisions, division.id, owner.id, on) : null,
+        ...(compassWeek ? { compassWeek, signedSchedule, comparison } : {}),
+        hoursAmendments,
         view: owner ? calculationEngineView(library, division, { revisions, on, today, providerId: owner.type === 'provider' ? owner.id : null, operatorId: owner.type === 'operator' ? owner.id : null }) : null });
     } catch (error) { response.status(error instanceof RevisionError ? error.status : 503).json({ message: error instanceof RevisionError ? error.message : 'Profile contracts are temporarily unavailable.' }); }
   });

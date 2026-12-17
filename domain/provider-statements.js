@@ -5,6 +5,7 @@ import { payeeOwnsFact, statementRelatedOperator } from './payees.js';
 import { datedOrionOwner } from './operations-commitment.js';
 import { hasReportedService } from './statement-activity.js';
 import { reviewedScheduleFor } from './division13-contract-hours.js';
+import { effectiveRouteAmendment } from './contract-hours-amendments.js';
 
 export class StatementError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -166,12 +167,17 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
       && revision.reason?.startsWith('Completed contract ') && Number.isFinite(schedule.contractCore?.weeklyHours)
       ? { ...schedule.contractCore, effectiveFrom: revision.effectiveFrom, file: schedule.contractReference, revisionId: revision.id } : null;
     const signedSchedule = completed && (!reviewed || completed.effectiveFrom >= reviewed.effectiveFrom) ? completed : reviewed;
-    const key = [schedule.id, revision.id, agreement.id, agreement.selectedRevision.id, signedSchedule?.hash || signedSchedule?.revisionId].join(':');
+    const routes = division.code === 'DIV_13' && providerId && !operatorId
+      ? effectiveRouteAmendment(revisions, division.id, providerId, date) : null;
+    const key = [schedule.id, revision.id, agreement.id, agreement.selectedRevision.id, signedSchedule?.hash || signedSchedule?.revisionId,
+      ...(routes ? [routes.id] : [])].join(':');
     if (segments.at(-1)?.key === key) { segments.at(-1).through = date; continue; }
     segments.push({ key, from: date, through: date,
       schedule: { id: schedule.id, revisionId: schedule.selectedRevision.id, name: schedule.name, tuiMode: schedule.tuiMode,
         rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui,
-        contractCore: signedSchedule && !schedule.contractCore?.routes?.length
+        ...(routes ? { routeAmendmentId: routes.id } : {}),
+        contractCore: routes ? { weeklyHours: schedule.contractCore?.weeklyHours ?? null, timezone: routes.routeSchedule.timezone, routes: structuredClone(routes.routeSchedule.routes) }
+          : signedSchedule && !schedule.contractCore?.routes?.length
           ? { weeklyHours: signedSchedule.weeklyHours, timezone: signedSchedule.timezone, routes: signedSchedule.routes } : schedule.contractCore,
         ...(signedSchedule ? { signedSchedule } : {}), scope: revision.operatorId ? 'operator' : revision.providerId ? 'provider' : 'division', providerId: revision.providerId || null,
         ...(schedule.selectedRevision.operatorId ? { operatorId: schedule.selectedRevision.operatorId } : {}),

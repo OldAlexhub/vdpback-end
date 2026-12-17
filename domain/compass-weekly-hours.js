@@ -88,6 +88,7 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
   const hasSchedule = days.some(day => day.routes.length);
   const hours = hasSchedule ? round(days.reduce((sum, row) => sum + row.hoursAfterLunch, 0)) : null;
   return { ...base, hours, historical: hasSchedule, timezone, cutoffAt: new Date(cutoff).toISOString(), breakRule, days, masterRevisions: [...evidence.values()],
+    ...(!hasSchedule && payee.type === 'provider' ? { awaitingAssignment: true } : {}),
     reason: hasSchedule ? null : 'No dated Compass master route windows establish a target for this payee and week.' };
 }
 

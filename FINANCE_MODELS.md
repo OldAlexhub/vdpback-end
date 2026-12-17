@@ -30,9 +30,15 @@ For each Monday, use the latest master revision whose `effectiveAt` (or `recorde
 
 Sum the recurring route windows after subtracting the division's scheduled lunch per duty. Use the dated break rule in effect on Monday from the read-only Compass threshold history. Include overnight windows and weekday overrides, and exclude inactive, off and standby assignments. Revenue ratios do not apply. Independent operators receive only their own canonical assignments under their dated group providers. Missing or conflicting ownership, windows or lunch rules leave the comparison pending.
 
-Provider financials and new or recalculated VDPs use these Compass Monday hours as the weekly target. A dated Finance hours amendment overrides the baseline. An authorized correction for a single draft recipient and week takes precedence over both. Without either override, missing Monday hours leave the target unresolved. Signed Schedule A hours remain a reference, and the signed rates and incentive terms still apply.
+Provider financials and new or recalculated VDPs use these Compass Monday hours as the weekly target. Staff can record the expected hours in Profile setup before Compass assigns routes. A complete Monday snapshot with no assignment shows **Awaiting Compass assignment**. Once Compass assigns the routes, compare the effective hours amendment, otherwise the provider's dated profile hours or signed reference, against the Monday hours after lunch. A mismatch is a review warning. Missing source history and conflicting ownership remain separate issues. Without an authorized correction for a single draft recipient and week, missing Monday hours leave the target unresolved. Signed rates and incentive terms still apply.
 
 Statements retain the signed, Compass and applied hours, Monday cutoff, revision evidence and any recorded override. Differences appear in the statement and accounting queue for review. Selected holidays reduce the applied target by the dated schedule's daily share without removing worked hours, trips or core earnings. Released and approved statements keep their original calculations.
+
+### Division 13 route amendments
+
+In Contracting → Profile setup, choose **Amend Schedule A routes**, select the effective Monday and load the dated provider schedule. Enter the complete set of contract windows in division time and give a reason or reference. Leave weekly hours blank to retain the existing entry. Entering hours records a dated reference for comparison in the same revision. Refresh affected drafts to see the new calculation.
+
+The provider’s `contract_hours` history tracks hours and windows independently. A route change stays with its Schedule A revision until another route change or a new Schedule A revision takes effect. An hours change lasts until the next hours change. The statement stores the applicable window revision ID separately so a correction can invalidate a stale review even when the target stays the same. The original signature evidence, Compass daily duties, actual clocks and holiday weights remain intact.
 
 Read-only Compass verification on December 15 found these gross master windows for Melinio:
 
@@ -44,7 +50,7 @@ Read-only Compass verification on December 15 found these gross master windows f
 | December 7, 2026 | 250 | 135 |
 | December 14, 2026 | 250 | 145 |
 
-With the dated Division 13 lunch rule, the November 23 master windows yield 237.5 hours. An applied target of 242.5 hours for that week has a +5-hour difference before holidays.
+With the dated Division 13 lunch rule, the November 23 master windows yield 237.5 hours. An entry of 242.5 hours would show a +5-hour difference before holidays. With two of five equal weekdays excluded, the target is 142.5 hours.
 
 ## Review and migration
 

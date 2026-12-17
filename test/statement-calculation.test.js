@@ -392,7 +392,7 @@ test('independent holiday hours reduce only the operator target and removing hol
   assert.equal(removed.weekly[1].holiday, undefined);
 });
 
-test('a recorded hours amendment applies from its exact Monday, overrides Compass, exposes the discrepancy and preserves weekly TUI calculations', () => {
+test('a recorded hours amendment is compared from its exact Monday without changing Compass TUI targets', () => {
   const contracted = term('div13-provider', { scope: 'provider', signedSchedule: { weeklyHours: 999 }, contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
@@ -404,20 +404,31 @@ test('a recorded hours amendment applies from its exact Monday, overrides Compas
   const amendment = { id: 'hours-1', kind: 'contract_hours', divisionId: 'division', providerId, effectiveFrom: '2026-11-23', weeklyHours: 242.5, reason: 'Run-cut change', createdAt: '2026-12-13T17:00:00Z', createdBy: { id: 'staff' } };
   inputs.hoursAmendments.push(amendment);
   const amended = run();
-  assert.deepEqual(amended.weekly.map(row => row.contractedHours), [275, 242.5]);
-  assert.deepEqual(amended.weekly.map(row => row.attainment), [9 / 275, 9 / 242.5]);
+  assert.deepEqual(amended.weekly.map(row => row.contractedHours), [275, 275]);
+  assert.deepEqual(amended.weekly.map(row => row.attainment), [9 / 275, 9 / 275]);
+  assert.equal(amended.weekly[1].commitment.compassComparison.differenceHours, -32.5);
   assert.equal(amended.weekly[1].commitment.amendment.id, 'hours-1');
+  const changed = structuredClone(contracted);
+  changed.from = '2026-11-23';
+  changed.schedule.routeAmendmentId = 'route-window';
+  changed.schedule.contractCore.routes[0].end = '15:00';
+  const windowed = calculate([worked(period.from), worked('2026-11-23')], [{ ...contracted, through: '2026-11-22' }, changed], inputs, 'standard', null, 'DIV_13');
+  assert.deepEqual(windowed.weekly.map(row => row.tui.hours), [9, 7]);
+  assert.equal(windowed.weekly[1].commitment.routeAmendmentId, 'route-window');
+  assert.equal(windowed.weekly[1].commitment.routes[0].end, '15:00');
+  assert.equal(windowed.calculation.tui.rows[1].scheduledEndTime, '18:00');
+  assert.deepEqual(windowed.weekly.map(row => row.reportedHours), amended.weekly.map(row => row.reportedHours));
   assert.equal(amended.weekly[1].commitment.compassComparison.status, 'different');
   assert.equal(amended.calculation.estimatedCoreCents, original.calculation.estimatedCoreCents);
   inputs.hoursAmendments.push({ ...amendment, id: 'hours-2', weeklyHours: 10 });
   const tierChange = run();
-  assert.deepEqual(tierChange.weekly.map(row => row.tier), ['Core rate', '90% TUI tier']);
-  assert.equal(tierChange.calculation.earnedIncentiveCents, 338);
+  assert.deepEqual(tierChange.weekly.map(row => row.tier), ['Core rate', 'Core rate']);
+  assert.equal(tierChange.calculation.earnedIncentiveCents, 0);
   inputs.master = null; inputs.revisions = null;
-  assert.deepEqual(run().weekly.map(row => row.contractedHours), [null, 10]);
+  assert.deepEqual(run().weekly.map(row => row.contractedHours), [null, null]);
   assert.equal(run().sourceChecks.compassContractHours, false);
   inputs.hoursAmendments.push({ ...amendment, id: 'earlier-hours', effectiveFrom: '2026-11-16', weeklyHours: 275 });
-  assert.equal(run().sourceChecks.compassContractHours, true);
+  assert.equal(run().sourceChecks.compassContractHours, false);
   assert.deepEqual(original, originalCopy);
 });
 

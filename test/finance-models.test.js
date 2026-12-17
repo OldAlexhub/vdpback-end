@@ -134,3 +134,16 @@ test('summary reads preserve Compass mismatch notices in consolidated recipient 
   const queue=await database.statementQueue('division','cycle');assert.equal(queue[0].compassHoursReview,true);
   assert.equal((await storage.read(['statements'],{ids:['joined']},{summary:true})).statements[0].recipientSections[0].weekly[0].commitment.compassComparison.status,'different');
 });
+
+test('the queue distinguishes waiting for an assignment from an actual hours difference', async () => {
+  const fake = modelMongo(), storage = await openMongoFinanceModels(config, fake), database = createProjectDatabase(storage);
+  const statements = ['awaiting_assignment', 'unavailable', 'matching', 'different'].map(status => ({
+    ...statement(status, status), weekly: [{ from: '2026-11-23', commitment: { compassComparison: { status } } }],
+  }));
+  await storage.update(state => ({ ...state, statements, statementHeads: statements.map(row => ({
+    stream: `division:provider:${row.id}:cycle`, statementId: row.id,
+  })) }), ['statements', 'statementHeads']);
+  const queue = await database.statementQueue('division', 'cycle');
+  assert.equal(queue.length, 4);
+  assert.deepEqual(queue.filter(row => row.compassHoursReview).map(row => row.id), ['different']);
+});

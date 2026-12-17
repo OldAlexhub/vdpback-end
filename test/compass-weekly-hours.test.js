@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { relatedIndependentHours, weeklyCompassHours } from '../domain/compass-weekly-hours.js';
 import { amendedWeeklyHours } from '../domain/contract-hours-amendments.js';
+import { division13WeekTarget } from '../domain/division13-contract-hours.js';
 import { holidayTarget } from '../domain/statement-holidays.js';
 import { ObjectId } from 'bson';
 
@@ -72,14 +73,36 @@ test('independent operators receive only their own dated master routes; duplicat
   assert.match(weeklyCompassHours(data, division, payee, '2026-11-16').reason, /ownership/);
 });
 
-test('an amendment controls the target but keeps the Compass discrepancy and dated holiday weighting visible', () => {
+test('a profile entered first waits for assignment and checks Monday hours after lunch without a deadhead reduction', () => {
+  const data = inputs([revision(1, '2026-11-15T06:00:00Z', []), revision(2, '2026-11-17T14:00:00Z',
+    [assignment({ endTime: '18:00' })])]);
+  data.master.thresholds[0].breakMinutes = 30;
+  data.master.thresholds[0].revenueRatio = 0.9;
+  const target = (from, weeklyHours) => division13WeekTarget({ compass: weeklyCompassHours(data, division, payee, from),
+    signed: { weeklyHours: 55 }, amendment: { weeklyHours } });
+  const waiting = target('2026-11-16', 57.5);
+  assert.equal(waiting.compassComparison.status, 'awaiting_assignment');
+  assert.equal(waiting.compassComparison.differenceHours, null);
+  assert.equal(waiting.hours, null);
+  const matched = target('2026-11-23', 57.5);
+  assert.equal(matched.compassComparison.status, 'matching');
+  assert.equal(matched.signedSchedule.weeklyHours, 55);
+  assert.equal(matched.hours, 57.5);
+  const difference = target('2026-11-23', 60);
+  assert.equal(difference.compassComparison.status, 'different');
+  assert.equal(difference.compassComparison.differenceHours, 2.5);
+  assert.equal(difference.hours, 57.5);
+  assert.equal(target('2026-11-09', 55).compassComparison.status, 'unavailable');
+});
+
+test('an amendment is compared with Compass before holiday weighting', () => {
   const baseline = weeklyCompassHours(inputs([revision(1, '2026-11-15T06:00:00Z', [assignment()])]), division, payee, '2026-11-23');
   const target = amendedWeeklyHours({ id: 'amendment', weeklyHours: 50, effectiveFrom: '2026-11-23', reason: 'Reviewed contract correction' }, baseline);
-  assert.equal(target.hours, 50); assert.equal(target.historical, true);
+  assert.equal(target.hours, 57.5); assert.equal(target.historical, true);
   assert.equal(target.compassComparison.status, 'different'); assert.equal(target.compassComparison.hours, 57.5); assert.equal(target.compassComparison.differenceHours, -7.5);
   assert.equal(target.amendment.reason, 'Reviewed contract correction');
   const holiday = holidayTarget({ dates: ['2026-11-26', '2026-11-27'] }, [], '2026-11-23', '2026-11-29', target.hours, target.days);
-  assert.equal(holiday.excludedHours, 20); assert.equal(holiday.adjustedHours, 30);
+  assert.equal(holiday.excludedHours, 23); assert.equal(holiday.adjustedHours, 34.5);
   assert.equal(amendedWeeklyHours({ weeklyHours: 57.5 }, baseline).compassComparison.status, 'matching');
   assert.equal(amendedWeeklyHours({ weeklyHours: 50 }, weeklyCompassHours(null, division, payee, '2026-11-23')).compassComparison.status, 'unavailable');
 });
