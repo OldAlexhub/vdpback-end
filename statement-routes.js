@@ -229,8 +229,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const cycleId = request.query.cycleId;
     if (typeof cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(cycleId)) throw new StatementError('Choose a pay cycle.');
     await database.autoApproveStatements(now());
-    const run = runs.get(runKey(division, cycleId));
-    response.json({ rows: await database.statementQueue(division.id, cycleId), run: runStatus(run) });
+    // A run that finishes during this read must get one more poll for its final rows.
+    const run = runStatus(runs.get(runKey(division, cycleId)));
+    response.json({ rows: await database.statementQueue(division.id, cycleId), run });
   }, false));
   app.post(base + '/statement-reviews', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send the reviewed VDP as JSON.');
