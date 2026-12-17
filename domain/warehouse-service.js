@@ -250,8 +250,15 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       if (!provider) return null;
       const facts = data.facts.filter((fact) => fact.providerId === providerId);
       const events = data.events.filter((event) => event.providerId === providerId);
-      const operators = data.operators.filter((operator) => operator.providerId === providerId || history.facts.some((fact) => fact.providerId === providerId && fact.operatorId === operator.id)).map((operator) => ({
-        ...operator, currentAssignment: operator.providerId === providerId,
+      // An operator's division-wide trip flag can include work for another provider.
+      // Keep membership stable when the provider narrows the performance dates.
+      const activity = new Map();
+      for (const fact of history.facts) {
+        if (fact.providerId !== providerId || !fact.operatorId || activity.get(fact.operatorId)) continue;
+        activity.set(fact.operatorId, Boolean(fact.hasTripData || hasReportedService(fact)));
+      }
+      const operators = data.operators.filter(operator => operator.providerId === providerId || activity.has(operator.id)).map(operator => ({
+        ...operator, currentAssignment: operator.providerId === providerId, hasProviderActivity: activity.get(operator.id) === true,
         summary: summarizePerformance(facts.filter((fact) => fact.operatorId === operator.id), events.filter((event) => event.operatorId === operator.id)),
       }));
       return { divisionId, period, provider, operators, unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length, refreshedAt: data.refreshedAt };

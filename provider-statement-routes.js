@@ -51,7 +51,13 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     if (!report) throw new StatementError('This performance profile is not available.', 404);
     res.json({ profiles, profile: selected.key, period, division: { name: division.name, code: division.code, serviceType: division.serviceType },
       provider: { name: report.provider.name, summary: report.provider.summary },
-      operators: report.operators.map(row => ({ id: row.id, name: row.name, summary: row.summary })), refreshedAt: report.refreshedAt });
+      operators: report.operators.map(row => {
+        // A former provider can see its own performance, never the operator's current roster status.
+        const pending = row.providerId === selected.providerId && row.currentAssignment === true
+          && !row.activityOnly && row.hasProviderActivity === false;
+        return { id: row.id, name: row.name, summary: row.summary, pending,
+          ...(pending ? { warehouseStatus: row.roster?.linked ? row.roster.status || null : null } : {}) };
+      }), refreshedAt: report.refreshedAt });
   }));
   app.get('/api/provider/statements', wrap(async (req, res, links) => res.json({ statements: await database.releasedStatements(links) })));
   app.get('/api/provider/statements/:id', wrap(async (req, res, links) => res.json(providerDocument(await database.releasedStatement(req.params.id, links)))));

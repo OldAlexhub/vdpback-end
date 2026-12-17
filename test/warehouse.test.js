@@ -202,9 +202,11 @@ test('manual assignments, merged IDs and historical provider attribution are res
   assert.equal(historicalProvider.operators.length, 1);
   assert.equal(historicalProvider.operators[0].id, ids.operator);
   assert.equal(historicalProvider.operators[0].currentAssignment, false);
+  assert.equal(historicalProvider.operators[0].hasProviderActivity, true);
   assert.equal(historicalProvider.provider.summary.completedTrips, 100);
   const currentProvider = await service.provider(ids.division, ids.provider2, period);
   assert.equal(currentProvider.operators[0].summary.completedTrips, null);
+  assert.equal(currentProvider.operators[0].hasProviderActivity, false, 'prior work belongs to the historical provider');
   raw.entries[0].assignmentOverride = { operator: null, provider: ids.provider };
   const snapshot = buildWarehouseSnapshot(raw, period);
   assert.equal(snapshot.facts[0].operatorId, null);
@@ -303,6 +305,30 @@ test('asset activity uses full division trip history, independent of selected da
   const profile = await service.operator(ids.division, ids.operator, narrow, 1, history);
   assert.equal(profile.operator.hasTripData, true);
   assert.equal(profile.daily.length, 0);
+});
+
+test('provider operator activity uses full scoped history and keeps linked warehouse status separate', async () => {
+  const raw = rawFixture();
+  Object.assign(raw.operators[1], { division: ids.division, provider: ids.provider });
+  const roster = { kind: 'operator', division: ids.division, entityId: ids.operator2, reconciliation: 'linked', status: 'DOT SCREENING' };
+  raw.rosterStates = [roster, { ...roster, division: ids.other, status: 'ARCHIVED' },
+    { ...roster, reconciliation: 'unlinked', status: 'IN-SERVICE' }];
+  const narrow = { from: period.to, to: period.to };
+  const service = createWarehouseService({ source: { loadSnapshot: async () => raw } });
+  const report = () => service.provider(ids.division, ids.provider, narrow, period);
+  const initial = await report();
+  const active = initial.operators.find(row => row.id === ids.operator);
+  const pending = initial.operators.find(row => row.id === ids.operator2);
+  assert.equal(active.summary.completedTrips, null);
+  assert.equal(active.hasProviderActivity, true);
+  assert.equal(pending.hasProviderActivity, false);
+  assert.equal(pending.roster.status, 'DOT SCREENING');
+  raw.compassPerformance = [{ id: 'first', operatorId: ids.operator2, providerId: ids.provider, source: 'pivit', date: period.from, trips: null, hasTripData: true }];
+  service.refresh(ids.division);
+  assert.equal((await report()).operators.find(row => row.id === ids.operator2).hasProviderActivity, true, 'confirmed trip with an incomplete count');
+  Object.assign(raw.compassPerformance[0], { hasTripData: false, serviceHours: 3 });
+  service.refresh(ids.division);
+  assert.equal((await report()).operators.find(row => row.id === ids.operator2).hasProviderActivity, true, 'retain partial service');
 });
 
 test('zero-trip duties and issue logs alone do not activate assets; confirmed trip evidence does', () => {

@@ -269,7 +269,18 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   const { database } = await fixture(t);
   let cents = 10000, failSource = false;
   const warehouse = { refresh() {}, directory: async () => ({ providers: [provider, other] }),
-    provider: async (divisionId, providerId, period) => { assert.equal(divisionId, division.id); assert.equal(providerId, provider.id); return { provider: { ...provider, summary: { completedTrips: 12 } }, operators: [{ id: 'driver', name: 'Driver', mobile: 'private', summary: { completedTrips: 12 } }], period }; },
+    provider: async (divisionId, providerId, period, history) => {
+      assert.equal(divisionId, division.id); assert.equal(providerId, provider.id);
+      assert.equal(history.from, '2026-10-01');
+      const operator = { name: 'Driver', providerId, currentAssignment: true, mobile: 'private', employeeId: 'private',
+        hasProviderActivity: false, roster: { linked: true, status: 'DOT SCREENING', observedAt: 'private' }, summary: { completedTrips: null } };
+      return { provider: { ...provider, summary: { completedTrips: 12 } }, operators: [
+        { ...operator, id: 'driver', hasProviderActivity: true, summary: { completedTrips: 12 } },
+        { ...operator, id: 'new' }, { ...operator, id: 'unlinked', roster: { linked: false, status: 'private' } },
+        { ...operator, id: 'former', currentAssignment: false, providerId: other.id },
+        { ...operator, id: 'related', activityOnly: true },
+      ], period };
+    },
     statement: async () => { if (failSource) throw new Error('private source secret'); return data(provider, cents); } };
   const app = createApp({ database, sessionSecret: 'fixture-statement-session-secret-very-long', divisionDirectory: { listDivisions: async () => [division, { ...division, id: '000000000000000000000099', code: 'DIV_99' }] }, warehouse, now: () => now });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -308,7 +319,11 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   const performance = await get('/api/provider/performance', providerHeaders);
   assert.equal(performance.status, 200);
   const report = await performance.json(); assert.equal(report.provider.summary.completedTrips, 12);
-  assert.equal(report.operators[0].mobile, undefined);
+  assert.deepEqual(report.operators[1], { id: 'new', name: 'Driver', pending: true, warehouseStatus: 'DOT SCREENING', summary: { completedTrips: null } });
+  assert.deepEqual(report.operators.filter(row => row.pending).map(row => row.id), ['new', 'unlinked']);
+  assert.equal(report.operators[2].warehouseStatus, null);
+  assert.ok(report.operators.filter(row => !row.pending).every(row => !Object.hasOwn(row, 'warehouseStatus')));
+  assert.ok(!JSON.stringify(report).includes('private'));
   assert.equal((await get(`/api/provider/performance?profile=${division.id}:${other.id}`, providerHeaders)).status, 404);
   assert.equal((await get('/api/provider/performance?from=2026-01-01&to=2026-01-02', providerHeaders)).status, 400);
   assert.equal((await get('/api/provider/performance', staff)).status, 403);
