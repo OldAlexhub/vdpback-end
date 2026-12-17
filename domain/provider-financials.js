@@ -63,7 +63,14 @@ function weeklyProgress(week, section, providerId) {
   const pending = holiday && (!week.holiday || holiday.reason || !(target > 0));
   const attainment = pending ? null : week.attainment;
   const excluded = holiday && target === 0 && holiday.originalHours > 0;
+  const missingClocks = (section.calculation.tui?.rows || []).filter(row =>
+    row.date >= from && row.date <= to && row.status === 'missing' && row.issueKind === 'pivit_timing_import');
   const progress = { from, to, target, hours, attainment, tier: excluded ? 'No TUI target' : pending ? 'Pending' : week.tier,
+    targetSource: week.commitment?.source,
+    ...(missingClocks.length && !excluded ? { clockCoverage: { missing: missingClocks.length,
+      dates: [...new Set(missingClocks.map(row => row.date))].sort() } } : {}),
+    ...(!pending && !Number.isFinite(attainment) && Number.isFinite(week.availableTuiAttainment)
+      ? { recordedAttainment: week.availableTuiAttainment } : {}),
     ...(holiday ? { holiday: { dates: holiday.dates, originalHours: holiday.originalHours, excludedHours: holiday.excludedHours } } : {}),
   };
   return { ...progress, milestones: excluded ? [] : tierMilestones(progress, section.terms, providerId) };

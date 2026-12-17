@@ -22,7 +22,7 @@ Startup logs each required project, account, calendar, settings and session step
 | Current projected cache | `db/current-source-cache.js`, `db/source-codec.js`, `domain/source-sync.js` |
 | Read-only sources | `db/source-divisions.js`, `db/source-warehouse.js`, SQL/Orion and Compass facades in `db/source-*.js` |
 | Report calculation | `domain/warehouse-service.js`, `domain/warehouse-compute.js`, worker modules |
-| Weekly targets and holidays | `domain/compass-weekly-hours.js`, `domain/contract-hours-amendments.js`, `domain/statement-holidays.js` |
+| Weekly targets and holidays | `domain/compass-weekly-hours.js`, `domain/division13-contract-hours.js`, `domain/contract-hours-amendments.js`, `domain/statement-holidays.js` |
 | Toll evidence | `domain/retained-tolls.js`, source finance/adjustment modules |
 | Accounts and sessions | `auth/`, scoped project account storage |
 | Signing and PDFs | `contracting/`, reviewed document allowlists |
@@ -36,7 +36,7 @@ New native storage uses named collections, indexed scope metadata, one current d
 
 `domain/source-sync.js` schedules reconciliation at 18:00 and 00:00 America/New_York. Its minute timer checks the schedule; it does not reread sources every minute. Division 13 feed roots and their shared dependencies govern manual/scheduled reconciliation. Login, screen reads and normal polling reuse stored results. SQL work has its own bounded lane and CPU-heavy calculation uses a worker.
 
-The Compass Monday comparison uses the dated master route windows and deducts the division's scheduled lunch from each duty. The master and lunch rule in effect at Monday midnight stay fixed through Sunday. Signed terms control the applied target when available, subject to dated Contracting amendments and authorized draft corrections. Holiday recalculation uses saved source inputs and each typed payee's dated schedule, preserving worked hours. The existing manual-sync bridge to Compass remains separate.
+Division 13 provider financials and staff and provider VDPs share a weekly target. Compass supplies the dated master route windows and scheduled lunch per duty at Monday midnight in the division timezone. Those inputs stay fixed through Sunday. Signed hours remain visible for comparison. A dated Contracting amendment overrides Compass, and an authorized draft correction takes precedence for that recipient and week. Holiday recalculation uses saved source inputs and each recipient's dated schedule, preserving worked hours. The existing manual-sync bridge to Compass remains separate.
 
 ## Compatibility retained until migration
 

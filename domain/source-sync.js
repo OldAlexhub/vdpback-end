@@ -56,11 +56,14 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     return { ...saved, ...remember(id, result, packed.jsonBytes ?? packed.records.reduce((sum, row) => sum + Buffer.byteLength(row.json), 0), packed.hash) };
   }
   function refreshFeed(namespace, query, id) {
-    if (!refreshing.has(id)) refreshing.set(id, (async () => {
+    // A restricted rebuild can reuse old weeks. Never let an accounting
+    // verification join it as if all of its dependencies had been checked.
+    const workId = derived.has(namespace) && freshReads.getStore()?.include ? 'scoped:' + id : id;
+    if (!refreshing.has(workId)) refreshing.set(workId, (async () => {
       if (pending.has(id)) await pending.get(id);
       return workFor(namespace)(async () => fetchFeed(namespace, query, id, await store.getFeed(id)));
-    })().finally(() => refreshing.delete(id)));
-    return refreshing.get(id);
+    })().finally(() => refreshing.delete(workId)));
+    return refreshing.get(workId);
   }
   async function track(namespace, query, value) {
     const capture = dependencies.getStore();
@@ -94,7 +97,7 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
       }
       const fresh = freshReads.getStore();
       if (fresh?.failures?.has(id)) throw fresh.failures.get(id);
-      if (fresh && !fresh.checked.has(id)) {
+      if (fresh && !fresh.checked.has(id) && (!fresh.include || fresh.include(namespace, query))) {
         if (!fresh.reads.has(id)) fresh.reads.set(id, (async () => {
           try {
             // Concurrent live views share an actual source check. A saved-data
@@ -248,9 +251,9 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
     // Reuse a synchronized SQL roster only after a live canonical identity read
     // has verified its exact revision/ownership. Other financial reads stay fresh.
     reuse: action => freshReads.run(null, action),
-    async fresh(action) {
+    async fresh(action, { include } = {}) {
       if (freshReads.getStore()) return action();
-      const scope = { reads: new Map(), checked: new Set(), changed: false };
+      const scope = { reads: new Map(), checked: new Set(), changed: false, include };
       try { return await freshReads.run(scope, action); }
       finally { if (scope.changed) { epoch++; onChanged(); } }
     },

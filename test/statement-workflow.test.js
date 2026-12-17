@@ -286,8 +286,16 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   const { database } = await fixture(t);
   let cents = 10000, failSource = false;
   let sourceVersion = 1;
+  let activityChecks = 0;
   const sourceSync = { version: () => sourceVersion, fresh: action => action() };
   const warehouse = { refresh() {}, directory: async () => ({ providers: [provider, other] }),
+    checkProviderActivity: async (divisionId, history, activeCycle) => {
+      assert.equal(divisionId, division.id);
+      assert.equal(history.to, '2026-12-05');
+      assert.equal(activeCycle.id, 'VDP-2026-11-30');
+      activityChecks++;
+      return { checkedAt: now.toISOString() };
+    },
     providerTrips: async (divisionId, providerId, operatorId) => {
       assert.deepEqual([divisionId, providerId, operatorId], [division.id, provider.id, individual.id]);
       return Array.from({ length: 41 }, (_, index) => ({ date: '2026-12-01', reference: 'private-trip-' + index,
@@ -365,6 +373,8 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await get('/api/provider/performance?from=2026-01-01&to=2026-01-02', providerHeaders)).status, 400);
   assert.equal((await get('/api/provider/performance', staff)).status, 403);
   const financials = await (await get('/api/provider/financials', providerHeaders)).json();
+  assert.equal(financials.activity.checkedAt, now.toISOString());
+  const currentChecks = activityChecks;
   assert.equal(financials.cycle.id, 'VDP-2026-11-30');
   assert.equal(financials.through, '2026-12-05');
   assert.equal(financials.pushedAt, null);
@@ -373,6 +383,9 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await get('/api/provider/financials?cycle=VDP-2026-12-14', providerHeaders)).status, 400);
   assert.equal((await get(`/api/provider/financials?profile=${division.id}:${other.id}`, providerHeaders)).status, 404);
   assert.equal((await get(`/api/provider/performance/trips?profile=${division.id}:${other.id}&operator=${individual.id}`, providerHeaders)).status, 404);
+  assert.equal((await get('/api/provider/performance?from=2026-11-01&to=2026-11-29', providerHeaders)).status, 200);
+  assert.equal((await get('/api/provider/financials?cycle=' + cycle.id, providerHeaders)).status, 200);
+  assert.equal(activityChecks, currentChecks);
   assert.equal((await get(base + '/statements/' + saved.id, providerHeaders)).status, 403);
   const reviewResponse = await post(base + '/statement-reviews', { statementId: saved.id, contentHash: saved.contentHash });
   assert.equal(reviewResponse.status, 201); const review = await reviewResponse.json();

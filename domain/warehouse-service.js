@@ -15,6 +15,7 @@ import { hasReportedService } from './statement-activity.js';
 import { weeklyCompassHours } from './compass-weekly-hours.js';
 import { mondayOf } from './division13-contract-hours.js';
 import { plusDays } from './statement-inputs.js';
+import { sourceHash, encodeSourceValue } from '../db/source-codec.js';
 
 export function createWarehouseService({ source, financeSource, identitySource, fuelPrices, retainedTolls, clock = Date.now, compute, sourceSync, reportNamespace = 'reports-v1', sourceVersion = () => 0, isFreshRead = () => false, cacheMs = 30000 }) {
   const cache = new Map();
@@ -95,7 +96,37 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     return { data: { ...history, period, facts, events, providers, operators,
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
+  // One shared, on-demand check for the enabled division. No timers, vendor
+  // recollection, statement saves or full background reconciliation here.
+  let activityCheck;
   const service = {
+    async checkProviderActivity(divisionId, history, cycle) {
+      if (!sourceSync?.fresh || !source.loadPublishedActivity) return null;
+      const key = [divisionId, history.from, history.to, cycle.id].join(':');
+      if (activityCheck?.key === key && (activityCheck.running || clock() - activityCheck.started < 60000)) {
+        return activityCheck.promise;
+      }
+      const last = activityCheck?.key === key ? activityCheck.signature : null;
+      const check = { key, started: clock(), running: true, signature: last };
+      activityCheck = check;
+      const from = cycle.startDate;
+      check.promise = sourceSync.fresh(async () => {
+        const activity = await source.loadPublishedActivity(divisionId, { from, to: history.to });
+        const signature = sourceHash(encodeSourceValue(activity));
+        if (signature !== last) {
+          // Refresh the exact feeds consumed by statement(), then rebuild the
+          // shared snapshot. Completed Compass weeks reuse stored results.
+          await source.loadCalculationInputs(divisionId, { from, to: cycle.endDate });
+          const report = await loadSnapshot({ divisionId, period: history });
+          if (!report) throw new Error('Missing performance snapshot.');
+          service.refresh(divisionId);
+          check.signature = signature;
+        }
+        return { checkedAt: new Date(clock()).toISOString() };
+      }, { include: (namespace, query) => !namespace.startsWith('compass-performance-') || query.period.to >= from })
+        .catch(() => ({ stale: true })).finally(() => { check.running = false; });
+      return check.promise;
+    },
     async compassContractWeek(division, payee, on, directory) {
       const from = mondayOf(on), to = plusDays(from, 6);
       try {
@@ -280,15 +311,26 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       }
       return report;
     },
-    async providerTrips(divisionId, providerId, operatorId, period, historyPeriod) {
-      const { data, history } = await snapshot(divisionId, period, historyPeriod);
+    async providerTrips(divisionId, providerId, operatorId, period, historyPeriod, currentFrom) {
+      const { data, history, entry } = await snapshot(divisionId, period, historyPeriod);
       if (!data?.operators.some(row => row.id === operatorId && (row.providerId === providerId ||
         history.facts.some(fact => fact.providerId === providerId && fact.operatorId === operatorId)))) return null;
       // Scope *before* matching submissions, including when an operator has moved between providers.
       const facts = data.facts.filter(fact => fact.operatorId === operatorId && fact.providerId === providerId);
       if (!facts.length) return [];
-      const scoped = { ...data, facts };
-      return operatorTrips(scoped, operatorId, await source.loadTrips(scoped, operatorId), { includeTiming: false });
+      const load = async rows => {
+        if (!rows.length) return [];
+        const scoped = { ...data, facts: rows };
+        return operatorTrips(scoped, operatorId, await source.loadTrips(scoped, operatorId), { includeTiming: false });
+      };
+      return detail(entry.trips, 'provider:' + [providerId, operatorId, period.from, period.to, currentFrom].join(':'), async () => {
+        if (!currentFrom || !sourceSync?.fresh) return load(facts);
+        const [earlier, current] = await Promise.all([
+          load(facts.filter(row => row.date < currentFrom)),
+          sourceSync.fresh(() => load(facts.filter(row => row.date >= currentFrom))),
+        ]);
+        return [...current, ...earlier];
+      });
     },
     async operator(divisionId, operatorId, period, page = 1, historyPeriod = period, tripReference = null) {
       const { data, entry } = await snapshot(divisionId, period, historyPeriod);

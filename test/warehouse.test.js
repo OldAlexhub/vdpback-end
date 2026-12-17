@@ -423,7 +423,22 @@ test('source facade exposes only projected reads; all performance queries are di
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);
   assert.equal(dated.settings.projection['actualReconciliation.baseline.revenueHours'], 1);
   assert.equal(options.retryWrites, false);
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadSnapshot', 'loadTrips']);
+  const live = createWarehouseSource({ uri: 'fake://never-connect', databaseName: 'source-fixture', createClient: () => client,
+    performanceSource: { load: async (divisionId, range) => {
+      assert.equal(divisionId, ids.division); assert.deepEqual(range, period); return [];
+    } } });
+  await live.loadPublishedActivity(ids.division, period);
+  const [days, duties] = calls.slice(-2);
+  assert.equal(days.collection, 'pivitdays');
+  assert.deepEqual(days.filter.serviceDate, { $gte: period.from, $lte: period.to });
+  assert.deepEqual(days.filter.publishedAt, { $ne: null });
+  assert.deepEqual(Object.keys(days.settings.projection).sort(), ['_id', 'publishedAt', 'serviceDate', 'submission']);
+  assert.equal(duties.collection, 'runcutdays');
+  assert.equal(String(duties.filter.division), ids.division);
+  assert.equal(duties.filter.date.$gte.toISOString().slice(0, 10), period.from);
+  assert.ok(!duties.settings.projection.actualReconciliation);
+  await live.close();
   assert.ok(calls.some((call) => call.collection === 'rostersourcelinks' && call.filter.kind === 'provider' && String(call.filter['profiles.entityId']) === ids.provider));
   for (const call of calls) {
     assert.ok(call.settings.projection);

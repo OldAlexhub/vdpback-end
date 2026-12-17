@@ -191,7 +191,7 @@ test('the source facade exposes reads only and all durable writes go through the
   assert.equal((await reopened.loadProviderLinks('000000000000000000000001'))[0].orionId, 'fixture-registration');
   assert.equal(reads, 1);
   assert.ok(fixture.writes.every(name => name.startsWith('compass_finance_source_')));
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadSnapshot', 'loadTrips']);
   await second.close(); await source.close(); await reopened.close();
 });
 
@@ -353,6 +353,52 @@ test('warehouse reporting reopens the saved calculation without loading source f
   const reopened = createWarehouseService({ source, sourceSync: second, compute: () => { throw new Error('Must reuse the completed calculation'); } });
   assert.deepEqual(await reopened.directory('division', period), original); assert.equal(loads, 1);
   await second.close();
+});
+
+test('open portal checks share published activity, reuse prior weeks and retry stale data without a full sync', async () => {
+  const sync = createSourceSync({ store: await fixtureStore().store });
+  const history = { from: '2026-12-07', to: '2026-12-17' };
+  const cycle = { id: 'VDP-2026-12-14', startDate: '2026-12-14', endDate: '2026-12-27' };
+  const earlier = { from: history.from, to: '2026-12-13' };
+  let clock = 0, trips = 13, priorReads = 0, checks = 0, rebuilds = 0, inputs = 0, fail = false;
+  const performance = sync.reader('compass-performance-v1:test', async ({ period }) => {
+    if (period.from === earlier.from) { priorReads++; return []; }
+    checks++;
+    if (fail) throw new Error('Offline');
+    return [{ id: 'entry', date: history.to, source: 'pivit', providerId: 'p', operatorId: 'op', trips, hasTripData: true }];
+  }, { lane: 'api' });
+  const source = {
+    loadPublishedActivity: (divisionId, period) => performance({ divisionId, period }),
+    loadCalculationInputs: async (id, period) => {
+      assert.deepEqual(period, { from: cycle.startDate, to: cycle.endDate }); inputs++;
+    },
+    async loadSnapshot(divisionId) {
+      rebuilds++;
+      await performance({ divisionId, period: earlier });
+      const current = await performance({ divisionId, period: { from: cycle.startDate, to: history.to } });
+      return { division: { _id: divisionId, type: 'standard', code: 'DIV_13' }, operators: [{ _id: 'op', division: divisionId, provider: 'p' }],
+        providers: [{ _id: 'p', name: 'Provider' }], vehicles: [], entries: [], uberDays: [], issues: [], routes: [], compassPerformance: current };
+    },
+  };
+  const warehouse = createWarehouseService({ source, sourceSync: sync, sourceVersion: sync.version, isFreshRead: sync.isFresh, cacheMs: Infinity, clock: () => clock });
+  const check = () => warehouse.checkProviderActivity('division', history, cycle);
+  const total = async () => (await warehouse.directory('division', history)).providers[0].summary.completedTrips;
+  assert.equal(await total(), 13);
+  trips = 59;
+  await Promise.all([check(), check(), check()]);
+  assert.equal(await total(), 59);
+  assert.deepEqual([checks, priorReads, rebuilds, inputs], [2, 1, 2, 1]);
+  clock += 60000;
+  await check();
+  assert.deepEqual([checks, priorReads, rebuilds, inputs], [3, 1, 2, 1]);
+  clock += 60000; fail = true;
+  assert.equal((await check()).stale, true);
+  assert.equal(await total(), 59);
+  clock += 60000; fail = false; trips = 67;
+  await check();
+  assert.equal(await total(), 67);
+  assert.deepEqual([checks, priorReads, rebuilds, inputs], [5, 1, 3, 2]);
+  await sync.close();
 });
 
 test('slow Compass API reads cannot block reopening saved reports from the project database', async () => {

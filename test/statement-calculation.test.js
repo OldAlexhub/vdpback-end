@@ -219,9 +219,9 @@ test('holiday targets keep all worked hours and trip core while recalculating th
   assert.equal(after.calculation.tripDetails.reduce((sum, trip) => sum + trip.incentiveCents, 0), 338);
 });
 
-test('provider TUI chart follows the weekly holiday share, including before service and after removal', () => {
-  const contracted = term('div13-provider', { scope: 'provider', providerId, contractCore: {
-    weeklyHours: 20, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
+test('provider TUI chart uses Compass Monday hours for holidays, including before service and after removal', () => {
+  const contracted = term('div13-provider', { scope: 'provider', providerId, signedSchedule: { weeklyHours: 30 }, contractCore: {
+    weeklyHours: 30, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON', 'TUE'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
   const inputs = { ...compassHistory(20, { days: ['MON', 'TUE'], start: '08:00' }), ...mileageInput([5, 8, 10]) };
   const worked = fact({ route: '101', completedTrips: 3, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '18:00',
@@ -232,6 +232,8 @@ test('provider TUI chart follows the weekly holiday share, including before serv
     return providerFinancialReport(report, null, providerId, period.to).weekly;
   }
   const normal = chart([]);
+  assert.equal(normal[0].target, 20);
+  assert.equal(normal[0].targetSource, 'compass_master');
   const [adjusted, unchanged] = chart([period.from]);
   assert.deepEqual(adjusted.holiday, { dates: [period.from], originalHours: 20, excludedHours: 10 });
   assert.equal(adjusted.hours, 9);
@@ -242,6 +244,13 @@ test('provider TUI chart follows the weekly holiday share, including before serv
     { minPercent: 98, requiredHours: 9.8, reached: false, remainingMinutes: 48 },
   ]);
   assert.deepEqual(unchanged, normal[1]);
+  const noClocks = { ...worked, id: 'next', dutyId: 'next-duty', date: '2026-11-17',
+    attendance: { ...worked.attendance, actualStartAt: null, actualEndAt: null } };
+  const [partial] = chart([period.from], [worked, noClocks]);
+  assert.deepEqual(partial.clockCoverage, { missing: 1, dates: ['2026-11-17'] });
+  assert.equal(partial.attainment, null);
+  assert.equal(partial.recordedAttainment, .9);
+  assert.ok(partial.milestones.every(row => row.reached === null));
   const [idle] = chart([period.from], []);
   assert.equal(idle.target, 10);
   assert.equal(idle.attainment, null);
@@ -384,7 +393,7 @@ test('independent holiday hours reduce only the operator target and removing hol
 });
 
 test('a recorded hours amendment applies from its exact Monday, overrides Compass, exposes the discrepancy and preserves weekly TUI calculations', () => {
-  const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
+  const contracted = term('div13-provider', { scope: 'provider', signedSchedule: { weeklyHours: 999 }, contractCore: { weeklyHours: 999, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'entered-agreement' };
   const inputs = { ...compassHistory(275), ...mileageInput([5, 8, 10]), hoursAmendments: [] };
@@ -412,7 +421,7 @@ test('a recorded hours amendment applies from its exact Monday, overrides Compas
   assert.deepEqual(original, originalCopy);
 });
 
-test('signed hours and a draft correction stay separate from Compass and from worked hours', () => {
+test('Compass Monday sets the target, signed hours are comparison only and a draft correction preserves actuals', () => {
   const signedSchedule = { weeklyHours: 57.5, effectiveFrom: '2026-10-01', hash: 'reviewed-document' };
   const contracted = term('div13-provider', { scope: 'provider', signedSchedule, contractCore: { weeklyHours: 57.5, timezone: 'America/Chicago',
     routes: [{ route: '101', days: ['MON'], start: '08:00', end: '18:00' }] } });
@@ -421,15 +430,28 @@ test('signed hours and a draft correction stay separate from Compass and from wo
     actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
   const inputs = compassHistory(60);
   const original = calculate([day], [contracted], inputs, 'standard', null, 'DIV_13');
-  assert.equal(original.weekly[0].contractedHours, 57.5);
+  assert.equal(original.weekly[0].contractedHours, 60);
+  assert.equal(original.weekly[0].attainment, 9 / 60);
+  assert.equal(original.weekly[0].commitment.source, 'compass_master');
+  assert.equal(original.weekly[0].commitment.compassComparison.differenceBasis, 'signed');
   assert.equal(original.weekly[0].commitment.compassComparison.hours, 60);
   const reported = original.calculation.gaps.find(row => row.code === 'compass_hours_discrepancy');
   assert.deepEqual([reported.severity, reported.records[0].signedHours, reported.records[0].differenceHours], ['warning', 57.5, -2.5]);
+  assert.equal(reported.records[0].contractedHours, 60);
+  const missing = calculate([day], [contracted], { ...inputs, revisions: [] }, 'standard', null, 'DIV_13');
+  assert.equal(missing.weekly[0].contractedHours, null);
+  assert.equal(missing.weekly[0].attainment, null);
+  assert.ok(missing.calculation.gaps.some(row => row.code === 'compass_contract_hours'));
   const correction = { id: 'adjusted', weekFrom: period.from, hours: 55, reason: 'Verified correction' };
   const adjusted = calculate([day], [contracted], { ...inputs, statementHoursCorrections: [correction] }, 'standard', null, 'DIV_13');
   assert.equal(adjusted.weekly[0].contractedHours, 55);
   assert.equal(adjusted.weekly[0].commitment.signedSchedule.weeklyHours, 57.5);
   assert.equal(adjusted.weekly[0].commitment.compassComparison.hours, 60);
+  assert.equal(adjusted.weekly[0].commitment.compassComparison.differenceBasis, 'applied');
+  assert.equal(adjusted.weekly[0].commitment.compassComparison.differenceHours, -5);
+  const cleared = calculate([day], [contracted], { ...inputs, statementHoursCorrections: [{ ...correction, id: 'restored', hours: null }] }, 'standard', null, 'DIV_13');
+  assert.equal(cleared.weekly[0].contractedHours, 60);
+  assert.equal(cleared.weekly[0].commitment.source, 'compass_master');
   assert.equal(adjusted.weekly[0].tui.hours, original.weekly[0].tui.hours);
   assert.equal(adjusted.summary.completedTrips, original.summary.completedTrips);
 });

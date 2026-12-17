@@ -30,7 +30,9 @@ For each Monday, use the latest master revision whose `effectiveAt` (or `recorde
 
 Sum the recurring route windows after subtracting the division's scheduled lunch per duty. Use the dated break rule in effect on Monday from the read-only Compass threshold history. Include overnight windows and weekday overrides, and exclude inactive, off and standby assignments. Revenue ratios do not apply. Independent operators receive only their own canonical assignments under their dated group providers. Missing or conflicting ownership, windows or lunch rules leave the comparison pending.
 
-A dated Finance hours amendment wins. The statement records the original Compass hours, amendment and reason, difference, Monday cutoff, and master revision evidence. A mismatch or missing comparison is visible in the statement and queue; the override remains effective. Selected holidays reduce the target by the dated schedule's daily share without removing worked hours, trips or core earnings.
+Provider financials and new or recalculated VDPs use these Compass Monday hours as the weekly target. A dated Finance hours amendment overrides the baseline. An authorized correction for a single draft recipient and week takes precedence over both. Without either override, missing Monday hours leave the target unresolved. Signed Schedule A hours remain a reference, and the signed rates and incentive terms still apply.
+
+Statements retain the signed, Compass and applied hours, Monday cutoff, revision evidence and any recorded override. Differences appear in the statement and accounting queue for review. Selected holidays reduce the applied target by the dated schedule's daily share without removing worked hours, trips or core earnings. Released and approved statements keep their original calculations.
 
 Read-only Compass verification on December 15 found these gross master windows for Melinio:
 

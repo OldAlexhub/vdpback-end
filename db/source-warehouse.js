@@ -86,6 +86,20 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     return [...records.values()];
   }
   return Object.freeze({
+    // Only the open cycle, using the same weekly Compass feeds as the
+    // reporting snapshot. Check dated ledger and schedule revisions too.
+    async loadPublishedActivity(divisionId, period) {
+      if (!performanceSource) throw new Error('Compass performance is unavailable.');
+      const division = objectId(divisionId);
+      const [performance, ledgers, duties] = await Promise.all([
+        performanceSource.load(divisionId, period),
+        read('pivitdays', { division, serviceDate: { $gte: period.from, $lte: period.to }, publishedAt: { $ne: null } },
+          fields('serviceDate publishedAt submission'), 31),
+        read('runcutdays', { division, date: { $gte: new Date(period.from), $lt: new Date(Date.parse(period.to) + 86400000) } },
+          fields('date updatedAt startTime endTime status disposition')),
+      ]);
+      return { performance, ledgers, duties };
+    },
     async loadInvoiceInputs(divisionId, period) {
       // Dedicated Pivit projection for customer invoices. No fares are inferred
       // from trip costs, and no passenger identities or addresses are read.

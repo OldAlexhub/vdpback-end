@@ -43,8 +43,8 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
       await action(request, response, links);
     } catch (error) { response.status(error instanceof StatementError ? error.status : 503).json({ message: error instanceof StatementError ? error.message : 'Your VDP workspace is temporarily unavailable. Please try again.' }); }
   };
-  // A poll checks the current profile and source version first. No provider
-  // request triggers a forced source sync, approval, or VDP generation.
+  // Check access before checking published activity. Reporting requests never
+  // trigger vendor collection, approval or VDP generation.
   const reporting = handler => async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     try {
@@ -63,11 +63,25 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     if (!selected) throw new StatementError('This performance profile is not available.', 404);
     const division = divisions.find(row => row.id === selected.divisionId);
     const history = reportingPeriod({}, now(), division.serviceType);
-    const refreshedAt = links.find(link => link.providerId === selected.providerId && link.divisionId === selected.divisionId).refreshedAt;
+    const link = links.find(link => link.providerId === selected.providerId && link.divisionId === selected.divisionId);
+    const header = { profiles, profile: selected.key, refreshedAt: link.refreshedAt,
+      division: { name: division.name, code: division.code, serviceType: division.serviceType, timezone: division.timezone } };
+    async function checkActivity(period) {
+      if (division.code !== 'DIV_13' || !warehouse.checkProviderActivity) return;
+      const cycle = generatePayCycles(Number(history.to.slice(0, 4))).find(row => row.startDate <= history.to && history.to <= row.endDate);
+      if (!cycle || period.to < cycle.startDate) return;
+      header.activity = await warehouse.checkProviderActivity(division.id, history, cycle);
+      if (!header.activity) return;
+      const current = await warehouse.directory(division.id, history);
+      const provider = current?.providers.find(row => row.id === selected.providerId);
+      if (!provider || isIndependentGroup(provider.name, division.code)) throw new StatementError('This profile is unavailable.', 404);
+      selected.name = provider.name;
+      header.refreshedAt = current.refreshedAt;
+      return cycle.startDate;
+    }
     const version = parts => createHash('sha256').update(JSON.stringify([instance, selected.key, history.to,
-      sourceSync?.version?.(), refreshedAt, profiles, ...parts])).digest('hex');
-    return { links, division, history, version, ...selected, header: { profiles, profile: selected.key, refreshedAt,
-      division: { name: division.name, code: division.code, serviceType: division.serviceType, timezone: division.timezone } } };
+      sourceSync?.version?.(), header.refreshedAt, profiles, ...parts])).digest('hex');
+    return { links, division, history, version, checkActivity, ...selected, header };
   }
   function dates(query, division) {
     try { return reportingPeriod(query, now(), division.serviceType); }
@@ -76,8 +90,9 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
   app.get('/api/provider/performance', reporting(async (req, res, context) => {
     const { divisionId, providerId, division, history, version, header } = context;
     const period = dates(req.query, division);
+    await context.checkActivity(period);
     const token = version(['performance', period]);
-    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token });
+    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token, activity: header.activity });
     const report = await warehouse.provider(divisionId, providerId, period, history, { analytics: true });
     if (!report) throw new StatementError('This performance profile is not available.', 404);
     res.json({ ...header, period, range: history, version: token, daily: report.daily || [], standards: report.standards || {},
@@ -97,14 +112,15 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     if (typeof operator !== 'string' || !/^[a-f\d]{24}$/.test(operator) || typeof page !== 'string' || !/^[1-9]\d{0,3}$/.test(page)) {
       throw new StatementError('Choose an operator and a valid page.');
     }
+    const currentFrom = await context.checkActivity(period);
     const token = version(['trips', operator, period, page]);
-    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token });
-    const trips = await warehouse.providerTrips(divisionId, providerId, operator, period, history);
+    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token, activity: context.header.activity });
+    const trips = await warehouse.providerTrips(divisionId, providerId, operator, period, history, currentFrom);
     if (!trips) throw new StatementError('Operator unavailable for this profile.', 404);
     const size = 40, pages = Math.max(1, Math.ceil(trips.length / size)), current = Math.min(Number(page), pages);
     const numbered = statementTripDetails(trips.map(row => ({ ...row, sourceId: row.reference }))).reverse();
     const localClock = value => typeof value === 'string' && /^\d{1,2}:\d\d(:\d\d)?(\s?[ap]m)?$/i.test(value) ? value : null;
-    res.json({ version: token, total: trips.length, pages, page: current,
+    res.json({ version: token, activity: context.header.activity, total: trips.length, pages, page: current,
       trips: numbered.slice((current - 1) * size, current * size).map(row => ({
         date: row.date, route: row.route, reference: row.shortId, status: row.status, miles: row.miles,
         requestedAt: row.requestedPickupAt, scheduledAt: row.scheduledPickupAt, pickupAt: row.actualPickupAt, dropoffAt: row.actualDropoffAt,
@@ -123,10 +139,11 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     cycles.reverse();
     const cycle = req.query.cycle === undefined ? cycles[0] : cycles.find(row => row.id === req.query.cycle);
     if (!cycle) throw new StatementError('Choose an available financial cycle.');
+    await context.checkActivity({ to: cycle.endDate });
     const inputs = await database.providerFinanceInputs(divisionId, providerId, cycle.id);
     const token = version(['financials', cycle.id, inputs.releaseId, inputs.revisions.map(row => row.id),
       inputs.holiday?.id, inputs.corrections.map(row => row.id)]);
-    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token });
+    if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token, activity: header.activity });
     const current = await calculateProviderFinancials({ warehouse, division, providerId, cycle, history, inputs });
     const pushed = inputs.releaseId ? await database.releasedStatement(inputs.releaseId, links) : null;
     if (pushed && (pushed.superseded || pushed.release.id !== inputs.releaseId || pushed.cycle.id !== cycle.id

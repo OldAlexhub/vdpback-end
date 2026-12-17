@@ -58,7 +58,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
           assignmentId: reviewed.runCutId, masterRevisions: related.revisions };
         compass.days = days;
         compass.masterRevisions = related.revisions;
-        compass.reason = `Compass still lists this assignment under ${related.providers.join(', ')} for ${related.name} at the Monday cutoff. The signed Schedule A applies to ${payee.name} from the dated handover.`;
+        compass.reason = `Compass still lists this assignment under ${related.providers.join(', ')} for ${related.name} at the Monday cutoff. The verified handover links these Monday hours to ${payee.name}.`;
       } else compass.reason = `${related.name} is the only reported operator. The Compass Monday master assigns ${related.hours} hours to that operator under ${related.providers.join(', ')}, while Compass performance lists the service under ${payee.name}.`;
     }
     return division13WeekTarget({ signed, amendment,
@@ -107,13 +107,13 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
     const sourceTarget = weeklyTargets[index];
     const comparison = sourceTarget?.compassComparison;
-    if (useCompassHours && (sourceTarget?.source !== 'compass_master' || comparison?.relatedOperator) && comparison
+    if (useCompassHours && (sourceTarget.signedSchedule || sourceTarget.source !== 'compass_master' || comparison?.relatedOperator) && comparison
       && (comparison.status !== 'matching' || comparison.relatedOperator) && facts.some(row => row.date >= week.from && row.date <= week.to)) {
       const applied = sourceTarget.hours, master = comparison.hours;
       const lunch = comparison.breakRule ? ` after ${comparison.breakRule.minutes} min scheduled lunch per duty` : '';
       const reason = comparison.status === 'different'
-        ? `${sourceTarget.basis}: ${applied} hours. Compass Monday ${comparison.linkedAssignment ? 'linked operator assignment' : 'assignment'}: ${master} hours${lunch}. Difference: ${comparison.differenceHours} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
-        : (comparison.reason || 'Signed contracted hours are unavailable for comparison with Compass.')
+        ? `Compass Monday hours total ${master}${lunch}. ${comparison.differenceBasis === 'signed' ? 'Signed Schedule A hours' : 'Applied hours'} minus Compass hours equal ${comparison.differenceHours}. Applied target before holidays is ${applied} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
+        : (comparison.reason || 'Compass Monday hours are unavailable for comparison.')
           + (Number.isFinite(comparison.relatedOperator?.signedHours) ? ` That operator’s signed Schedule A states ${comparison.relatedOperator.signedHours} hours.` : '');
       gap('compass_hours_discrepancy', 'Contracted hours need reconciliation with Compass.', 'Compare the dated signed terms and any hours amendment with the Compass master. Correct the draft’s contracted hours if needed.', 1,
         [record(week, { field: 'Contracted hours comparison', reason, signedHours: sourceTarget.signedSchedule?.weeklyHours,
@@ -129,7 +129,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (holiday?.reason) gap('holiday_target', holiday.reason, 'Review the holiday dates and the dated contracted schedule.', 1, [record(week, { field: 'Holiday target', reason: holiday.reason })]);
     if (weekTui && useSourceHours && (sourceTarget.reason || sourceTarget.hours === 0)) {
       const reason = sourceTarget.reason || 'The contracted hours target is zero for this week; a positive TUI target is not established.';
-      gap(useCompassHours ? 'compass_contract_hours' : 'orion_contract_hours', reason, useCompassHours ? 'Check the signed Schedule A and its execution date, or record a contracted-hours correction for this draft.' : 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
+      gap(useCompassHours ? 'compass_contract_hours' : 'orion_contract_hours', reason, useCompassHours ? 'Check the Compass Monday assignment and dated lunch rule, or record a contracted-hours correction for this draft.' : 'Review the dated provider hours in Contracting > Profile setup. Record any hours amendment with its effective Monday.', 1,
         [record(week, { field: 'Contracted weekly hours', hours: sourceTarget.hours, reason })]);
     }
     if (contractCore?.reason) gap('contract_core', contractCore.reason, useSourceHours
@@ -317,7 +317,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : [...gaps.values()].some(row => row.severity !== 'warning') ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: useCompassHours ? 16 : 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : [...gaps.values()].some(row => row.severity !== 'warning') ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,
