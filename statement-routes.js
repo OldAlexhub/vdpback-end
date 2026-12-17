@@ -286,5 +286,5 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (statement.contentHash !== request.body.previewToken) throw new StatementError('Source activity or terms changed. Refresh the preview before saving.', 409);
     response.status(201).json(await database.saveStatement(statement, request.session.user, now()));
   }));
-  registerProviderStatementRoutes(app, { database, divisionDirectory, warehouse, now });
+  registerProviderStatementRoutes(app, { database, divisionDirectory, warehouse, sourceSync, now });
 }

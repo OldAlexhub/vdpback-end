@@ -155,7 +155,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     },
     async loadSnapshot(divisionId, period) {
       const division = objectId(divisionId);
-      const divisions = await read('divisions', { _id: division }, fields('name code type timezone active pickupWindowMinutes sparePickupOtpPopulation'), 1);
+      const divisions = await read('divisions', { _id: division }, fields('name code type timezone active pickupWindowMinutes sparePickupOtpPopulation lateToFirstGraceMinutes lateDeployGraceMinutes'), 1);
       if (!divisions.length) return null;
       const dateRange = { $gte: period.from, $lte: period.to };
       const compassPerformance = performanceSource && divisions[0].type !== 'uber' ? await performanceSource.load(divisionId, period) : null;

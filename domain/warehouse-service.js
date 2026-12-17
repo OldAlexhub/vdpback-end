@@ -244,7 +244,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const { providers, operators, vehicles, payees, providerHandovers, refreshedAt, unassignedRecords } = data;
       return { divisionId, period, providers, operators, vehicles, payees, providerHandovers, refreshedAt, unassignedRecords };
     },
-    async provider(divisionId, providerId, period, historyPeriod = period) {
+    async provider(divisionId, providerId, period, historyPeriod = period, { analytics = false } = {}) {
       const { data, history } = await snapshot(divisionId, period, historyPeriod);
       const provider = data?.providers.find((record) => record.id === providerId);
       if (!provider) return null;
@@ -261,7 +261,34 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         ...operator, currentAssignment: operator.providerId === providerId, hasProviderActivity: activity.get(operator.id) === true,
         summary: summarizePerformance(facts.filter((fact) => fact.operatorId === operator.id), events.filter((event) => event.operatorId === operator.id)),
       }));
-      return { divisionId, period, provider, operators, unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length, refreshedAt: data.refreshedAt };
+      const report = { divisionId, period, provider, operators, unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length, refreshedAt: data.refreshedAt };
+      if (analytics) {
+        const days = new Map();
+        for (const [kind, records] of [['facts', facts], ['events', events]]) for (const record of records) {
+          if (!days.has(record.date)) days.set(record.date, { facts: [], events: [] });
+          days.get(record.date)[kind].push(record);
+        }
+        report.daily = [...days.keys()].sort().map(date => {
+          const day = days.get(date), summary = summarizePerformance(day.facts, day.events);
+          return { date, completedTrips: summary.completedTrips, revenueHours: summary.revenueHours,
+            otpPct: summary.otpPct, otpOnTime: summary.otpOnTime, otpEligible: summary.otpEligible,
+            otpEstimated: summary.otpEstimated, otpPartial: !summary.otpCoverage.complete,
+            lateToFirst: summary.lateToFirst, lateDeploy: summary.lateDeploy, closures: summary.closures };
+        });
+        const { pickupWindowMinutes, sparePickupOtpPopulation, lateToFirstGraceMinutes, lateDeployGraceMinutes } = data.division;
+        report.standards = { pickupWindowMinutes, sparePickupOtpPopulation, lateToFirstGraceMinutes, lateDeployGraceMinutes };
+      }
+      return report;
+    },
+    async providerTrips(divisionId, providerId, operatorId, period, historyPeriod) {
+      const { data, history } = await snapshot(divisionId, period, historyPeriod);
+      if (!data?.operators.some(row => row.id === operatorId && (row.providerId === providerId ||
+        history.facts.some(fact => fact.providerId === providerId && fact.operatorId === operatorId)))) return null;
+      // Scope *before* matching submissions, including when an operator has moved between providers.
+      const facts = data.facts.filter(fact => fact.operatorId === operatorId && fact.providerId === providerId);
+      if (!facts.length) return [];
+      const scoped = { ...data, facts };
+      return operatorTrips(scoped, operatorId, await source.loadTrips(scoped, operatorId), { includeTiming: false });
     },
     async operator(divisionId, operatorId, period, page = 1, historyPeriod = period, tripReference = null) {
       const { data, entry } = await snapshot(divisionId, period, historyPeriod);

@@ -331,6 +331,30 @@ test('provider operator activity uses full scoped history and keeps linked wareh
   assert.equal((await report()).operators.find(row => row.id === ids.operator2).hasProviderActivity, true, 'retain partial service');
 });
 
+test('provider analytics use published Compass totals and restrict trip detail to the dated owner', async () => {
+  const raw = rawFixture();
+  Object.assign(raw.division, { code: 'DIV_13', lateDeployGraceMinutes: 7, pickupWindowMinutes: 18 });
+  raw.compassPerformance = [ids.provider, ids.provider2].map((providerId, index) => ({
+    id: ids.entry, componentKey: 'record' + index, date: period.from, providerId, operatorId: ids.operator, source: 'pivit',
+    trips: 3, hasTripData: true, otpOnTimeCount: 2, otpEligibleCount: 3, revenueHours: 2,
+  }));
+  const entries = [{ _id: ids.entry, division: ids.division, date: period.from, source: 'pivit',
+    components: [0, 1].map(i => ({ sourceRecordKey: 'record' + i, sourceFields: { tripRecords: [{ sourceTripId: 'trip-' + i, tripStatus: 'performed' }] } })) }];
+  const service = createWarehouseService({ source: { loadSnapshot: async () => raw, loadTrips: async scoped => {
+    assert.deepEqual(scoped.facts.map(fact => fact.providerId), [ids.provider]);
+    return { pivitEntries: entries };
+  } } });
+  const report = await service.provider(ids.division, ids.provider, period, period, { analytics: true });
+  assert.equal(report.daily[0].otpPct, 2 / 3);
+  assert.equal(report.daily[0].completedTrips, 3);
+  assert.equal(report.standards.pickupWindowMinutes, 18);
+  assert.equal(report.standards.lateDeployGraceMinutes, 7);
+  const trips = await service.providerTrips(ids.division, ids.provider, ids.operator, period, period);
+  assert.deepEqual(trips.map(row => row.reference), ['trip-0']);
+  assert.equal(trips[0].timing, undefined);
+  assert.equal(await service.providerTrips(ids.division, ids.provider, ids.operator2, period, period), null);
+});
+
 test('zero-trip duties and issue logs alone do not activate assets; confirmed trip evidence does', () => {
   const raw = rawFixture();
   raw.entries[0].components[0].completedTrips = 0;

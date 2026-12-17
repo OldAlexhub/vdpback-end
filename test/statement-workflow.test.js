@@ -41,6 +41,23 @@ async function reviewed(database, draft = statement()) {
   return { saved, entry: { statementId: saved.id, reviewId: review.id } };
 }
 
+test('provider financial polling follows accounting push, recall and replacement without reviving superseded releases', async t => {
+  const { database } = await fixture(t);
+  const inputs = async () => (await database.providerFinanceInputs(division.id, provider.id, cycle.id)).releaseId;
+  const first = await reviewed(database);
+  assert.equal(await inputs(), null);
+  const [release] = await database.releaseStatements(division.id, [first.entry], actor, now);
+  assert.equal(await inputs(), release.id);
+  assert.equal((await database.providerFinanceInputs(division.id, other.id, cycle.id)).releaseId, null);
+  assert.equal((await database.providerFinanceInputs(division.id, provider.id, 'VDP-2026-11-30')).releaseId, null);
+  const second = await reviewed(database, statement(provider, 22222));
+  assert.equal(await inputs(), release.id);
+  const [replacement] = await database.releaseStatements(division.id, [second.entry], actor, now);
+  assert.equal(await inputs(), replacement.id);
+  await database.recallStatement(division.id, replacement.id, actor, now);
+  assert.equal(await inputs(), null);
+});
+
 test('contracted-hours corrections are audited, reject stale drafts, and cannot edit a released VDP', async t => {
   const { database } = await fixture(t);
   const make = week => buildStatement({ division, cycle, terms: [], data: { ...data(), weekly: [week] } });
@@ -268,7 +285,14 @@ test('provider approval is explicit, foreign providers cannot see or change rele
 test('HTTP workflow recalculates before review/release, blocks stale amounts, isolates provider access and recovers from source failure', async t => {
   const { database } = await fixture(t);
   let cents = 10000, failSource = false;
+  let sourceVersion = 1;
+  const sourceSync = { version: () => sourceVersion, fresh: action => action() };
   const warehouse = { refresh() {}, directory: async () => ({ providers: [provider, other] }),
+    providerTrips: async (divisionId, providerId, operatorId) => {
+      assert.deepEqual([divisionId, providerId, operatorId], [division.id, provider.id, individual.id]);
+      return Array.from({ length: 41 }, (_, index) => ({ date: '2026-12-01', reference: 'private-trip-' + index,
+        status: 'performed', route: '301', miles: 2, scheduledPickupTime: '09:30', actualPickupTime: 'private', source: 'private' }));
+    },
     provider: async (divisionId, providerId, period, history) => {
       assert.equal(divisionId, division.id); assert.equal(providerId, provider.id);
       assert.equal(history.from, '2026-10-01');
@@ -281,8 +305,12 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
         { ...operator, id: 'related', activityOnly: true },
       ], period };
     },
-    statement: async () => { if (failSource) throw new Error('private source secret'); return data(provider, cents); } };
-  const app = createApp({ database, sessionSecret: 'fixture-statement-session-secret-very-long', divisionDirectory: { listDivisions: async () => [division, { ...division, id: '000000000000000000000099', code: 'DIV_99' }] }, warehouse, now: () => now });
+    statement: async (divisionId, providerId, period) => {
+      if (failSource) throw new Error('private source secret');
+      return { ...data(provider, cents), adjustments: [{ id: 'private-toll', date: period.from, type: 'Toll',
+        treatment: 'expense', amountCents: 265, operatorId: individual.id }] };
+    } };
+  const app = createApp({ database, sourceSync, sessionSecret: 'fixture-statement-session-secret-very-long', divisionDirectory: { listDivisions: async () => [division, { ...division, id: '000000000000000000000099', code: 'DIV_99' }] }, warehouse, now: () => now });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`, base = `/api/staff/divisions/${division.id}`;
@@ -319,6 +347,15 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   const performance = await get('/api/provider/performance', providerHeaders);
   assert.equal(performance.status, 200);
   const report = await performance.json(); assert.equal(report.provider.summary.completedTrips, 12);
+  const poll = '/api/provider/performance?version=' + report.version;
+  assert.equal((await (await get(poll, providerHeaders)).json()).unchanged, true);
+  sourceVersion++;
+  assert.notEqual((await (await get(poll, providerHeaders)).json()).version, report.version);
+  const trips = await (await get('/api/provider/performance/trips?operator=' + individual.id + '&page=2', providerHeaders)).json();
+  assert.equal(trips.trips.length, 1);
+  assert.equal(trips.trips[0].scheduledTime, '09:30');
+  assert.match(trips.trips[0].reference, /^\d{5}$/);
+  assert.ok(!JSON.stringify(trips).includes('private'));
   assert.deepEqual(report.operators[1], { id: 'new', name: 'Driver', pending: true, warehouseStatus: 'DOT SCREENING', summary: { completedTrips: null } });
   assert.deepEqual(report.operators.filter(row => row.pending).map(row => row.id), ['new', 'unlinked']);
   assert.equal(report.operators[2].warehouseStatus, null);
@@ -327,6 +364,15 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await get(`/api/provider/performance?profile=${division.id}:${other.id}`, providerHeaders)).status, 404);
   assert.equal((await get('/api/provider/performance?from=2026-01-01&to=2026-01-02', providerHeaders)).status, 400);
   assert.equal((await get('/api/provider/performance', staff)).status, 403);
+  const financials = await (await get('/api/provider/financials', providerHeaders)).json();
+  assert.equal(financials.cycle.id, 'VDP-2026-11-30');
+  assert.equal(financials.through, '2026-12-05');
+  assert.equal(financials.pushedAt, null);
+  assert.equal(financials.terms, undefined);
+  assert.equal((await get('/api/provider/financials', staff)).status, 403);
+  assert.equal((await get('/api/provider/financials?cycle=VDP-2026-12-14', providerHeaders)).status, 400);
+  assert.equal((await get(`/api/provider/financials?profile=${division.id}:${other.id}`, providerHeaders)).status, 404);
+  assert.equal((await get(`/api/provider/performance/trips?profile=${division.id}:${other.id}&operator=${individual.id}`, providerHeaders)).status, 404);
   assert.equal((await get(base + '/statements/' + saved.id, providerHeaders)).status, 403);
   const reviewResponse = await post(base + '/statement-reviews', { statementId: saved.id, contentHash: saved.contentHash });
   assert.equal(reviewResponse.status, 201); const review = await reviewResponse.json();
@@ -336,15 +382,33 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await database.getStatement(division.id, saved.id)).calculation.knownSubtotalCents, 12000);
   const current = (await database.statementQueue(division.id, cycle.id))[0];
   const nextReview = await (await post(base + '/statement-reviews', { statementId: current.id, contentHash: current.contentHash })).json();
+  const viewFinancials = async () => {
+    const response = await get('/api/provider/financials?cycle=' + cycle.id, providerHeaders);
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    assert.equal(report.rows.length, 1);
+    assert.equal(report.rows[0].amountCents, 265);
+    assert.ok(!JSON.stringify(report).includes('private-toll'));
+    return report;
+  };
+  const beforePush = await viewFinancials();
+  assert.equal(beforePush.rows[0].finalized, false);
+  const pollFinancials = async () => (await get('/api/provider/financials?cycle=' + cycle.id + '&version=' + beforePush.version, providerHeaders)).json();
+  assert.equal((await pollFinancials()).unchanged, true);
   failSource = true;
   const failed = await post(base + '/statement-releases', { entries: [{ statementId: current.id, reviewId: nextReview.id }] });
   assert.equal(failed.status, 503); assert.ok(!(await failed.text()).includes('secret'));
   failSource = false;
   const pushed = await post(base + '/statement-releases', { entries: [{ statementId: current.id, reviewId: nextReview.id }] });
   assert.equal(pushed.status, 201); const released = (await pushed.json()).releases[0];
+  const afterPush = await viewFinancials();
+  assert.equal(afterPush.rows[0].finalized, true);
+  assert.equal((await pollFinancials()).rows[0].finalized, true);
+  assert.notEqual(afterPush.version, beforePush.version);
   assert.equal((await get('/api/provider/statements/' + released.id, providerHeaders)).status, 200);
   assert.equal((await post('/api/provider/statements/' + released.id + '/approve', {}, staff)).status, 403);
   assert.equal((await post('/api/provider/statements/' + released.id + '/approve', {}, providerHeaders)).status, 200);
+  assert.equal((await viewFinancials()).rows[0].finalized, true);
   const questionResponse = await post('/api/provider/statements/' + released.id + '/questions', { aspect: 'Service', subject: 'Trip count', message: 'Please explain the trips.' }, providerHeaders);
   assert.equal(questionResponse.status, 201); const question = await questionResponse.json();
   assert.equal((await post(base + '/statement-questions/' + question.id + '/replies', { expectedVersion: 1, message: 'The source reported one completed trip.' })).status, 201);

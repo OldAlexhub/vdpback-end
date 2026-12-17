@@ -338,7 +338,7 @@ export function pickupTiming(trip, division) {
   return compassPickupOutcome(trip, division).status;
 }
 
-export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEntries = [] }) {
+export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEntries = [] }, { includeTiming = true } = {}) {
   const facts = snapshot.facts.filter((fact) => fact.operatorId === operatorId);
   const trips = new Map();
   const addTrips = (records, fact, rowKey) => records.forEach((trip, index) => {
@@ -349,7 +349,7 @@ export function operatorTrips(snapshot, operatorId, { submissions = [], pivitEnt
       requestedPickupAt: instant(trip.requestedPickupAt), scheduledPickupAt: instant(trip.scheduledPickupAt), actualPickupAt: instant(trip.actualPickupAt), actualDropoffAt: instant(trip.actualDropoffAt),
       scheduledPickupTime: trip.scheduledPickupTime || null, actualPickupTime: trip.actualPickupTime || null, actualDropoffTime: trip.actualDropoffTime || null,
       pickupVarianceMinutes: Number.isFinite(trip.pickupVarianceMinutes) ? trip.pickupVarianceMinutes : null,
-      timing: pickupTiming(trip, snapshot.division), otpIncluded: compassOtpIncluded(trip, snapshot.division),
+      ...(includeTiming ? { timing: pickupTiming(trip, snapshot.division), otpIncluded: compassOtpIncluded(trip, snapshot.division) } : {}),
       miles: number(trip.googleCalculatedMileage),
     });
   });

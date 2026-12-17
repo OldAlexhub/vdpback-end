@@ -129,6 +129,24 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
       const data = await read(['statementHolidayCalculations']);
       return structuredClone(currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId));
     },
+    // Poll the applicable settings and delivery head without reading any draft bodies.
+    async providerFinanceInputs(divisionId, providerId, cycleId) {
+      const data = await read(['calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations',
+        'statementHoursCorrections', 'statementReleases', 'statementRecalls']);
+      const stream = [divisionId, 'provider', providerId, cycleId].join(':');
+      const latest = data.statementReleases?.filter(row => row.stream === stream).at(-1);
+      const pushed = latest && latest.providerId === providerId && latest.divisionId === divisionId
+        && !data.statementRecalls?.some(row => row.releaseId === latest.id);
+      return {
+        library: retainReviewedUberStandards(data.calculationLibrary || initialCalculationLibrary()),
+        revisions: (data.calculationRevisions || []).filter(row => row.divisionId === divisionId && !row.operatorId
+          && (!row.providerId || row.providerId === providerId)),
+        holiday: currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId),
+        corrections: (data.statementHoursCorrections || []).filter(row => row.divisionId === divisionId
+          && row.payeeType === 'provider' && row.payeeId === providerId && row.cycleId === cycleId),
+        releaseId: pushed ? latest.id : null,
+      };
+    },
     async saveStatementHolidays(division, cycle, input, actor, now) {
       let saved;
       await updateData(current => {
