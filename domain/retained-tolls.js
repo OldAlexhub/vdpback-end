@@ -15,12 +15,31 @@ export function statementTollEvidence(statements) {
 
 export function retainHistoricalTolls(snapshot, raw, evidence = []) {
   if (snapshot.division.code !== 'DIV_13') return raw;
+  // Re-submit verified Accounting CSV rows to the same vehicle matcher on
+  // every calculation. The SQL request includes their transaction numbers,
+  // so even corrections that moved out of this cycle supersede the CSV.
+  const current = new Set([...(raw.tolls || []), ...(raw.sunpassTransactions || [])].map(row => String(row.transaction_number || '').trim().toUpperCase()));
+  const supplements = [];
+  for (const row of evidence) {
+    const record = row.sourceEvidence?.[0], file = record?.accountingExport;
+    if (!file || file.divisionId !== String(snapshot.division._id || snapshot.division.id)
+      || file.from !== snapshot.period.from || file.to !== snapshot.period.to
+      || !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isInteger(file.line) || file.line < 2
+      || !record.transactionNumber || record.transactionNumber !== row.reference || record.transactionDate !== row.date
+      || row.date < snapshot.period.from || row.date > snapshot.period.to || current.has(String(row.reference).trim().toUpperCase())) continue;
+    supplements.push({ transaction_number: row.reference, date: row.date, transaction_time: record.transactionTime,
+      posted_date: record.postedDate, transponder_license_plate: record.transponder, amount: record.reportedAmount,
+      accountingExport: file, ingested_at: file.recordedAt });
+  }
+  if (supplements.length) {
+    raw = { ...raw, sunpassTransactions: [...(raw.sunpassTransactions || []), ...supplements] };
+    for (const row of supplements) current.add(String(row.transaction_number).trim().toUpperCase());
+  }
   const coverage = raw.sunpassCoverage?.find(row => row.feed === 'DWH_LH.sunpass.bronze_sunpass_transactions');
   if (!coverage || raw.feedAvailability?.legacySunpass !== false) return raw;
   const first = coverage.first_transaction_date;
   const incomplete = !first || first > snapshot.period.from;
-  const current = new Set([...(raw.tolls || []), ...(raw.sunpassTransactions || [])].map(row => String(row.transaction_number || '').trim().toUpperCase()));
-  const retained = incomplete ? evidence.filter(row => row.date >= snapshot.period.from && row.date <= snapshot.period.to
+  const retained = incomplete ? evidence.filter(row => !row.sourceEvidence?.[0]?.accountingExport && row.date >= snapshot.period.from && row.date <= snapshot.period.to
     && (!first || row.date < first) && !current.has(String(row.reference).trim().toUpperCase())).map(row => ({
     transaction_number: row.reference, date: row.date, debit: Number.isSafeInteger(row.amountCents) ? (row.amountCents / 100).toFixed(2) : null,
     candidate_vehicle_ids: row.candidateVehicleIds?.length ? row.candidateVehicleIds : [row.vehicleId].filter(Boolean),

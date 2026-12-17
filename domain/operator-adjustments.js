@@ -1,6 +1,7 @@
 import { id } from './warehouse-performance.js';
 import { prepareSunpassTolls } from './sunpass-tolls.js';
 import { prepareFastrakTolls } from './fastrak-tolls.js';
+import { datedTollOwner } from './toll-ownership.js';
 
 const key = (value) => String(value || '').trim().toLowerCase();
 const nameKey = (value) => key(value).replace(/\s+/g, ' ');
@@ -42,7 +43,7 @@ export function adjustmentIdentities(snapshot, links) {
 
 // Division 13 tolls belong to the matched vehicle, independent of trip clocks
 // and driver names in the toll feed. Dated vehicle activity selects the payee.
-export function buildVehicleTolls(snapshot, identities, raw) {
+export function buildVehicleTolls(snapshot, identities, raw, history = snapshot) {
   if (snapshot.division.code !== 'DIV_13') return null;
   const groups = new Map(), rows = [], reviewRecords = [];
   const fleet = new Map(identities.filter(link => link.kind === 'vehicle' && link.entityId).map(link => [key(link.sourceId), link.entityId]));
@@ -71,6 +72,12 @@ export function buildVehicleTolls(snapshot, identities, raw) {
     const facts = vehicleIds.flatMap(vehicleId => activity.get(`${vehicleId}:${first.date}`) || []);
     const providers = new Set(facts.map(fact => fact.providerId));
     const operators = new Set(facts.map(fact => fact.operatorId));
+    const dated = !facts.length && vehicleIds.length === 1 && first.date && dates.size === 1
+      ? datedTollOwner(snapshot, history, raw.tollAssignments, vehicleIds[0], first.date) : null;
+    if (dated) {
+      providers.add(dated.providerId);
+      if (dated.operatorId) operators.add(dated.operatorId);
+    }
     const providerId = providers.size === 1 && [...providers][0] ? [...providers][0] : null;
     const operatorId = operators.size === 1 && [...operators][0] ? [...operators][0] : null;
     const vehicleNames = [...new Set((snapshot.vehicles || []).filter(row => vehicleIds.includes(row.id)).map(row => row.name))].join(', ');
@@ -88,7 +95,8 @@ export function buildVehicleTolls(snapshot, identities, raw) {
       matchingPolicy: 'div13_vehicle_v1', processed: null, sourceUpdatedAt: timestamp(first.ingested_at || first.created_at),
       sourceEvidence: copies.map(row => row.sourceEvidence || { fleetId: row.fleet_id, transactionTime: row.transaction_time,
         withinTripTime: row.is_within_start_end_time, fleetMatchStatus: row.fleet_match_status, reportedDriver: row.driver }),
-      ownershipEvidence: { vehicleId: vehicleIds.length === 1 ? vehicleIds[0] : null, date: first.date, providerId, operatorId } };
+      ownershipEvidence: { vehicleId: vehicleIds.length === 1 ? vehicleIds[0] : null, date: first.date, providerId, operatorId,
+        ...(dated ? { fleet: dated.fleet } : {}) } };
     if (reason) reviewRecords.push({ ...entry, reason, unconfirmedOperator: !operatorId });
     else rows.push(entry);
   }
@@ -98,7 +106,7 @@ export function buildVehicleTolls(snapshot, identities, raw) {
 export function buildOperatorAdjustments(snapshot, operatorId, identities, raw, history = snapshot) {
   raw = prepareFastrakTolls(snapshot, identities, prepareSunpassTolls(snapshot, identities, raw));
   const { period, division } = snapshot;
-  const vehicleTolls = raw.vehicleTolls || buildVehicleTolls(snapshot, identities, raw);
+  const vehicleTolls = raw.vehicleTolls || buildVehicleTolls(snapshot, identities, raw, history);
   const providerRows = [];
   const rows = [], orionRecords = [], reviewRecords = [], review = { identity: 0, conflicts: 0, tolls: 0, amounts: 0, periods: 0, uberMissingAmounts: 0 };
   const operators = new Map(identities.filter((link) => link.kind === 'operator').map((link) => [link.sourceId, link]));

@@ -63,6 +63,12 @@ export function providerStatementData(data, providerId, financial = { status: 'u
   }).filter(week => !transition || (payee.type === 'operator' ? week.from < transition.effectiveFrom : week.to >= transition.effectiveFrom));
   let ownershipReview = 0, sourceReview = 0;
   const candidates = [], ownershipRecords = [], reviewRecords = new Map();
+  for (const row of financial.fleetTolls || []) {
+    const fleet = row.ownershipEvidence?.fleet;
+    if (data.division.code !== 'DIV_13' || row.treatment !== 'expense' || row.category !== 'tolls'
+      || fleet?.payeeType !== payee.type || fleet.payeeId !== payee.id || !payeeOwnsFact(payee, row)) continue;
+    candidates.push({ ...row, operatorName: row.operatorId ? data.operators.find(o => o.id === row.operatorId)?.name || null : null });
+  }
   for (const result of financial.operators) {
     sourceReview += Object.values(result.review || {}).reduce((total, count) => total + (Number.isInteger(count) ? count : 0), 0);
     const operatorName = data.operators.find(item => item.id === result.operatorId)?.name || 'Operator';

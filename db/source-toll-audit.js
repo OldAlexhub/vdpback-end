@@ -5,7 +5,7 @@ const registrationTable = name => /^(?:sunpass\.(?:bronze_sunpass_transponder|si
 const normalized = expression => `UPPER(REPLACE(REPLACE(LTRIM(RTRIM(${expression})),' ',''),'-',''))`;
 const key = value => String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-export async function auditTollImports(pool, sql, catalogs, { period, vehiclePlates, vehicleCodes, vehicleTags = [], vehicleVins = [], checkPostingCoverage = false }) {
+export async function auditTollImports(pool, sql, catalogs, { period, vehiclePlates, vehicleCodes, vehicleTags = [], checkPostingCoverage = false }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(period?.from) || !/^\d{4}-\d{2}-\d{2}$/.test(period?.to) || period.from > period.to) throw new Error('Choose a valid toll audit period.');
   const tables = catalogs.flatMap(({ catalog, rows }) => [...new Set(rows.map(row => `${row.TABLE_SCHEMA}.${row.TABLE_NAME}`))].map(name => ({ name,
     table: (catalog === 'DWH_LH.INFORMATION_SCHEMA.COLUMNS' ? 'DWH_LH.' : '') + name })));
@@ -59,21 +59,5 @@ export async function auditTollImports(pool, sql, catalogs, { period, vehiclePla
     if (rows.length > 10000) throw new Error('Toll audit transaction limit exceeded.');
     reports.push({ table, family: sunpass ? 'SunPass' : 'FasTrak', coverage, rows });
   }
-  const telemetry = [];
-  for (const table of ['samsara.brz_tolls_samsara_trip_history', 'DWH_LH.samsara.brz_tolls_samsara_trip_history']) {
-    if (!tables.some(row => row.table === table)) continue;
-    const { request, parameters } = requestFor(vehicleVins.map(key).filter(Boolean));
-    const rows = (await request.query(`SELECT COUNT_BIG(*) AS matched_vehicle_trips,
-      MIN(start_time) AS first_start,MAX(start_time) AS last_start FROM ${table} WHERE ${normalized('vin')} IN (${parameters})`)).recordset;
-    // A trip on a vehicle can explain a missing duty. It does not establish a
-    // payee or a toll. Keep only the vehicle and date for this diagnostic.
-    const days = vehicleVins.length ? (await requestFor(vehicleVins.map(key).filter(Boolean)).request.query(`SELECT TOP (10001)
-      vin, CONVERT(varchar(10),TRY_CONVERT(date,start_time),23) AS [date], COUNT_BIG(*) AS records
-      FROM ${table} WHERE ${normalized('vin')} IN (${parameters})
-        AND TRY_CONVERT(date,start_time) BETWEEN @from AND @to
-      GROUP BY vin, TRY_CONVERT(date,start_time)`)).recordset : [];
-    if (days.length > 10000) throw new Error('Toll audit vehicle-day limit exceeded.');
-    telemetry.push({ table, coverage: rows[0], days, containsTollAmounts: false });
-  }
-  return { period, registrations, reports, telemetry, ...(checkPostingCoverage ? { postingCoverage } : {}) };
+  return { period, registrations, reports, ...(checkPostingCoverage ? { postingCoverage } : {}) };
 }

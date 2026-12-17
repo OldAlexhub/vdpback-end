@@ -88,6 +88,23 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
             DENSE_RANK() OVER (PARTITION BY id,request_date ORDER BY ingestion_date DESC) AS latest_rank
           FROM DWH_LH.orion.bronze_orion_fleetlist
         ) SELECT TOP (10001) id,plate,tollPass,request_date,ingestion_date FROM latest WHERE latest_rank=1 AND id IN (/*ids*/)`);
+        let tollAssignments;
+        if (divisionCode === 'DIV_13' && includeSunpassCoverage && vehicleCodes.length) {
+          try {
+            // Follow the fleet ID across unit changes. Filtering to the old
+            // unit first would let a superseded assignment continue forever.
+            tollAssignments = await read(vehicleCodes, `WITH latest AS (
+              SELECT id,unitID,plate,divisionID,provider,isArchived,request_date,ingestion_date,
+                DENSE_RANK() OVER (PARTITION BY id,request_date ORDER BY ingestion_date DESC) AS latest_rank
+              FROM DWH_LH.orion.bronze_orion_fleetlist
+            ), candidates AS (
+              SELECT DISTINCT id FROM latest WHERE latest_rank=1 AND TRY_CONVERT(date,request_date)<=@to
+                AND LEFT(unitID,CHARINDEX(' ',unitID+' ')-1) IN (/*ids*/)
+            ) SELECT TOP (10001) id,unitID,plate,divisionID,provider,isArchived,request_date,ingestion_date
+              FROM latest WHERE latest_rank=1 AND TRY_CONVERT(date,request_date)<=@to
+                AND id IN (SELECT id FROM candidates)`);
+          } catch { /* Unavailable ownership must not hide dated duty matches. */ }
+        }
         const legacySunpassAvailable = vehicleIds.length || includeSunpassCoverage ? await hasView('vw_tolls_sunpass') : null;
         const tolls = legacySunpassAvailable ? await read(vehicleIds, `SELECT TOP (10001) division_id, fleet_id, transaction_number, row_key,
           CONVERT(varchar(10),transaction_date,23) AS [date], CONVERT(varchar(8),transaction_time,108) AS transaction_time,
@@ -221,7 +238,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           ...(legacySunpassAvailable === false ? ['SunPass transactions come from the current warehouse imports. Historical driver/time matching is not published on this endpoint; unresolved matches remain separate from verified amounts.'] : []),
           ...(legacyFastrakAvailable === false ? ['FasTrak transactions come from the current warehouse imports. Historical matching is not published on this endpoint; unresolved matches remain separate from verified amounts.'] : []),
         ];
-        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable,
+        return { orion, tolls, sunpassTransactions, sunpassTransponders, tollVehicles, ...(tollAssignments ? { tollAssignments } : {}), fastrak, fastrakTransactions, uberTolls, uberTollSourceAvailable,
           feedAvailability: { legacySunpass: legacySunpassAvailable, legacyFastrak: legacyFastrakAvailable }, sourceNotices,
           leaseReferences, leaseReferencesAvailable, leaseCharges, ...(sunpassCoverage ? { sunpassCoverage } : {}), readAt: new Date().toISOString() };
       } catch {

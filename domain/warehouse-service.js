@@ -11,6 +11,7 @@ import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 import { retainHistoricalTolls } from './retained-tolls.js';
+import { priorTollVehicles } from './toll-ownership.js';
 import { hasReportedService } from './statement-activity.js';
 import { weeklyCompassHours } from './compass-weekly-hours.js';
 import { mondayOf } from './division13-contract-hours.js';
@@ -203,6 +204,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         const identities = prepared ? await prepared.identities() : adjustmentIdentities(data, await source.loadAdjustmentLinks(data));
         leaseInput.operatorLinks = identities.filter((link) => link.kind === 'operator');
         const usedVehicles = new Set(data.facts.filter((fact) => operatorIds.has(fact.operatorId)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
+        const tollVehicles = new Set(usedVehicles);
+        if (data.division.code === 'DIV_13') {
+          for (const id of priorTollVehicles(history, payee, period.from)) tollVehicles.add(id);
+        }
         const previousTolls = data.division.code === 'DIV_13' ? await retainedTolls?.(divisionId, payee, period, [...usedVehicles]) || [] : [];
         const raw = prepareFastrakTolls(data, identities, prepareSunpassTolls(data, identities, retainHistoricalTolls(data, await financeSource.load({
           operatorIds: [...new Set(identities.filter((link) => link.kind === 'operator' && link.profiles.some((profile) => operatorIds.has(profile.entityId))).map((link) => link.sourceId))],
@@ -210,8 +215,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
           uberDriverIds: [...new Set(history.facts.filter((fact) => operatorIds.has(fact.operatorId) && fact.uberDriverUuid).map((fact) => fact.uberDriverUuid))],
           divisionCode: data.division.code,
           includeSunpassCoverage: data.division.code === 'DIV_13', retainedTransactionIds: previousTolls.map(row => row.reference),
-          vehicleCodes: [...new Set(data.vehicles.filter((vehicle) => usedVehicles.has(vehicle.id)).map((vehicle) => vehicle.name))], includeLeaseReferences: true,
-          vehiclePlates: [...new Set(data.vehicles.filter((vehicle) => usedVehicles.has(vehicle.id)).map((vehicle) => vehicle.plate).filter(Boolean))],
+          vehicleCodes: [...new Set(data.vehicles.filter((vehicle) => tollVehicles.has(vehicle.id)).map((vehicle) => vehicle.name))], includeLeaseReferences: true,
+          vehiclePlates: [...new Set(data.vehicles.filter((vehicle) => tollVehicles.has(vehicle.id)).map((vehicle) => vehicle.plate).filter(Boolean))],
           leaseProviderIds: [...new Set(leaseInput.providerLinks.map((link) => String(link.orionId || '').trim()).filter(Boolean))],
           // The same dated operator history supplies independent leases and
           // provider attribution for scheduled duties without a trip upload.
@@ -219,8 +224,18 @@ export function createWarehouseService({ source, financeSource, identitySource, 
           includeLeaseCharges: true,
         }), previousTolls)));
         leaseInput = { ...leaseInput, ...raw.leaseCharges, available: raw.leaseCharges?.available === true && leaseInput.linksAvailable === true };
-        raw.vehicleTolls = buildVehicleTolls(data, identities, raw);
-        financial = { status: 'available', ...(raw.tollCoverage ? { tollCoverage: raw.tollCoverage } : {}), operators: [...operatorIds].map((id) => buildOperatorAdjustments(data, id, identities, financialRecordsForOperator(raw, data, history, identities, id), history)) };
+        raw.vehicleTolls = buildVehicleTolls(data, identities, raw, history);
+        // These expenses belong directly to the dated recipient. They need
+        // no synthetic operator duty and must not repeat per operator.
+        const fleetTolls = raw.vehicleTolls?.rows.filter(row => row.ownershipEvidence.fleet) || [];
+        if (fleetTolls.length) raw.vehicleTolls.rows = raw.vehicleTolls.rows.filter(row => !row.ownershipEvidence.fleet);
+        // A past assignment expands the search, never the recipient's access
+        // to unresolved expenses for a vehicle outside their cycle.
+        if (raw.vehicleTolls && tollVehicles.size > usedVehicles.size) {
+          raw.vehicleTolls.reviewRecords = raw.vehicleTolls.reviewRecords.filter(row =>
+            row.candidateVehicleIds.some(id => usedVehicles.has(id)));
+        }
+        financial = { status: 'available', fleetTolls, ...(raw.tollCoverage ? { tollCoverage: raw.tollCoverage } : {}), operators: [...operatorIds].map((id) => buildOperatorAdjustments(data, id, identities, financialRecordsForOperator(raw, data, history, identities, id), history)) };
         const providerVehicles = new Set(data.facts.filter((fact) => payeeOwnsFact(payee, fact)).flatMap((fact) => [fact.vehicleId, ...(fact.vehicleIds || [])]).filter(Boolean));
         leaseReferencesAvailable = raw.leaseReferencesAvailable === true;
         leaseReferences = data.vehicles.filter((vehicle) => providerVehicles.has(vehicle.id)).map((vehicle) => {

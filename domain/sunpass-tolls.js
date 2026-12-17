@@ -56,6 +56,7 @@ export function prepareSunpassTolls(snapshot, identities, raw) {
       const candidateVehicleIds = [...new Set([...matches.map(vehicle => vehicle.id),...legacyVehicles])];
       if (!candidateVehicleIds.length) continue;
       const evidence = { transactionNumber: row.transaction_number || null, reportedAmount: row.amount, transponder: row.transponder_license_plate,
+        ...(row.accountingExport ? { accountingExport: row.accountingExport } : {}),
         transactionDate: row.date, transactionTime: row.transaction_time, postedDate: row.posted_date,
         importedAt: row.ingested_at, loadedAt: row.master_loaded_at,
         registrations: register.map(item => ({ transponder: item.transponder_number, plate: item.associated_plate, unit: item.friendly_name, observedAt: item.ingested_at })) };
@@ -71,6 +72,11 @@ export function prepareSunpassTolls(snapshot, identities, raw) {
         continue;
       }
       if (!reason && (candidateVehicleIds.length !== 1 || mappingVariants.size > 1)) reason = 'The transponder or plate is linked to conflicting vehicles; a dated vehicle assignment is needed.';
+      if (!reason && row.accountingExport && (candidateVehicleIds[0] !== row.accountingExport.vehicleId
+        || !register.some(item => key(item.friendly_name) === key(row.accountingExport.unit)
+          && plate(item.associated_plate) === plate(row.accountingExport.plate)))) {
+        reason = 'The Accounting export and warehouse registration no longer identify the same vehicle.';
+      }
       const linked = identities.filter(link => link.kind === 'vehicle' && link.entityId && candidateVehicleIds.includes(link.entityId));
       if (!vehicleOnly && !reason && !linked.length) reason = 'The toll vehicle does not have a unique warehouse identity in this division.';
       const vehicleNames = [...new Set(matches.map(vehicle => vehicle.name))].join(', ');

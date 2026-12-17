@@ -20,13 +20,13 @@ test('toll discovery checks raw FasTrak imports across both schemas using exact 
   assert.equal(report.reports.length, 4);
   assert.equal(report.reports.filter(row => row.family === 'FasTrak').length, 3);
   assert.ok(queries.some(text => text.includes('10_31_2026_to_11_29_2026')));
-  assert.ok(queries.some(text => text.includes('GROUP BY vin') && text.includes('BETWEEN @from AND @to')));
+  assert.ok(queries.every(text => !/samsara|trip_history/i.test(text)));
   assert.ok(queries.every(text => !/\bdriver\b|VIN-TEST/i.test(text)));
   assert.ok(queries.some(text => text.includes('fastrat_tolls_daily_fastrak')));
   assert.ok(queries.some(text => text.includes("'-TX'")));
   assert.ok(queries.every(text => !text.includes('DROP') && !text.includes('ABC123')));
   assert.ok(bindings.some(row => row.value === 'ABC123'));
-  assert.equal(report.telemetry[0].containsTollAmounts, false);
+  assert.equal(report.telemetry, undefined);
   assert.equal(report.postingCoverage, undefined);
 });
 
