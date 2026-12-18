@@ -7,7 +7,7 @@ import { statementTripDetails } from './domain/statement-trip-details.js';
 import { calculateProviderFinancials, providerFinancialReport, providerStatementOptions } from './domain/provider-financials.js';
 
 function providerDocument(statement) {
-  const { contentHash, selection, createdBy, updatedBy, tollEvidence, pending, ...visible } = statement;
+  const { contentHash, selection, adjustmentIds, adjustmentHistory, createdBy, updatedBy, tollEvidence, pending, ...visible } = statement;
   visible.terms = statement.terms.map(({ key, ...term }) => ({ ...term,
     schedule: Object.fromEntries(Object.entries(term.schedule).filter(([key]) => !['source', 'notes', 'reviewNotes', 'contractReference', 'handover', 'revisionId'].includes(key))),
     agreement: { id: term.agreement.id, name: term.agreement.name },
@@ -161,7 +161,7 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     await context.checkActivity({ to: cycle.endDate });
     const inputs = await database.providerFinanceInputs(divisionId, providerId, cycle.id);
     const token = version(['financials', cycle.id, inputs.releaseId, inputs.revisions.map(row => row.id),
-      inputs.holiday?.id, inputs.corrections.map(row => row.id)]);
+      inputs.holiday?.id, inputs.corrections.map(row => row.id), inputs.manualAdjustments]);
     if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token, activity: header.activity });
     const current = await calculateProviderFinancials({ warehouse, division, providerId, cycle, history, inputs });
     const pushed = inputs.releaseId ? await database.releasedStatement(inputs.releaseId, links) : null;

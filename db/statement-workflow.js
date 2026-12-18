@@ -17,6 +17,16 @@ const reviewFor = (data, id) => (data.statementReviews || []).filter(row => row.
 const releaseFor = (data, stream) => (data.statementReleases || []).filter(row => row.stream === stream).at(-1) || null;
 const recallFor = (data, id) => (data.statementRecalls || []).find(row => row.releaseId === id) || null;
 const approvalFor = (data, id) => (data.statementApprovals || []).find(row => row.releaseId === id) || null;
+// Approval belongs to one delivery, never to the payee or a later draft.
+function finalizedRelease(data, stream) {
+  const release = releaseFor(data, stream);
+  return release && !recallFor(data, release.id) && approvalFor(data, release.id) ? release : null;
+}
+export function assertNotFinalized(data, statement) {
+  if (statement && finalizedRelease(data, statementStream(statement))) {
+    fail('This VDP is ready for payment. Reopen it in Finalized before making corrections.', 409);
+  }
+}
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
 // A pre-change draft cannot keep an accounting review earned under the
 // superseded rule. Statements already delivered retain their original terms.
@@ -24,6 +34,7 @@ const obsoleteIncentiveDraft = (data, statement) => statement.division.code === 
   && [statement, ...(statement.recipientSections || [])].some(row => row.calculation?.additionalServicePolicy === 'div13_core_first_v1')
   && !(data.statementReleases || []).some(release => release.statementId === statement.id);
 const assertCurrent = (data, statement) => {
+  assertNotFinalized(data, statement);
   if (obsoleteIncentiveDraft(data, statement)) fail('Schedule A incentive hours changed. Refresh this VDP and review the recalculated draft.', 409);
   if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
@@ -95,6 +106,8 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
     async statementQueue(divisionId, cycleId) {
       const data = await read({ divisionId, cycleId }, { summary: true });
       return currentStatements(data, divisionId, cycleId).map(statement => {
+        const finalized = finalizedRelease(data, statementStream(statement));
+        if (finalized) return getStatement(data, divisionId, finalized.statementId);
         if (statement.division.code !== 'DIV_13' || hasStatementService(statement)) return statement;
         const release = releaseFor(data, statementStream(statement));
         return release ? (data.statements || []).find(row => row.id === release.statementId) || statement : statement;
@@ -104,20 +117,22 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         if (statement.division.code === 'DIV_13') return hasStatementService(statement);
         return hasStatementData(statement) || reviewFor(data, statement.id) || releaseFor(data, statementStream(statement));
       }).map(statement => {
-        const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections);
-        const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
+        const readyForPayment = !!finalizedRelease(data, statementStream(statement));
+        const hoursChanged = !readyForPayment && (!contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections));
+        const holidaysChanged = !readyForPayment && !holidaysAreCurrent(statement, data.statementHolidayCalculations);
         const incentiveChanged = obsoleteIncentiveDraft(data, statement);
         const needsRefresh = hoursChanged || holidaysChanged || incentiveChanged;
-        const compassHoursReview = [statement, ...(statement.recipientSections || [])].some(section =>
+        const compassHoursReview = !readyForPayment && [statement, ...(statement.recipientSections || [])].some(section =>
           (section.weekly || []).some(week => week.commitment?.compassComparison?.status === 'different'));
         const stream = statementStream(statement), review = needsRefresh ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         const relatedOperator = statement.relatedOperator || statementRelatedOperator(statement);
         if (needsRefresh) readiness.ready = false;
+        if (readyForPayment && review) readiness.amountCents = review.amountCents;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
           ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
           ...(relatedOperator ? { relatedOperator } : {}),
-          readiness, review, hoursChanged, holidaysChanged, ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
+          readyForPayment, readiness, review, hoursChanged, holidaysChanged, ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
           status: needsRefresh ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
@@ -168,12 +183,48 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
       await update(data => {
         const release = (data.statementReleases || []).find(row => row.id === releaseId && row.divisionId === divisionId);
         if (!release) fail('Released VDP not found.', 404);
+        if (approvalFor(data, release.id)) fail('Approved VDPs must be reopened from Finalized.', 409);
         saved = recallFor(data, release.id);
         if (saved) return data;
         if (releaseFor(data, release.stream)?.id !== release.id) fail('Only the current pushed VDP can be pulled back.', 409);
         saved = { id: randomUUID(), releaseId: release.id, statementId: release.statementId, at: now.toISOString(), by: who(actor) };
         return { ...data, statementRecalls: [...(data.statementRecalls || []), saved] };
       }, { ids: [] });
+      return structuredClone(saved);
+    },
+    async reopenStatement(divisionId, releaseId, input, actor, now = new Date()) {
+      const reason = cleanText(input?.reason, 500, 'a reason for reopening');
+      if (Object.keys(input).some(key => !['approvalId','reason'].includes(key))) fail('Only an approval and reason can be submitted.');
+      let saved;
+      await update(data => {
+        const release = data.statementReleases?.find(row => row.id === releaseId && row.divisionId === divisionId);
+        if (!release) fail('Released VDP not found.', 404);
+        const approval = approvalFor(data, releaseId);
+        if (!approval || approval.id !== input.approvalId || finalizedRelease(data, release.stream)?.id !== releaseId) {
+          fail('This VDP is no longer finalized. Refresh the list before continuing.', 409);
+        }
+        const original = getStatement(data, divisionId, release.statementId);
+        const stream = data.statements.filter(row => statementStream(row) === release.stream);
+        const released = new Set(data.statementReleases.map(row => row.statementId));
+        // A newer calculation may already exist if the source changed while the provider was reviewing.
+        const current = currentStatements(data, divisionId, original.cycle.id).find(row => statementStream(row) === release.stream);
+        const working = current && !released.has(current.id) ? current : stream.find(row => !released.has(row.id));
+        const at = now.toISOString(), by = who(actor);
+        const draft = working || { ...original, id:randomUUID(), status:'draft',
+          version:Math.max(...stream.map(row => row.version || 0)) + 1, createdAt:at, createdBy:by, updatedAt:at, updatedBy:by };
+        saved = { id:randomUUID(), releaseId, statementId:original.id, approvalId:approval.id,
+          draftId:draft.id, reason, at, by };
+        const review = reviewFor(data, draft.id);
+        return { ...data, statements:working ? data.statements : [...data.statements,draft],
+          statementHeads:[...(data.statementHeads || []).filter(row => row.stream !== release.stream),
+            { stream:release.stream, statementId:draft.id }],
+          statementRecalls:[...(data.statementRecalls || []),saved],
+          ...(review ? {statementReviewInvalidations:[...(data.statementReviewInvalidations || []),
+            {reviewId:review.id, at, reason:'Reopened for correction', contentHash:draft.contentHash}]} : {}) };
+      }, data => {
+        const release = data.statementReleases?.find(row => row.id === releaseId && row.divisionId === divisionId);
+        return release ? {divisionId, payeeType:'provider', payeeId:release.providerId, cycleId:release.stream.split(':').at(-1)} : {ids:[]};
+      });
       return structuredClone(saved);
     },
     async releasedStatements(links) {

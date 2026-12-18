@@ -54,10 +54,29 @@ test('native statement workflow updates one draft, invalidates its review and ke
   assert.equal(changed.id,first.id);assert.equal(fake.tables.get('compass_finance_statements').size,1);
   assert.equal((await database.statementQueue('division','cycle'))[0].review,null);
   const review=await database.reviewStatement('division',{statementId:changed.id,contentHash:changed.contentHash},actor);
-  await database.releaseStatements('division',[{statementId:changed.id,reviewId:review.id}],actor);
+  const [release] = await database.releaseStatements('division',[{statementId:changed.id,reviewId:review.id}],actor);
   const next=await database.saveStatement({...statement('input'),contentHash:'after-release'},actor);
   assert.notEqual(next.id,changed.id);
-  await database.saveStatement({...statement('input'),contentHash:'after-release-updated'},actor);
+  const newer = await database.saveStatement({...statement('input'),contentHash:'after-release-updated',
+    calculation:{knownSubtotalCents:250,gaps:[]}},actor);
+  const review2 = await database.reviewStatement('division',{statementId:newer.id,contentHash:newer.contentHash},actor);
+  const approval = await database.approveStatement(release.id,[{divisionId:'division',providerId:'provider'}],{id:'provider-account',role:'provider',username:'provider'});
+  const [final] = await database.statementQueue('division','cycle');
+  assert.equal(final.id,changed.id);
+  assert.equal(final.readiness.amountCents,100);
+  assert.equal(final.readyForPayment,true);
+  await assert.rejects(database.releaseStatements('division',[{statementId:newer.id,reviewId:review2.id}],actor),/ready for payment/);
+  await assert.rejects(database.postStatementAdjustment('division',{statementId:newer.id},actor),/ready for payment/);
+  await assert.rejects(database.saveStatementHoursCorrection('division',{statementId:newer.id},actor),/ready for payment/);
+  const event = await database.reopenStatement('division',release.id,{approvalId:approval.id,reason:'Updated trip records'},actor);
+  assert.equal(event.draftId,newer.id);
+  const restarted = createProjectDatabase(await openMongoFinanceModels(config,fake));
+  const [open] = await restarted.statementQueue('division','cycle');
+  assert.equal(open.id,newer.id);
+  assert.equal(open.readyForPayment,false);
+  assert.equal(open.readiness.amountCents,250);
+  assert.equal(open.review,null);
+  await assert.rejects(restarted.releaseStatements('division',[{statementId:newer.id,reviewId:review2.id}],actor),/current accounting review/);
   assert.equal(fake.tables.get('compass_finance_statements').size,2);
   assert.deepEqual(await database.getStatement('division',changed.id),changed);
 });
@@ -155,4 +174,25 @@ test('older summary metadata retains the draft incentive policy without rewritin
   delete row.__finance.summary.calculation.additionalServicePolicy;
   assert.equal(financeValue(row,true).calculation.additionalServicePolicy,'div13_core_first_v1');
   assert.deepEqual(financeValue(row),old);
+});
+
+test('a staff adjustment and its audit record survive reopening without clearing missing source data', async () => {
+  const fake = modelMongo(), storage = await openMongoFinanceModels(config,fake);
+  const draft = { ...statement('one'), status:'draft', cycle:{id:'cycle',startDate:'2026-11-16',endDate:'2026-11-29'},
+    totals:{creditsCents:null,deductionsCents:null},financial:{status:'unavailable'},
+    calculation:{knownSubtotalCents:null,gaps:[{code:'financial_unavailable'}]} };
+  await storage.update(state => ({...state, statements:[draft,statement('two','other')],
+    statementHeads:[{stream:'division:provider:provider:cycle',statementId:draft.id}]}),['statements','statementHeads']);
+  const input = {statementId:draft.id,contentHash:draft.contentHash,payeeType:'provider',payeeId:'provider',
+    kind:'credit',date:'2026-11-24',amountCents:875,description:'Parking reimbursement'};
+  await createProjectDatabase(storage).postStatementAdjustment('division',input,{id:'staff',username:'Accounting'});
+  const reopened = createProjectDatabase(await openMongoFinanceModels(config,fake));
+  const [entry] = await reopened.getStatementAdjustments('division','cycle');
+  const persisted = await reopened.getStatement('division',draft.id);
+  assert.equal(entry.createdBy.id,'staff');
+  assert.deepEqual(persisted.adjustmentIds,[entry.id]);
+  assert.equal(persisted.adjustments[0].amountCents,875);
+  assert.deepEqual(persisted.calculation,draft.calculation);
+  assert.equal(persisted.totals.creditsCents,null);
+  assert.deepEqual(await reopened.getStatement('division','two'),statement('two','other'));
 });

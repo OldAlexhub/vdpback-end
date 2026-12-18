@@ -94,7 +94,7 @@ test('unassigned non-performed Pivit trips remain status counts without erasing 
   assert.equal(buildInvoiceEvidence(snapshot,[batch]).fieldCoverage.shortTrips.complete,false);
   assert.ok(buildInvoiceEvidence(snapshot,[batch]).issues.some(issue=>issue.field==='Conflicting trip'));
 });
-test('drafts preserve missing versus zero and require manual provenance and complete billing before export',()=>{
+test('drafts preserve missing versus zero and require manual provenance and complete billing for review',()=>{
   const input=defaultInvoice('2026-11',now);let invoice=calculateInvoice(input,evidence(),now);
   assert.equal(invoice.totalCents,null);assert.equal(invoice.ready,false);assert.equal(invoice.metrics.complaints.value,null);
   input.metrics.complaints=0;input.quantities.shortTrips=0;invoice=calculateInvoice(input,evidence(),now);assert.equal(invoice.metrics.complaints.value,0);assert.equal(invoice.lines[0].amountCents,0);
@@ -121,24 +121,58 @@ test('project invoice saves are immutable, serialized, scoped and reject stale m
   assert.equal((await store.getInvoice(division.id,saved.id)).totalCents,15220);assert.equal(await store.getInvoice(other.id,saved.id),null);
   assert.equal((await store.listInvoices(division.id)).length,2);assert.deepEqual(reads.at(-1),[`invoiceIndex:${division.id}`]);
 });
-test('export preserves the five-sheet template and native parts, clears samples, extends tables, caches and recalculates formulas',async()=>{
-  const input=readyInput();input.faresComplete=true;input.fares=Array.from({length:200},(_,i)=>({date:'2026-11-01',driver:'Driver',duty:`D${i}`,tickets:1,other:2,value:5.25}));
-  input.incidents=[{date:'2026-11-02',driver:'Driver',description:'=HYPERLINK("bad")'}];
-  const invoice={...calculateInvoice(input,evidence(),now),createdAt:now.toISOString(),version:1};
-  const out=unzipSync(await exportInvoice(invoice)),original=unzipSync(await readFile(new URL('../invoicing/div13-overflow-template.xlsx',import.meta.url)));
-  const oldStyles=strFromU8(original['xl/styles.xml']),newStyles=strFromU8(out['xl/styles.xml']);
-  assert.ok(newStyles.includes(oldStyles.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)[1]));
-  const unchanged=xml=>xml.replace(/<cellXfs\b[^>]*>[\s\S]*?<\/cellXfs>/,'').replace(/<fonts\b[^>]*>[\s\S]*?<\/fonts>/,'');
-  assert.equal(unchanged(newStyles),unchanged(oldStyles));
-  assert.deepEqual(out['xl/media/image1.png'],original['xl/media/image1.png']);
-  const xml=path=>strFromU8(out[path]);assert.match(xml('xl/workbook.xml'),/state="hidden"/);assert.match(xml('xl/workbook.xml'),/fullCalcOnLoad="1"/);assert.equal(out['xl/calcChain.xml'],undefined);
-  assert.match(xml('xl/worksheets/sheet1.xml'),/ROUND\(G12\*H12,2\)/);assert.match(xml('xl/worksheets/sheet1.xml'),/<v>152.2<\/v>/);
-  assert.match(xml('xl/tables/table2.xml'),/ref="A1:H201"/);assert.match(xml('xl/worksheets/sheet4.xml'),/SUM\(G2:G201\)/);assert.match(xml('xl/worksheets/sheet4.xml'),/<v>1050<\/v>/);
-  assert.match(xml('xl/worksheets/sheet3.xml'),/t="inlineStr"[^>]*><is><t[^>]*>=HYPERLINK/);
-  assert.doesNotMatch(xml('xl/worksheets/sheet1.xml'),/<v>5140<\/v>|<v>740<\/v>/);
-  assert.doesNotMatch(xml('xl/worksheets/sheet5.xml'),/<v>62289<\/v>|<v>81<\/v>|<v>2314<\/v>/);
-  assert.doesNotMatch(xml('xl/sharedStrings.xml'),/CARTS|Test Driver ABC|Leonardo Davinci|Suzie Edrington/);
+test('four-tab Excel download keeps the template layout and extends only overflowing data tables',async()=>{
+  const input=readyInput();input.faresComplete=true;
+  input.fares=Array.from({length:200},(_,i)=>({date:'2026-11-01',driver:'Driver',duty:'D'+i,tickets:1,other:2,value:5.25}));
+  input.incidents=Array.from({length:13},()=>({date:'2026-11-02',driver:'Driver',description:'=HYPERLINK("bad")'}));
+  const invoice=calculateInvoice(input,evidence(),now);
+  const out=unzipSync(await exportInvoice(invoice)),original=unzipSync(await readFile(new URL('../invoicing/div13-overflow-v2.xlsx',import.meta.url)));
+  const xml=path=>strFromU8(out[path]);
+  assert.deepEqual(Object.keys(out),Object.keys(original));
+  for(const path of Object.keys(out)) if(!/^xl\/(worksheets\/sheet\d+|tables\/table[23])\.xml$/.test(path))assert.deepEqual(out[path],original[path]);
+  assert.deepEqual([...xml('xl/workbook.xml').matchAll(/<sheet name="([^"]+)"/g)].map(m=>m[1]),
+    ['INVOICE COVER','Metrics, Performance, PDCs','ACCIDENT&amp;INCIDENT','FARES']);
+  assert.doesNotMatch(xml('xl/workbook.xml'),/state="hidden"|veryHidden|FilePath|ExternalData/);
+  assert.ok(!Object.keys(out).some(name=>/pivot|connection|queryTable|customXml/.test(name)));
+  for(let n=1;n<=4;n++){
+    const path='xl/worksheets/sheet'+n+'.xml';
+    const layout=xml=>xml.replace(/<sheetData>[\s\S]*?<\/sheetData>/,'').replace(/<dimension [^>]*>/,'');
+    assert.equal(layout(xml(path)),layout(strFromU8(original[path])));
+    const styles=xml=>[...xml.matchAll(/<c r="([A-Z]+\d+)"(?: s="(\d+)")?/g)].map(m=>[m[1],m[2]]);
+    const prior=styles(strFromU8(original[path]));
+    assert.deepEqual(styles(xml(path)).slice(0,prior.length),prior);
+    assert.doesNotMatch(xml(path),/RidershipData|DutyReport|#REF!|#DIV\/0!/);
+  }
+  assert.match(xml('xl/worksheets/sheet1.xml'),/<v>152.2<\/v>/);
+  assert.match(xml('xl/tables/table2.xml'),/ref="A1:G14"/);
+  assert.match(xml('xl/tables/table3.xml'),/ref="A1:H201"/);
+  assert.match(xml('xl/worksheets/sheet4.xml'),/<v>1050<\/v>/);
+  assert.match(xml('xl/worksheets/sheet4.xml'),/<c r="D201" s="47" t="inlineStr".*?>D199</);
+  assert.match(xml('xl/worksheets/sheet3.xml'),/<c r="G14" s="48" t="inlineStr"[^>]*><is><t[^>]*>=HYPERLINK/);
+  assert.doesNotMatch(xml('xl/sharedStrings.xml'),/CARTS|13-003|Larry Biggers|Eric DeJesus|Spare Ridership Report/);
   await assert.rejects(exportInvoice({...invoice,template:{sha256:'changed'}}),/template has changed/);
+});
+
+test('unfinished invoice exports retain known zeroes, blank partial inputs, and never borrow November samples',async()=>{
+  const source=evidence();
+  source.fieldCoverage.shortTrips.complete=false;
+  source.fares=[{sourceKey:'pivit-fares:source',date:'2026-11-01',driver:'Driver',duty:'300',value:4,complete:false}];
+  const input={...defaultInvoice('2026-11',now),fares:source.fares,invoiceDate:'',metrics:{compliments:0},incidents:[{description:'Under review'}]};
+  const invoice=calculateInvoice(input,source,now,{download:true});
+  assert.equal(invoice.ready,false);
+  const zip=unzipSync(await exportInvoice({...invoice,evidence:source}));
+  const sheet=i=>strFromU8(zip['xl/worksheets/sheet'+i+'.xml']);
+  const cell=(i,ref)=>sheet(i).match(new RegExp('<c r="'+ref+'"[^>]*?(?:/>|>.*?</c>)'))[0];
+  for(const [i,refs] of [[1,['C5','C7','H12','H16']],[2,['C18','F10','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','H2','A3','J2','K2']]]){
+    for(const ref of refs) assert.match(cell(i,ref),/\/>$/,ref);
+  }
+  assert.match(cell(1,'H13'),/<v>2<\/v>/);
+  assert.match(cell(2,'C2'),/<v><\/v>/);
+  assert.match(cell(2,'C20'),/<v>0<\/v>/);
+  assert.match(cell(1,'I25'),/<v><\/v>/);
+  assert.match(cell(3,'G2'),/Under review/);
+  assert.match(strFromU8(zip['xl/tables/table2.xml']),/ref="A1:G13"/);
+  assert.match(strFromU8(zip['xl/tables/table3.xml']),/ref="A1:H199"/);
 });
 test('Pivit invoice source facade uses projected find only with division and monthly scope',async()=>{
   const calls=[];
@@ -216,11 +250,21 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   assert.equal((await fetch(url,{headers:{Cookie:await login('provider')}})).status,403);
   const viewer={Cookie:await login('viewer'),'Content-Type':'application/json'};
   assert.equal((await fetch(url,{headers:viewer})).status,200);assert.equal((await fetch(url,{method:'POST',headers:viewer,body:'{}'})).status,403);
+  const download = (hash,auth=headers) => fetch(url+'/export',{method:'POST',headers:auth,
+    body:JSON.stringify({input:defaultInvoice('2026-11',now),sourceHash:hash})});
+  assert.equal((await download(source.hash,viewer)).status,403);
+  assert.equal((await download('stale')).status,409);
+  const partial=await download(source.hash);
+  assert.equal(partial.status,200);
+  assert.match(partial.headers.get('Content-Disposition'),/attachment; filename="DIV13-Invoice-2026-11.xlsx"/);
+  assert.equal((await (await fetch(url,{headers})).json()).invoices.length,0);
+  assert.equal(freshChecks,0);
+  const beforeSaves=reads;
   const body={input:readyInput(),expectedId:null,sourceHash:'stale'};
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,409);
   body.sourceHash=source.hash;const response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body)});assert.equal(response.status,201);const saved=await response.json();assert.equal(saved.ready,true);
   const before=reads,checksBeforeExport=freshChecks;source={...source,hash:'changed'};const exported=await fetch(`${url}/${saved.id}/export`,{headers});assert.equal(exported.status,200);assert.equal(reads,before);assert.equal(freshChecks,checksBeforeExport);
-  assert.equal(freshChecks,reads-1);assert.equal(invalidations,reads-1,'saves still verify current evidence');
+  assert.equal(freshChecks,reads-beforeSaves);assert.equal(invalidations,reads-beforeSaves,'saves still verify current evidence');
   source={...source,refreshComplete:false};body.sourceHash=source.hash;body.expectedId=saved.id;
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,503,'an incomplete verification cannot save a reviewed invoice');
   assert.equal((await fetch(`${url}/${saved.id}/export`,{headers:viewer})).status,403);

@@ -1,7 +1,7 @@
 import { currentCalendarDate } from './pay-cycles.js';
 
 export class InvoiceError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
-export const INVOICE_TEMPLATE = { id: 'div13-overflow-v1', sha256: 'b8c7040972142af5df147ca20700df5a140a73c5c5173e6a6cb3afb029c720cf' };
+export const INVOICE_TEMPLATE = { id: 'div13-overflow-v2', sha256: 'd4d656a08514a7885a1bcf96a3ac6eb01866a506333e9518717d8663bd46bedf' };
 export const BILLING_FIELDS = [
   { key: 'shortTrips', label: 'Trips up to 3 miles', row: 12, metricRow: 2, rate: '26.00', unit: 'trip' },
   { key: 'middleTrips', label: 'Trips over 3 through 8 miles', row: 13, metricRow: 3, rate: '33.00', unit: 'trip' },
@@ -32,7 +32,7 @@ export function invoicePeriod(month, now = new Date()) {
   return { from, to };
 }
 export function defaultInvoice(month, now = new Date()) {
-  return { month, contractor: 'Big Star Transit, LLC', contractNumber: '500338 / PO 627444', invoiceNumber: '', invoiceDate: currentCalendarDate(now),
+  return { month, contractor: 'Big Star Transit, LLC', contractNumber: '500338/ PO# 627444', invoiceNumber: '', invoiceDate: currentCalendarDate(now),
     address: '6060 NC Expressway', address2: 'Dallas, Texas 75206', representative: '', purchaseOrder: '627444', poLine: '',
     rates: Object.fromEntries(BILLING_FIELDS.map(field => [field.key,field.rate])), quantities: {}, metrics: {}, pdcs: {},
     serviceCode: '620', pdcCode: '920', fares: [], incidents: [], faresComplete: false, incidentsComplete: false,
@@ -57,13 +57,14 @@ function amount(value,label,{signed=false,integer=false}={}) {
   if(Math.abs(n)>100000000 || integer&&!Number.isInteger(n))throw new InvoiceError(`Enter a valid ${label}.`);
   return n;
 }
-function validateRows(rows,kind,period) {
-  if(!Array.isArray(rows)||rows.length>2000)throw new InvoiceError(`Use at most 2,000 ${kind} rows.`);
+function validateRows(rows,kind,period,download) {
+  const limit = download ? 1048575 : 2000; // Excel reserves the first row for column headers.
+  if(!Array.isArray(rows)||rows.length>limit)throw new InvoiceError(`Use at most ${limit.toLocaleString('en-US')} ${kind} rows.`);
   const seen=new Set();
   return rows.map((row,i)=>{
     if(!row || typeof row!=='object')throw new InvoiceError(`Invalid ${kind} row.`);
     const date=text(row.date,'Date',10);
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date<period.from||date>period.to)throw new InvoiceError(`${kind} row ${i+1} needs a date in the invoice month.`);
+    if((date || !download) && (!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date<period.from||date>period.to))throw new InvoiceError(`${kind} row ${i+1} needs a date in the invoice month.`);
     const result={date,driver:text(row.driver,'Driver'),plate:text(row.plate,'Plate',50),duty:text(row.duty,'Duty',100)};
     if(row.sourceKey)result.sourceKey=text(row.sourceKey,'Source record',300);
     if(kind==='fares') {
@@ -75,7 +76,7 @@ function validateRows(rows,kind,period) {
     return result;
   });
 }
-export function calculateInvoice(input,evidence,now=new Date()) {
+export function calculateInvoice(input,evidence,now=new Date(),{download=false}={}) {
   if(!input || typeof input!=='object')throw new InvoiceError('Enter invoice details.');
   const period=invoicePeriod(input.month,now), normalized={month:input.month};
   for(const key of ['contractor','contractNumber','invoiceNumber','invoiceDate','address','address2','representative','purchaseOrder','poLine','serviceCode','pdcCode']) normalized[key]=text(input[key],key);
@@ -104,7 +105,7 @@ export function calculateInvoice(input,evidence,now=new Date()) {
   const pdcs=PDC_FIELDS.map(field=>{const value=amount(input.pdcs?.[field.key],field.label,{signed:true});normalized.pdcs[field.key]=value;
     if(value===null)gaps.push(`${field.label}: enter the reviewed amount, including zero when none applies.`);
     return {...field,amountCents:value===null?null:Math.round(value*100)};});
-  normalized.fares=validateRows(input.fares||[],'fares',period);normalized.incidents=validateRows(input.incidents||[],'incidents',period);
+  normalized.fares=validateRows(input.fares||[],'fares',period,download);normalized.incidents=validateRows(input.incidents||[],'incidents',period,download);
   for(const kind of ['fares','incidents']) for(const row of normalized[kind]) {
     const original=(evidence[kind]||[]).find(r=>r.sourceKey===row.sourceKey);
     if(original) {
@@ -116,8 +117,8 @@ export function calculateInvoice(input,evidence,now=new Date()) {
   const fareQuantity=normalized.faresComplete&&normalized.fares.every(r=>r.tickets!==null&&r.other!==null)?normalized.fares.reduce((n,r)=>n+r.tickets+r.other,0):null;
   const fareValueCents=normalized.faresComplete&&normalized.fares.every(r=>r.value!==null)?normalized.fares.reduce((n,r)=>n+Math.round(r.value*100),0):null;
   for(const [key,label] of [['contractor','Contractor'],['contractNumber','Contract / PO'],['invoiceNumber','Invoice ID'],['invoiceDate','Invoice date'],['address','Remittance address'],['representative','Contractor representative'],['serviceCode','Service accounting code'],['pdcCode','PDC accounting code']])if(!normalized[key])gaps.push(`${label} is required.`);
-  if(!normalized.reviewed)gaps.push('Review the invoice rates, quantities, period coverage and manual entries before export.');
-  if(period.to>=currentCalendarDate(now))gaps.push('The service month is still in progress. Save a draft, then refresh and review after month-end before exporting.');
+  if(!normalized.reviewed)gaps.push('Review the invoice rates, quantities, period coverage and manual entries.');
+  if(period.to>=currentCalendarDate(now))gaps.push('The service month is still in progress. Refresh and review after month-end.');
   if(manual.length&&!normalized.reviewNote)gaps.push('Add a review note or report reference for manual figures.');
   const values=key=>metrics[key]?.complete===false?null:metrics[key]?.value;
   if(values('fulfilled')!==null&&values('offered')!==null&&values('fulfilled')>values('offered'))gaps.push('Fulfilled trips cannot exceed offered trips.');

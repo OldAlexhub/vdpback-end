@@ -191,7 +191,13 @@ test('Mongo scoped reviews, releases, approvals and questions preserve history a
   assert.equal((await database.statementQuestions({ divisionId: division.id }))[0].status, 'resolved');
   await database.autoApproveStatements(new Date('2026-12-11T15:00:00Z'));
   assert.equal((await database.releasedStatements(links))[0].approval.method, 'automatic');
+  const [final] = await database.statementQueue(division.id,draft.cycle.id);
+  assert.equal(final.readyForPayment,true);
+  await assert.rejects(database.saveStatement({ ...draft, contentHash:'two' }, actor, now),/ready for payment/);
+  const reopened = await database.reopenStatement(division.id,release.id,
+    {approvalId:final.release.approval.id, reason:'Check service records'},actor,new Date('2026-12-12T15:00:00Z'));
   const second = await database.saveStatement({ ...draft, contentHash: 'two' }, actor, now);
+  assert.equal(reopened.draftId,second.id);
   await assert.rejects(database.reviewStatement(division.id, { statementId: first.id, contentHash: first.contentHash }, actor, now), /newer calculation/);
   assert.equal((await database.getStatement(division.id, first.id)).contentHash, 'one');
   assert.equal((await database.statementQueue(division.id, draft.cycle.id))[0].id, second.id);

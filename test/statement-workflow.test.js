@@ -161,8 +161,18 @@ test('changing one draft invalidates review even after reverting; released and r
   const release = (await database.releaseStatements(division.id, [current.entry], actor, now))[0];
   const fixed = await database.getStatement(division.id, current.saved.id);
   const approval = await database.approveStatement(release.id, links, actor, now);
-  const recall = await database.recallStatement(division.id, release.id, actor, now);
-  assert.equal((await database.recallStatement(division.id, release.id, actor, now)).id, recall.id);
+  const reopen = {approvalId:approval.id,reason:'Correct the service amount'};
+  await assert.rejects(database.recallStatement(division.id, release.id, actor, now), /Finalized/);
+  await assert.rejects(database.reopenStatement(division.id,release.id,{...reopen,approvalId:'stale'},actor,now),/no longer finalized/);
+  await assert.rejects(database.reopenStatement(division.id,release.id,{...reopen,reason:' '},actor,now),/reason/);
+  const recall = await database.reopenStatement(division.id,release.id,reopen,actor,now);
+  await assert.rejects(database.reopenStatement(division.id,release.id,reopen,actor,now),/no longer finalized/);
+  const [open] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(open.id,recall.draftId);
+  assert.equal(open.readyForPayment,false);
+  assert.equal(open.review,null);
+  assert.equal(open.release.recall.reason,reopen.reason);
+  await assert.rejects(database.releaseStatements(division.id,[current.entry],actor,now),/newer calculation/);
   assert.equal((await database.releasedStatements(links)).length, 0);
   await assert.rejects(database.releasedStatement(release.id, links), /not available/);
   await assert.rejects(database.approveStatement(release.id, links, actor, now), /current released/);
@@ -259,9 +269,16 @@ test('questions remain open through automatic approval; late and revised release
   await assert.rejects(database.replyStatementQuestion(question.id, { links }, { message: 'Thanks', expectedVersion: 1 }, providerActor, now), /conversation changed/);
   const reopened = await database.replyStatementQuestion(question.id, { links }, { message: 'I have one more question.', expectedVersion: 2 }, providerActor, now);
   assert.equal(reopened.status, 'awaiting_accounting');
+  const [final] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(final.readyForPayment,true);
+  await database.reopenStatement(division.id,release.id,{approvalId:final.release.approval.id,reason:'Review new records'},actor,now);
   const changed = await reviewed(database, statement(provider, 12000));
   const next = (await database.releaseStatements(division.id, [changed.entry], actor, new Date('2026-12-17T12:00:00Z')))[0];
   assert.equal((await database.releasedStatement(next.id, links)).approval.method, 'automatic');
+  const [late] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(late.readyForPayment,true);
+  assert.notEqual(late.release.approval.id,final.release.approval.id);
+  assert.equal(late.readiness.amountCents,12000);
   assert.equal((await database.statementQuestions({ links }))[0].releaseId, release.id);
   assert.equal((await database.statementQuestions({ links }))[0].statementVersion, 1);
 });
@@ -276,10 +293,15 @@ test('provider approval is explicit, foreign providers cannot see or change rele
   const approval = await database.approveStatement(release.id, links, { ...actor, role: 'provider' }, now);
   assert.equal(approval.method, 'provider');
   assert.equal((await database.approveStatement(release.id, links, actor, now)).id, approval.id);
+  await assert.rejects(database.saveStatement(statement(provider,15000),actor,now),/ready for payment/);
+  await database.reopenStatement(division.id,release.id,{approvalId:approval.id,reason:'Verify operating hours'},actor,now);
   const changed = await reviewed(database, statement(provider, 15000));
   const next = (await database.releaseStatements(division.id, [changed.entry], actor, now))[0];
   assert.equal((await database.releasedStatement(next.id, links)).approval, null);
-  assert.equal((await database.releasedStatement(release.id, links)).approval.id, approval.id);
+  assert.equal((await database.statementDelivery(division.id,release.statementId)).approval.id, approval.id);
+  assert.equal((await database.statementQueue(division.id,cycle.id))[0].readyForPayment,false);
+  await database.approveStatement(next.id,links,actor,now);
+  assert.equal((await database.statementQueue(division.id,cycle.id))[0].readyForPayment,true);
 });
 
 test('HTTP workflow recalculates before review/release, blocks stale amounts, isolates provider access and recovers from source failure', async t => {
@@ -349,8 +371,10 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
     assert.equal((await get(base + '/statement-queue?cycleId=' + cycle.id, employee)).status, scope === division.id ? 200 : 403);
     for (const [route, permission, body] of [
       ['/statement-reviews', 'statements.review', { statementId: 'missing' }],
+      ['/statement-adjustments', 'statements.review', { statementId: 'missing',kind:'credit' }],
       ['/statement-releases', 'statements.release', { entries: [{ statementId: 'missing', reviewId: 'missing' }] }],
       ['/statement-releases/missing/recall', 'statements.release', {}],
+      ['/statement-releases/missing/reopen', 'statements.release', {approvalId:'missing',reason:'Check amount'}],
       ['/statement-questions/missing/replies', 'statements.respond', { expectedVersion: 1, message: 'Fixture reply' }],
       ['/statement-runs', 'statements.review', { cycleId: cycle.id, refresh: true, statementId: 'missing' }],
     ]) assert.equal((await post(base + route, body, employee)).status, scope === division.id && permissions.includes(permission) ? 404 : 403, username + route);
@@ -399,20 +423,34 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await get('/api/provider/financials?cycle=' + cycle.id, providerHeaders)).status, 200);
   assert.equal(activityChecks, currentChecks);
   assert.equal((await get(base + '/statements/' + saved.id, providerHeaders)).status, 403);
-  const reviewResponse = await post(base + '/statement-reviews', { statementId: saved.id, contentHash: saved.contentHash });
+  const entry = {statementId:saved.id,contentHash:saved.contentHash,kind:'charge',amountCents:1234,
+    payeeType:'provider',payeeId:provider.id,date:cycle.endDate,description:'Replacement key'};
+  assert.equal((await post(base+'/statement-adjustments',entry,providerHeaders)).status,403);
+  assert.equal((await post(base+'/statement-adjustments',entry,{...staff,'Sec-Fetch-Site':'cross-site'})).status,403);
+  const receipt = await post(base+'/statement-adjustments',entry);
+  assert.equal(receipt.status,201);
+  const changed = await receipt.json();
+  assert.equal(changed.amountCents,cents-1234);
+  const updated = await (await get(base+'/statements/'+saved.id)).json();
+  assert.equal(updated.adjustmentHistory[0].description,entry.description);
+  assert.equal((await post(base+'/statement-adjustments',entry)).status,409);
+  const reviewResponse = await post(base + '/statement-reviews', { statementId: saved.id, contentHash: changed.contentHash });
   assert.equal(reviewResponse.status, 201); const review = await reviewResponse.json();
   cents = 12000;
   assert.equal((await post(base + '/statement-releases', { entries: [{ statementId: saved.id, reviewId: review.id }] })).status, 409);
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].review, null);
-  assert.equal((await database.getStatement(division.id, saved.id)).calculation.knownSubtotalCents, 12000);
+  assert.equal((await database.getStatement(division.id, saved.id)).calculation.knownSubtotalCents, 12000-1234);
   const current = (await database.statementQueue(division.id, cycle.id))[0];
   const nextReview = await (await post(base + '/statement-reviews', { statementId: current.id, contentHash: current.contentHash })).json();
   const viewFinancials = async () => {
     const response = await get('/api/provider/financials?cycle=' + cycle.id, providerHeaders);
     assert.equal(response.status, 200);
     const report = await response.json();
-    assert.equal(report.rows.length, 1);
+    assert.equal(report.rows.length, 2);
     assert.equal(report.rows[0].amountCents, 265);
+    assert.equal(report.rows[1].label,entry.description);
+    assert.equal(report.adjustmentsCents,-1234);
+    assert.equal(report.rows[1].finalized,report.rows[0].finalized);
     assert.ok(!JSON.stringify(report).includes('private-toll'));
     return report;
   };
@@ -430,7 +468,11 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal(afterPush.rows[0].finalized, true);
   assert.equal((await pollFinancials()).rows[0].finalized, true);
   assert.notEqual(afterPush.version, beforePush.version);
-  assert.equal((await get('/api/provider/statements/' + released.id, providerHeaders)).status, 200);
+  const visible = await (await get('/api/provider/statements/'+released.id,providerHeaders)).json();
+  assert.equal(visible.adjustments.at(-1).type,entry.description);
+  assert.equal(visible.adjustmentHistory,undefined);
+  assert.equal(visible.adjustmentIds,undefined);
+  assert.equal((await post(base+'/statement-adjustments',{...entry,contentHash:current.contentHash})).status,409);
   assert.equal((await post('/api/provider/statements/' + released.id + '/approve', {}, staff)).status, 403);
   assert.equal((await post('/api/provider/statements/' + released.id + '/approve', {}, providerHeaders)).status, 200);
   assert.equal((await viewFinancials()).rows[0].finalized, true);
@@ -438,6 +480,20 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal(questionResponse.status, 201); const question = await questionResponse.json();
   assert.equal((await post(base + '/statement-questions/' + question.id + '/replies', { expectedVersion: 1, message: 'The source reported one completed trip.' })).status, 201);
   assert.equal((await post(base + '/statement-releases', { entries: [{ statementId: current.id, reviewId: nextReview.id }] }, { ...staff, 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  const [finalized] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(finalized.readyForPayment,true);
+  const reopen = base + '/statement-releases/' + released.id + '/reopen';
+  const correction = {approvalId:finalized.release.approval.id,reason:'Recheck service'};
+  assert.equal((await post(reopen,correction,providerHeaders)).status,403);
+  assert.equal((await post(reopen,correction,{...staff,'Sec-Fetch-Site':'cross-site'})).status,403);
+  const reply = await post(reopen,correction);
+  assert.equal(reply.status,200);
+  const {draftId} = await reply.json();
+  const reopened = await database.getStatement(division.id,draftId);
+  assert.equal(reopened.adjustments.at(-1).type,entry.description);
+  assert.equal((await viewFinancials()).rows[0].finalized,false);
+  assert.equal((await get('/api/provider/statements/'+released.id,providerHeaders)).status,404);
+  assert.equal((await post(base+'/statement-reviews',{statementId:draftId,contentHash:reopened.contentHash})).status,201);
 });
 
 test('automatic drafts coalesce, retain unchanged versions, preserve releases and recover after source outages', async t => {
@@ -470,6 +526,20 @@ test('automatic drafts coalesce, retain unchanged versions, preserve releases an
   cents = 10000; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
   assert.equal((await database.statementQueue(division.id, cycle.id))[0].id, queue[0].id);
   assert.equal((await database.listStatements(division.id)).length, 2);
+  const approval = await database.approveStatement(release.id,links,actor,time);
+  const before = calls;
+  cents = 14500; time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  assert.equal(calls,before);
+  const [final] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(final.readyForPayment,true);
+  assert.equal(final.id,original.id);
+  assert.equal(final.readiness.amountCents,10000);
+  await database.reopenStatement(division.id,release.id,{approvalId:approval.id,reason:'Review corrected totals'},actor,time);
+  time = new Date(+time + 300000); await app.locals.statementAutomation.tick();
+  const [corrected] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(corrected.id,queue[0].id);
+  assert.equal(corrected.readyForPayment,false);
+  assert.equal(corrected.readiness.amountCents,14500);
 });
 
 test('an incomplete Orion check cannot replace the saved VDP with a missing weekly target', async t => {
@@ -592,4 +662,33 @@ test('draft using superseded extra-hour credit requires refresh before review or
   assert.equal(item.incentiveChanged,true);
   await assert.rejects(database.reviewStatement(division.id,{statementId:saved.id,contentHash:saved.contentHash},actor,now),/Schedule A incentive/);
   await assert.rejects(database.releaseStatements(division.id,[{statementId:saved.id,reviewId:'old'}],actor,now),/Schedule A incentive/);
+});
+
+test('credits and voids are audited, invalidate reviews, and cannot change source entries or bypass gaps',async t=>{
+  const {database} = await fixture(t);
+  const {saved,entry} = await reviewed(database);
+  const input = {statementId:saved.id,contentHash:saved.contentHash,payeeType:'provider',payeeId:provider.id,
+    date:cycle.startDate,amountCents:2005,description:'Extra service credit',kind:'credit'};
+  const post = patch => database.postStatementAdjustment(division.id,{...input,...patch},actor,now);
+  for (const patch of [{amountCents:0},{amountCents:-1},{amountCents:2.3},{payeeId:other.id},{payeeType:'operator'},
+    {date:'2026-11-15'},{date:'2026-11-30'},{description:' '},{treatment:'deduction'},{subtotal:5}]) await assert.rejects(post(patch));
+  const result = await post({});
+  assert.equal(result.amountCents,12005);
+  const [queued] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(queued.review,null);
+  await assert.rejects(database.releaseStatements(division.id,[entry],actor,now));
+  await assert.rejects(database.saveStatement(statement(),actor,now),/Adjustments changed/);
+  const [event] = await database.getStatementAdjustments(division.id,cycle.id);
+  assert.equal(event.createdBy.id,actor.id);
+  assert.equal((await database.providerFinanceInputs(division.id,other.id,cycle.id)).manualAdjustments.length,0);
+  const undo = {statementId:saved.id,contentHash:result.contentHash,payeeType:'provider',payeeId:provider.id,
+    kind:'void',voids:event.id,reason:'Duplicate receipt'};
+  await assert.rejects(database.postStatementAdjustment(division.id,{...undo,voids:'source-entry'},actor,now));
+  const reverted = await database.postStatementAdjustment(division.id,undo,actor,now);
+  assert.equal(reverted.amountCents,10000);
+  assert.notEqual(reverted.contentHash,saved.contentHash);
+  assert.equal((await database.getStatementAdjustments(division.id,cycle.id)).length,2);
+  assert.deepEqual((await database.getStatement(division.id,saved.id)).adjustments,[]);
+  assert.equal((await database.statementQueue(division.id,cycle.id))[0].review,null);
+  await assert.rejects(database.postStatementAdjustment(division.id,{...undo,contentHash:reverted.contentHash},actor,now));
 });

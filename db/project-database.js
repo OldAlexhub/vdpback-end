@@ -1,3 +1,4 @@
+import { checkAdjustmentHistory, manualLines, postAdjustment } from '../domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../auth/passwords.js';
@@ -13,7 +14,7 @@ import { accountStore } from '../auth/account-store.js';
 import { ALL_PERMISSIONS } from '../auth/access.js';
 import { reviewedCoreAdditions } from '../domain/reviewed-contract-core.js';
 import { providerHandoverRevisions } from '../domain/provider-handovers.js';
-import { statementWorkflow } from './statement-workflow.js';
+import { assertNotFinalized, statementWorkflow } from './statement-workflow.js';
 import { statementStream } from '../domain/statement-readiness.js';
 import { invoiceStore } from './invoice-store.js';
 import { statementTollEvidence } from '../domain/retained-tolls.js';
@@ -132,7 +133,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
     // Poll the applicable settings and delivery head without reading any draft bodies.
     async providerFinanceInputs(divisionId, providerId, cycleId) {
       const data = await read(['calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations',
-        'statementHoursCorrections', 'statementReleases', 'statementRecalls']);
+        'statementHoursCorrections', 'statementReleases', 'statementRecalls', ...(Array.isArray(cycleId) ? [] : ['statementAdjustments'])]);
       // Closure analytics span multiple cycles but never need a release body.
       const cycleIds = Array.isArray(cycleId) ? cycleId : [cycleId];
       const stream = Array.isArray(cycleId) ? null : [divisionId, 'provider', providerId, cycleId].join(':');
@@ -148,6 +149,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
           : { holiday: currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId) }),
         corrections: (data.statementHoursCorrections || []).filter(row => row.divisionId === divisionId
           && row.payeeType === 'provider' && row.payeeId === providerId && cycleIds.includes(row.cycleId)),
+        manualAdjustments: manualLines((data.statementAdjustments || []).filter(row => row.divisionId === divisionId
+          && row.payeeType === 'provider' && row.payeeId === providerId && row.cycleId === cycleId)),
         releaseId: pushed ? latest.id : null,
       };
     },
@@ -188,12 +191,30 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
       const data = await read(['statementHoursCorrections']);
       return (data.statementHoursCorrections || []).filter(row => row.divisionId === divisionId && row.cycleId === cycleId);
     },
+    async getStatementAdjustments(divisionId, cycleId) {
+      const data = await read(['statementAdjustments']);
+      return (data.statementAdjustments || []).filter(row => row.divisionId === divisionId && row.cycleId === cycleId);
+    },
+    async postStatementAdjustment(divisionId, input, actor, now = new Date()) {
+      if (typeof input?.statementId !== 'string' || !input.statementId) throw new StatementError('Choose a draft.');
+      let result;
+      await updateData(current => {
+        assertNotFinalized(current, current.statements?.find(row => row.id === input.statementId && row.division.id === divisionId));
+        const next = postAdjustment(current, divisionId, input, actor, now);
+        const saved = next.statements.find(row => row.id === input.statementId);
+        result = { id:saved.id, contentHash:saved.contentHash, version:saved.version, amountCents:saved.calculation.knownSubtotalCents };
+        return next;
+      }, ['statements','statementHeads','statementReleases','statementRecalls','statementApprovals','statementReviews','statementReviewInvalidations','statementAdjustments'],
+      { ids:[input.statementId] });
+      return result;
+    },
     async saveStatementHoursCorrection(divisionId, input, actor, now = new Date()) {
       let saved;
       await updateData(current => {
+        assertNotFinalized(current, current.statements?.find(row => row.id === input?.statementId && row.division.id === divisionId));
         saved = createStatementHoursCorrection(input, current, divisionId, actor, now, (message, status = 400) => { throw new StatementError(message, status); });
         return { ...current, statementHoursCorrections: [...(current.statementHoursCorrections || []), saved] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementHoursCorrections'], { ids: [input?.statementId].filter(Boolean) });
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementHoursCorrections'], { ids: [input?.statementId].filter(Boolean) });
       return structuredClone(saved);
     },
     async saveStatement(statement, actor, now = new Date()) {
@@ -201,6 +222,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
       const scopes = (statement.recipientSections || [statement]).map(section => ({ divisionId: statement.division.id, cycleId: statement.cycle.id,
         payeeType: section.payee?.type || 'provider', payeeId: section.payee?.id || section.provider.id }));
       await updateData((current) => {
+        assertNotFinalized(current, statement);
+        checkAdjustmentHistory(statement, current.statementAdjustments);
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
         if (!statementHoursAreCurrent(statement, current.statementHoursCorrections)) throw new StatementError('The draft’s hours correction changed. Refresh the VDP before saving.', 409);
         if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
@@ -235,7 +258,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
             ...(evidence.length ? [{ id: key, records: evidence }] : [])] } : {}),
           ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
           statementHeads: [...heads.filter(row => row.stream !== key && !removed.has(row.statementId)), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scopes.length === 1 ? scopes[0] : { any: scopes });
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections', 'statementAdjustments'], scopes.length === 1 ? scopes[0] : { any: scopes });
       return structuredClone(saved);
     },
     async getCalculationRevisions() {

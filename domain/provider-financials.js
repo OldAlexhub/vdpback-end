@@ -219,5 +219,5 @@ export async function calculateProviderFinancials({ warehouse, division, provide
   const report = await warehouse.statement(division.id, providerId, range, history, terms, null,
     hoursAmendments, holidayCalculation, null, statementHoursCorrections);
   if (!report || report.sourceChecks?.compassContractHours === false) throw new StatementError('Financial inputs could not be verified. Please try again.', 503);
-  return { ...report, terms };
+  return { ...report, terms, adjustments: [...(report.adjustments || []), ...(inputs.manualAdjustments || [])] };
 }

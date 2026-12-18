@@ -1,3 +1,4 @@
+import { applyStatementAdjustments } from '../domain/statement-adjustments.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildStatement } from '../domain/provider-statements.js';
@@ -64,4 +65,33 @@ test('compact combined metadata checks each recipient’s hours and holiday revi
   assert.equal(holidaysAreCurrent(summary, []), true);
   assert.equal(contractHoursAreCurrent(summary, [{ id: 'new-target', kind: 'contract_hours', divisionId: division.id, providerId: 'company', effectiveFrom: '2026-12-07' }]), false);
   assert.equal(holidaysAreCurrent(summary, [{ id: 'holiday', divisionId: division.id, cycleId: cycle.id }]), false);
+});
+
+test('manual entries belong to one dated payee section and reach the combined subtotal exactly once',async()=>{
+  let state={};
+  const db=createProjectDatabase({read:async()=>state,update:async mutator=>{state=await mutator(state);}});
+  const combined=combineTransitionStatements(make('operator',1492),make('provider',2566),transition);
+  const draft=await db.saveStatement(combined,actor);
+  const input={statementId:draft.id,contentHash:draft.contentHash,payeeType:'operator',payeeId:'individual',
+    kind:'credit',description:'Approved reimbursement',amountCents:400,date:'2026-12-06'};
+  await assert.rejects(db.postStatementAdjustment(division.id,{...input,date:'2026-12-07'},actor),/service period/);
+  const receipt=await db.postStatementAdjustment(division.id,input,actor);
+  assert.equal(receipt.amountCents,4458);
+  const adjusted=await db.getStatement(division.id,draft.id);
+  assert.deepEqual(adjusted.recipientSections.map(row=>row.calculation.knownSubtotalCents),[1892,2566]);
+  assert.deepEqual(adjusted.recipientSections.map(row=>row.adjustments.length),[1,0]);
+  const events=await db.getStatementAdjustments(division.id,cycle.id);
+  const refreshed=applyStatementAdjustments(combined,events);
+  assert.equal(refreshed.contentHash,adjusted.contentHash);
+  assert.equal(applyStatementAdjustments(refreshed,events).adjustments.length,1);
+  assert.equal((await db.saveStatement(refreshed,actor)).version,adjusted.version);
+  assert.deepEqual((await db.providerFinanceInputs(division.id,'company',cycle.id)).manualAdjustments,[]);
+  const moved = {...combined,recipientSections:combined.recipientSections.map((row,index)=>index ? row :
+    {...row,servicePeriod:{...row.servicePeriod,to:'2026-12-05'}})};
+  assert.throws(()=>applyStatementAdjustments(moved,events),/service dates/);
+  await db.postStatementAdjustment(division.id,{statementId:draft.id,contentHash:receipt.contentHash,
+    payeeType:input.payeeType,payeeId:input.payeeId,kind:'void',voids:events[0].id,reason:'Service date corrected'},actor);
+  const afterVoid=applyStatementAdjustments(moved,await db.getStatementAdjustments(division.id,cycle.id));
+  assert.equal(afterVoid.adjustments.length,0);
+  assert.equal(afterVoid.calculation.knownSubtotalCents,combined.calculation.knownSubtotalCents);
 });

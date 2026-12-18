@@ -1,3 +1,4 @@
+import { applyStatementAdjustments } from './domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
 import { untrustedCrossSite } from './auth/request-origin.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
@@ -62,6 +63,12 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     return { ...buildStatement({ division, cycle, data: { ...data, ...(payeeTransition ? { payeeTransition } : {}) }, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
   }
   async function preview(input, division, context = null) {
+    const statement = await previewRecipients(input, division, context);
+    if (division.code !== 'DIV_13') return statement;
+    const events = context?.adjustments || await database.getStatementAdjustments?.(division.id,statement.cycle.id);
+    return applyStatementAdjustments(statement,events);
+  }
+  async function previewRecipients(input, division, context) {
     const selected = await previewSingle(input, division, context);
     const transition = selected.payeeTransition;
     if (!transitionInCycle(transition, selected.cycle)) return selected;
@@ -110,8 +117,8 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
             const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
             await reconcileProviderHandovers(database, division, directory, now());
-            const [library, revisions, holidayCalculation, hoursCorrections] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId)]);
-            return { cycle, history, prepared, directory, library, revisions, holidayCalculation, hoursCorrections };
+            const [library, revisions, holidayCalculation, hoursCorrections, adjustments] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId), database.getStatementAdjustments?.(division.id,cycleId)]);
+            return { cycle, history, prepared, directory, library, revisions, holidayCalculation, hoursCorrections, adjustments };
           });
         }
         const directory = context?.directory || await warehouse.directory(division.id, history, history);
@@ -127,9 +134,11 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
         const heads = new Map(before.map(row => [`${row.payee.type}:${row.payee.id}`, row.contentHash]));
-        run.total = payees.length;
+        const finalized = new Set(before.filter(row => row.readyForPayment).map(row => row.payee.type + ':' + row.payee.id));
+        const open = payees.filter(row => !finalized.has(row.type + ':' + row.id));
+        run.total = open.length;
         run.phase = 'calculating';
-        for (const payee of payees) {
+        for (const payee of open) {
           run.currentPayee = payee.name;
           try {
             const calculatePayee = () => preview(run.selection || { providerId: payee.id, payeeType: payee.type, cycleId }, division, context);
@@ -217,6 +226,11 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const run = await generate(division, cycleId, request.session.user, false, null, 'holiday');
     response.status(202).json({ holiday, run: runStatus(run) });
   }));
+  app.post(base + '/statement-adjustments', requireStaff, handle(async (request, response, division) => {
+    if (division.code !== 'DIV_13') throw new StatementError('Statement adjustments are unavailable for this division.',404);
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit adjustments from the staff portal.',403);
+    response.status(201).json(await database.postStatementAdjustment(division.id,request.body,request.session.user,now()));
+  }));
   app.post(base + '/statement-hours-corrections', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit the hours correction from the staff portal.', 403);
     const correction = await database.saveStatementHoursCorrection(division.id, request.body, request.session.user, now());
@@ -243,6 +257,10 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     await freshReads(async () => { for (const entry of request.body.entries) await freshStatement(division, entry.statementId); });
     response.status(201).json({ releases: await database.releaseStatements(division.id, request.body.entries, request.session.user, now()) });
   }));
+  app.post(base + '/statement-releases/:releaseId/reopen', requireStaff, handle(async (request, response, division) => {
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Reopen VDPs from the staff portal.', 403);
+    response.json(await database.reopenStatement(division.id, request.params.releaseId, request.body, request.session.user, now()));
+  }, false));
   app.post(base + '/statement-releases/:releaseId/recall', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send the pull-back request as JSON.');
     response.json(await database.recallStatement(division.id, request.params.releaseId, request.session.user, now()));
@@ -278,7 +296,9 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   app.get(base + '/statements/:statementId', requireStaff, handle(async (request, response, division) => {
     const statement = await database.getStatement(division.id, request.params.statementId);
     if (!statement) throw new StatementError('This statement is not available in this division.', 404);
-    response.json({ ...statement, ...await database.statementDelivery(division.id, statement.id), readiness: statementReadiness(statement), stream: statementStream(statement), ...(!statement.payee && isIndependentGroup(statement.provider.name, statement.division.code) ? { legacyGroupedPayee: true } : {}) });
+    const adjustmentHistory = statement.adjustmentIds?.length
+      ? (await database.getStatementAdjustments(division.id,statement.cycle.id)).filter(row => statement.adjustmentIds.includes(row.id)) : [];
+    response.json({ ...statement, ...(adjustmentHistory.length ? {adjustmentHistory} : {}), ...await database.statementDelivery(division.id, statement.id), readiness: statementReadiness(statement), stream: statementStream(statement), ...(!statement.payee && isIndependentGroup(statement.provider.name, statement.division.code) ? { legacyGroupedPayee: true } : {}) });
   }, false));
   app.post(base + '/statements', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Save statements from the staff portal.', 403);

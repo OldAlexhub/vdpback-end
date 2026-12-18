@@ -44,13 +44,25 @@ export function registerInvoiceRoutes(app,{database,divisionDirectory,warehouse,
     const calculation=calculateInvoice(input,evidence,now());
     res.status(201).json(await database.saveInvoice(division,calculation,evidence,expectedId,req.session.user,now()));
   }));
+  async function download(res,invoice) {
+    const bytes = await exportInvoice(invoice);
+    const suffix = invoice.version ? '-v'+invoice.version : '';
+    const name = 'DIV13-Invoice-'+invoice.input.month+suffix+'.xlsx';
+    res.set('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .set('Cache-Control','private, no-store')
+      .set('Content-Disposition','attachment; filename="'+name+'"').send(bytes);
+  }
+  // Downloads do not create an invoice version, submit it or change its review state.
+  app.post(base+'/export',handle(async(req,res,division)=>{
+    const {input,sourceHash} = req.body || {};
+    const period = invoicePeriod(input?.month,now()), evidence = await load(division,period);
+    if (!sourceHash || sourceHash !== evidence.hash) throw new InvoiceError('Source figures changed. Refresh before downloading.',409);
+    await download(res,{...calculateInvoice(input,evidence,now(),{download:true}),evidence});
+  }));
   app.get(`${base}/:id/export`,handle(async(req,res,division)=>{
     const saved=await database.getInvoice(division.id,req.params.id);
     if(!saved)throw new InvoiceError('Invoice version not found.',404);
-    if(!saved.ready)throw new InvoiceError('Complete the invoice review before exporting.',409);
-    const bytes=await exportInvoice(saved);
-    const name=`DIV13-Invoice-${saved.input.month}-v${saved.version}.xlsx`;
-    res.set('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').set('Content-Disposition',`attachment; filename="${name}"`).send(bytes);
+    await download(res,saved);
   }));
   app.get(`${base}/:id`,handle(async(req,res,division)=>{
     const saved=await database.getInvoice(division.id,req.params.id);
