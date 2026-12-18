@@ -11,7 +11,7 @@ import { createApp } from '../app.js';
 import { calculationEngineView, createAgreement } from '../domain/calculation-engine.js';
 import { contractStatus } from '../domain/profile-contracts.js';
 import { createCalculationRevision } from '../domain/calculation-revisions.js';
-import { createContract, reviewTemplate, applyToProfile, latestTemplates, bundledTemplates, documentPdf } from '../contracting/workflow.js';
+import { createContract, reviewTemplate, applyToProfile, latestTemplates, bundledTemplates, documentPdf, documentForm, signDocument } from '../contracting/workflow.js';
 
 const id=(n)=>String(n).padStart(24,'0');
 const division={id:id(1),code:'DIV_13',name:'Division 13',serviceType:'standard'}, now=new Date('2026-12-04T17:00:00Z'),actor={id:'staff',username:'Tester'};
@@ -160,6 +160,62 @@ test('new onboarding packages derive core hours and time zone on the server and 
   assert.deepEqual(state.revisions.find(row=>row.kind==='schedules').terms.contractCore,core);
 });
 
+test('Division 13 keeps reviewed fields and offers only the two TUI forms without copying earlier PDFs', async () => {
+  const fresh=await bundledTemplates(division,[]);
+  assert.deepEqual(fresh.map(row=>row.financeId),['service-tui-2027','div13-provider']);
+  const previous=fresh.map(({formHash,...row})=>({...row,file:'legacy',version:3}));
+  previous[0].fields[0].label='Reviewed date';
+  previous.push({...previous[0],family:'bundled-service-standard-2027',financeId:'service-standard-2027',tuiMode:'non_tui'});
+  const added=await bundledTemplates(division,previous);
+  const all=[...previous,...added];
+  assert.equal(added[0].fields[0].label,'Reviewed date');
+  assert.ok(added.every(row=>row.formHash && !row.file && row.version===4));
+  assert.deepEqual(latestTemplates(all,division),added);
+  assert.deepEqual(await bundledTemplates(division,all),[]);
+  assert.equal(previous[0].file,'legacy');
+});
+
+test('signed digital forms reopen from data alone and reject changes after countersigning', async t => {
+  const {database,temp}=await setup(t);
+  const templates=await bundledTemplates(division,[]);
+  const payload={...input(provider),documents:templates.map(row=>({
+    branch:row.branch,templateId:row.id,routeIds:['route-option'],terms:{},
+  }))};
+  const mark=signature();
+  await database.updateContracting(async state=>{
+    state.templates=templates;
+    createContract(state,division,provider,payload,actor,now,undefined,routeOptions);
+    const c=state.contracts[0];
+    for (const party of ['contractor','countersigner']) {
+      for (const doc of c.documents) {
+        const placed=doc.fields.filter(f=>f.type==='initials'&&f.fillBy===party).slice(0,1).map(f=>f.id);
+        await signDocument(state,c,doc.id,party,{
+          name:party==='contractor'?provider.name:'Staff signer',title:'Owner',consent:true,placed,
+          signature:mark,initials:mark,expectedVersion:c.version,
+        },actor,now,{ip:'127.0.0.1',get:()=>''});
+      }
+    }
+  });
+  const reopened=await openProjectDatabase({uri:'demo://compass-finance',dataDirectory:temp});
+  const state=await reopened.getContractingState(), c=state.contracts[0];
+  assert.equal(c.status,'completed');
+  assert.equal(c.profileSync.status,'applied');
+  assert.ok(state.templates.every(t=>!t.file));
+  const [agreement,schedule]=c.documents;
+  assert.equal(documentForm(c,agreement).pages.at(-1).calendar.rows.length,29);
+  const view=documentForm(c,schedule);
+  assert.ok(view.fields.some(f=>f.type==='initials'&&f.image));
+  assert.ok(view.fields.some(f=>f.text==='309'));
+  assert.ok(view.terms.some(item=>item.text.includes('40 per week')));
+  for (const doc of c.documents) {
+    assert.ok(!doc.executedPdf&&!doc.file&&doc.signedDataHash);
+    const bytes=await documentPdf(state,c,doc);
+    assert.equal((await PDFDocument.load(bytes)).getPageCount(),doc.pageCount+2);
+  }
+  schedule.finance.terms.contractCore.weeklyHours++;
+  await assert.rejects(documentPdf(state,c,schedule),/signed document data has changed/);
+});
+
 test('contract preparation loads the bundled templates and Division Needs for an empty template store', async t => {
   const { database } = await setup(t);
   await database.updateContracting(state => { state.templates.length = 0; });
@@ -181,6 +237,15 @@ test('contract preparation loads the bundled templates and Division Needs for an
   assert.deepEqual(prepared.contractRoutes, routeOptions);
   assert.ok(prepared.templates.some(row => row.financeId === 'div13-provider' && row.status === 'ready'));
   assert.ok(prepared.templates.some(row => row.financeId === 'service-tui-2027' && row.status === 'ready'));
+  assert.equal(prepared.templates.length,2);
+  for (const row of prepared.templates) {
+    const path=origin+'/api/staff/divisions/'+division.id+'/contracting/templates/'+row.id;
+    assert.equal((await fetch(path+'/form')).status,401);
+    const form=await (await fetch(path+'/form',{headers:{cookie}})).json();
+    assert.equal(form.pages.length,row.pageCount);
+    const bytes=await (await fetch(path+'/pdf',{headers:{cookie}})).arrayBuffer();
+    assert.equal((await PDFDocument.load(bytes)).getPageCount(),row.pageCount);
+  }
   const refreshed = await fetch(`${url}&refresh=true`, { headers: { cookie } });
   assert.equal(refreshed.status, 200);
   assert.deepEqual((await refreshed.json()).templates, prepared.templates);

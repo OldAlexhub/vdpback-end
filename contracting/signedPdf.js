@@ -1,7 +1,8 @@
-// Writes answers, signatures and initials onto the original PDF and adds a signing record page.
+// Render versioned digital forms on demand. Earlier PDF-based packages retain their original layout.
 import crypto from 'node:crypto';
 import { PDFDocument, PDFName, StandardFonts, rgb } from '@cantoo/pdf-lib';
-import { printValue, isMark } from './answers.js';
+import { printValue } from './answers.js';
+import { renderForm, formFields } from './formLayout.js';
 import { FUEL_BENCHMARKS } from '../domain/fuel-rules.js';
 
 const INK = rgb(0.05, 0.09, 0.32);
@@ -24,7 +25,7 @@ function fitText(page, font, text, box, { max = 11, min = 5, align = 'left', col
 }
 
 export async function buildPdf(original, doc, contract, { record = false } = {}) {
-  const pdf = await PDFDocument.load(original, { updateMetadata: false });
+  const pdf = doc.formHash ? await renderForm(doc) : await PDFDocument.load(original, { updateMetadata: false });
 
   // SignNow leaves an empty certificate field behind. Writing on the page would make it show as broken.
   pdf.catalog.delete(PDFName.of('AcroForm'));
@@ -47,30 +48,20 @@ export async function buildPdf(original, doc, contract, { record = false } = {})
     return images.get(dataUrl);
   };
 
-  for (const f of doc.fields) {
-    const v = doc.values?.[f.id];
+  for (const f of formFields(doc)) {
     const page = pages[f.page - 1];
-    if (!page || v === undefined || v === null || v === '') continue;
+    if (!page) continue;
     const { width: W, height: H } = page.getSize();
     const box = { x: f.x * W, w: f.w * W, h: f.h * H, y: H - (f.y + f.h) * H };
-
-    if (isMark(f)) {
-      const mark = doc[f.fillBy]?.[f.type];
-      if (!mark?.image) continue;
-      const img = await embed(mark.image);
+    if (f.image) {
+      const img = await embed(f.image);
       const k = Math.min(box.w / img.width, (box.h + 3) / img.height);
       const w = img.width * k;
       page.drawImage(img, { x: box.x + (f.type === 'initials' ? (box.w - w) / 2 : 3), y: box.y + 0.5, width: w, height: img.height * k });
-    } else if (f.type === 'days' && f.slots?.length) {
-      const slots = f.slots;
-      // Seven days can land on six blanks; the last blank then takes the remainder.
-      const parts = v.length <= slots.length ? v : [...v.slice(0, slots.length - 1), v.slice(slots.length - 1).join('/')];
-      parts.forEach((d, i) => fitText(page, font, d, { ...box, x: slots[i].x * W, w: slots[i].w * W }, { max: 9.5, align: 'center' }));
     } else {
-      fitText(page, font, printValue(f, v), box, { max: 10.5, align: ['number', 'time'].includes(f.type) ? 'center' : 'left' });
+      fitText(page, font, f.text, box, { max: f.type === 'days' ? 9.5 : 10.5, align: ['number', 'time','days'].includes(f.type) ? 'center' : 'left' });
     }
   }
-
   if (doc.finance) addTerms(pdf, { font, bold, doc, contract });
   if (record) addRecord(pdf, { font, bold, doc, contract });
   pdf.setTitle(`${contract.number} ${doc.variant} ${doc.branch === 'schedulea' ? 'Schedule A' : 'Service Agreement'}`);
@@ -89,9 +80,15 @@ function addTerms(pdf, { font, bold, doc, contract }) {
     for (const word of words) { if (font.widthOfTextAtSize(`${text} ${word}`,10) > 510 && text) { draw(); text = ''; } text += (text ? ' ' : '') + word; }
     if (text) draw();
   };
+  for (const item of contractTerms(doc,contract)) line(item.text,item.strong);
+}
+
+export function contractTerms(doc,contract) {
+  const lines = [];
+  const line = (text,strong=false) => lines.push({text,strong});
   line(`${contract.number} | ${contract.contractor.company}`,true);
   line(`Effective: ${contract.effectiveDate} | ${doc.name}`);
-  line('These payee-specific terms accompany the reference document and are included in the electronic signature.'); y -= 10;
+  line('These payee-specific terms accompany the reference document and are included in the electronic signature.');
   const terms = doc.finance.terms;
   if (terms.rates) {
     const method = { hour:'System utilization hours',trip:'Completed trips',distance:'Trip mileage bands','online hour':'Uber online hours',review:'Requires configuration' }[terms.rules?.model] || terms.paymentBasis;
@@ -115,6 +112,7 @@ function addTerms(pdf, { font, bold, doc, contract }) {
     for (const rule of terms.uberStandards || []) line(`${rule.label}: ${rule.requirement}`);
   }
   for (const note of String(terms.notes || '').split('\n').filter(Boolean)) line(note);
+  return lines;
 }
 
 function addRecord(pdf, { font, bold, doc, contract }) {
@@ -125,14 +123,20 @@ function addRecord(pdf, { font, bold, doc, contract }) {
   const line = () => page.drawLine({ start: { x: L, y }, end: { x: 556, y }, thickness: 0.6, color: rgb(0.8, 0.8, 0.83) });
   const when = (d) => (d ? new Date(d).toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'long', timeZone: 'America/New_York' }) : 'Not signed');
 
-  text('Signing record', L, 22, bold);
+  text(doc.formHash ? 'Certificate of Electronic Signing' : 'Signing record', L, 22, bold);
   y -= 20; text(`Contract ${contract.number}`, L, 10.5, font, GREY);
   y -= 22; line();
 
   const pair = (k, v) => { y -= 19; text(k, L, 9.5, font, GREY); fitText(page, font, v, { x: L + 128, w: 372, y: y - 2.6 }, { max: 10, color: BLACK }); };
   pair('Document', `${doc.branch === 'schedulea' ? `Schedule A, Division ${doc.division ?? '-'}` : 'Service Agreement'}, ${doc.variant}`);
-  pair('Source file', `${doc.filename} (version ${doc.templateVersion})`);
-  pair('Source SHA-256', doc.sourceSha256);
+  if (doc.formHash) {
+    pair('Digital form', doc.name + ' (version ' + doc.templateVersion + ')');
+    pair('Form SHA-256', doc.formHash);
+    pair('Signed data SHA-256', doc.signedDataHash || 'Awaiting countersignature');
+  } else {
+    pair('Source file', `${doc.filename} (version ${doc.templateVersion})`);
+    pair('Source SHA-256', doc.sourceSha256);
+  }
   pair('Contractor', contract.contractor.company);
   pair('Effective date', printValue({ type: 'date' }, contract.effectiveDate));
   if (contract.presentedAt) pair('Presentation', `Played to the end, ${when(contract.presentedAt)}`);
@@ -150,7 +154,7 @@ function addRecord(pdf, { font, bold, doc, contract }) {
     const count = (type) => doc.fields.filter((f) => f.fillBy === role && f.type === type && doc.values?.[f.id]).length;
     const marks = [[count('signature'), 'signature'], [count('initials'), 'initial']].filter(([n]) => n).map(([n, w]) => `${n} ${w}${n > 1 ? 's' : ''}`);
     if (marks.length) pair('Placed', marks.join(', '));
-    if (p.ip) pair('IP address', p.ip);
-    if (p.userAgent) pair('Device', p.userAgent.slice(0, 150));
+    if (!doc.formHash && p.ip) pair('IP address', p.ip);
+    if (!doc.formHash && p.userAgent) pair('Device', p.userAgent.slice(0, 150));
   }
 }

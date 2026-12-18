@@ -2,7 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
-import { buildPdf } from './signedPdf.js';
+import { buildPdf, contractTerms } from './signedPdf.js';
+import { digitalPages, digitalTemplates, division13Template, fingerprint } from './digitalForms.js';
+import { formFields, renderForm, validateImage } from './formLayout.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
 import { createCalculationRevision, RevisionError, validateTermsDate } from '../domain/calculation-revisions.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
@@ -14,7 +16,9 @@ import { selectedContractRoutes } from '../domain/contract-route-options.js';
 export const fail = (message, status = 400) => { throw new RevisionError(message, status); };
 const text = (value, label, max = 160, required = true) => { if (typeof value !== 'string' || value.length > max || (required && !value.trim())) fail(`Enter ${label} (up to ${max} characters).`); return value.trim(); };
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
-export const availableTemplate = (row, division) => !row.divisionCodes?.length || row.divisionCodes.includes(division.code);
+export const availableTemplate = (row, division) =>
+  (!row.divisionCodes?.length || row.divisionCodes.includes(division.code)) &&
+  (division.code !== 'DIV_13' || !row.family.startsWith('bundled-') || (row.formHash && division13Template(row)));
 export const templateView = ({ file, text: ignoredText, ...row }) => row;
 export const latestTemplates = (rows, division = null) => {
   const available = division ? rows.filter((row)=>availableTemplate(row,division)) : rows;
@@ -23,6 +27,7 @@ export const latestTemplates = (rows, division = null) => {
 export const scope = (payee) => ({ providerId: payee.type === 'provider' ? payee.id : null, operatorId: payee.type === 'operator' ? payee.id : null });
 
 export async function bundledTemplates(division, existing) {
+  if (division.code === 'DIV_13') return digitalTemplates(existing);
   const rows = [...catalog.agreements.map((row) => ({ ...row, branch: 'serviceagreement' })), ...catalog.schedules.filter((row) => row.divisionCodes.includes(division.code)).map((row) => ({ ...row, branch: 'schedulea' }))];
   const added = [];
   for (const row of rows) {
@@ -88,6 +93,7 @@ export function createContract(state, division, payee, input, actor, now, introV
   for (const selected of [...chosen].sort((a,b) => a.branch === b.branch ? 0 : a.branch === 'serviceagreement' ? -1 : 1)) {
     const template = state.templates.find((row) => row.id === selected.templateId && row.branch === selected.branch && availableTemplate(row,division));
     if (!template || template.status !== 'ready') fail('Choose a reviewed template from this division.');
+    if (template.formHash) digitalPages(template);
     const finance = (template.branch === 'schedulea' ? view.schedules : view.agreements).find((row) => row.id === template.financeId);
     if (!finance) fail('This template is not available at the selected effective date.');
     if (!latestTemplates(state.templates,division).some(row=>row.id===template.id)) fail('The template changed. Refresh before preparing the contract.',409);
@@ -150,7 +156,7 @@ export function createContract(state, division, payee, input, actor, now, introV
 export function publicView(contract, introVideoPolicy) {
   return { number: contract.number, status: contract.status, effectiveDate: contract.effectiveDate, version: contract.version, contractor: contract.contractor,
     introVideo: effectiveIntroVideo(contract, introVideoPolicy),
-    documents: contract.documents.map((doc) => ({ id: doc.id, branch: doc.branch, name: doc.name, status: doc.status, fields: doc.fields, values: doc.values, locked: locked(contract,doc,'contractor'), contractor: doc.contractor && { name: doc.contractor.name, signedAt: doc.contractor.signedAt }, countersigner: doc.countersigner && { name: doc.countersigner.name, signedAt: doc.countersigner.signedAt } })) };
+    documents: contract.documents.map((doc) => ({ id: doc.id, formHash: doc.formHash, branch: doc.branch, name: doc.name, status: doc.status, fields: doc.fields, values: doc.values, locked: locked(contract,doc,'contractor'), contractor: doc.contractor && { name: doc.contractor.name, signedAt: doc.contractor.signedAt }, countersigner: doc.countersigner && { name: doc.countersigner.name, signedAt: doc.countersigner.signedAt } })) };
 }
 export function staffView(contract) { const { documents, ...rest } = contract; return { ...rest, documents: documents.map(({ executedPdf, file, ...doc }) => doc) }; }
 export function findContract(state, divisionId, id) { const contract = state.contracts.find((row) => row.id === id && row.division.id === divisionId); if (!contract) fail('Contract not found.',404); return contract; }
@@ -172,6 +178,11 @@ export async function signDocument(state, contract, docId, party, input, actor, 
   }
   applyAnswers(doc,party,input.values || {}); autofill(doc,contract,party,{name,title,date:currentCalendarDate(now)});
   const signature = cleanMark(input.signature,'signature'), initials = cleanMark(input.initials,'initials');
+  if (doc.formHash) {
+    digitalPages(doc);
+    await validateImage(signature);
+    await validateImage(initials);
+  }
   const marks = doc.fields.filter((row) => row.fillBy === party && isMark(row) && (row.required || (Array.isArray(input.placed) && input.placed.includes(row.id))));
   for (const field of marks) doc.values[field.id] = now.toISOString();
   requireComplete(doc,party);
@@ -179,9 +190,13 @@ export async function signDocument(state, contract, docId, party, input, actor, 
   if (party === 'contractor') { contract.consentAt ||= now.toISOString(); doc.status = 'awaiting_countersign'; }
   else { doc.status = 'completed'; doc.completedAt = now.toISOString(); }
   doc.data = shapeData(doc); delete doc.markModified; Object.assign(original,doc);
-  const pdf = await documentPdf(state,contract,original);
+  if (original.formHash) {
+    if (party === 'countersigner') original.signedDataHash = signedDataHash(contract,original);
+  } else {
+    const pdf = await documentPdf(state,contract,original);
+    if (party === 'countersigner') { original.executedPdf = pdf.toString('base64'); original.executedSha256 = hash(pdf); }
+  }
   if (video && !contract.introVideo?.completedAt) contract.introVideo = video;
-  if (party === 'countersigner') { original.executedPdf = pdf.toString('base64'); original.executedSha256 = hash(pdf); }
   refreshStatus(contract); log(contract,name,party === 'contractor' ? 'signed' : 'countersigned',now);
   if (contract.status === 'completed') applyToProfile(state,contract,actor,now);
   return party === 'contractor' ? publicView(contract, introVideoPolicy) : staffView(contract);
@@ -202,8 +217,34 @@ export function applyToProfile(state, contract, actor, now) {
   } catch (error) { if (!(error instanceof RevisionError)) throw error; contract.profileSync = { status: 'needs_review', message: error.status === 409 ? 'Profile terms changed while this contract was being signed. Review the completed contract against the current profile terms.' : error.message }; }
 }
 
+function signedDataHash(contract, doc) {
+  // Exclude changing package status, later document signatures and download times.
+  return fingerprint([contract.id,contract.number,contract.division.id,contract.payee.type,contract.payee.id,
+    contract.effectiveDate,contract.contractor.company,contract.consentAt,doc.id,doc.templateId,doc.templateVersion,
+    doc.formHash,doc.fields,doc.values,doc.finance,doc.contractor,doc.countersigner,doc.completedAt]);
+}
+
+function verifyDigitalDocument(contract,doc) {
+  if (doc.status === 'completed' && doc.signedDataHash !== signedDataHash(contract,doc))
+    fail('The signed document data has changed. Contact Contracting.',409);
+}
+
+export function documentForm(contract,doc) {
+  verifyDigitalDocument(contract,doc);
+  return {pages:digitalPages(doc),fields:formFields(doc),terms:contractTerms(doc,contract)};
+}
+
+export async function templatePdf(template) {
+  if (template.formHash) return Buffer.from(await (await renderForm(template)).save());
+  return Buffer.from(template.file,'base64');
+}
+
 export async function documentPdf(state, contract, doc) {
   if (doc.executedPdf) return Buffer.from(doc.executedPdf,'base64');
+  if (doc.formHash) {
+    verifyDigitalDocument(contract,doc);
+    return (await buildPdf(null,doc,contract,{record:!!doc.contractor?.signedAt})).bytes;
+  }
   const template = state.templates.find((row) => row.id === doc.templateId);
   if (!template) fail('The pinned PDF is unavailable.',404);
   return (await buildPdf(Buffer.from(template.file,'base64'),doc,contract,{record:!!doc.contractor?.signedAt})).bytes;
