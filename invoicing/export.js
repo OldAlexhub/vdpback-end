@@ -107,6 +107,8 @@ export async function exportInvoice(invoice) {
   // of a full-month performance rate when Excel recalculates the sheet.
   const partialMetrics = new Set(METRIC_FIELDS.filter(field => invoice.metrics[field.key]?.complete === false)
     .map(field => 'C'+field.row));
+  // Keep C19 ready for an external passenger count entered directly in Excel.
+  if (invoice.metrics.passengers?.basis === 'external report' && metrics.C11 == null) partialMetrics.delete('C11');
   const ratio = (a,b,formula,value) => partialMetrics.has(a) || partialMetrics.has(b) ? null : guarded('AND(ISNUMBER('+a+'),ISNUMBER('+b+'),'+b+'>0)',formula,value);
   Object.assign(metrics,{
     C10:ratio('C9','C7','C9/C7',derived.fulfillment), C15:paratransit ? derived.otp : ratio('C14','C9','1-C14/C9',derived.otp),

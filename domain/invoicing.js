@@ -109,6 +109,12 @@ export function calculateInvoice(input,evidence,now=new Date(),{download=false}=
       continue;
     }
     const override=amount(input.metrics?.[field.key],field.label,{integer:field.type==='count'});
+    if (field.key === 'passengers') {
+      normalized.metrics.passengers = override;
+      metrics.passengers = { value: override, complete: override !== null, basis: 'external report' };
+      if (override !== null) manual.push(field.label);
+      continue;
+    }
     normalized.metrics[field.key]=override;metrics[field.key]={value:override??evidence.metrics?.[field.key]??null,complete:override!==null||evidence.fieldCoverage?.[field.key]?.complete!==false,basis:override!==null?'manual':'warehouse'};
     if(override!==null)manual.push(field.label);
   }

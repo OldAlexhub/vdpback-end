@@ -171,10 +171,12 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   for (const [key, value] of Object.entries({ shortTrips: mileage.filter(t => t.miles <= 3).length, middleTrips: mileage.filter(t => t.miles > 3 && t.miles <= 8).length,
     longTrips: mileage.filter(t => t.miles > 8).length, excessMiles: round(mileage.reduce((n, t) => n + Math.max(0, t.miles - 8), 0)) }))
     coverage(quantities, key, mileage.length || reconciled && totalTrips === 0 ? value : null, mileage.length, totalTrips, 'trips', reconciled && mileage.length === totalTrips, 'Reconciled trip mileage');
-  for (const [key, rows, value] of [['revenueMiles', mileage, round(sum(mileage, 'miles'))], ['passengers', passengers, sum(passengers, 'passengers')],
+  for (const [key, rows, value] of [['revenueMiles', mileage, round(sum(mileage, 'miles'))],
     ['lateTrips', timing, timing.filter(t => Date.parse(t.actualPickupAt) - Date.parse(t.scheduledPickupAt) > 900000).length]])
     coverage(metrics, key, rows.length || reconciled && totalTrips === 0 ? value : null, rows.length, totalTrips, 'trips', reconciled && rows.length === totalTrips,
-      key === 'lateTrips' ? 'Scheduled pickup + 15 minutes' : key === 'revenueMiles' ? 'Reconciled trip mileage' : 'Reported trip passengers');
+      key === 'lateTrips' ? 'Scheduled pickup + 15 minutes' : 'Reconciled trip mileage');
+  // Trip passenger counts do not represent the external monthly passenger report.
+  notes.passengers = 'Enter the total from the external passenger report.';
   const accepted = trips.filter(t => instant(t.acceptedAt));
   notes.eligibleUnfulfilled = 'All events require a cancellation time from 0 to 60 minutes before scheduled pickup, including no-shows.';
   notes.revenueHours = 'Published duty system utilization hours; confirm the invoice reporting definition.';
@@ -232,7 +234,9 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     const pending = tickets.filter(t => t.kind === 'complaint' && !['valid', 'invalid'].includes(t.validity)).length;
     coverage(metrics, 'complaints', tickets.filter(t => t.kind === 'complaint' && t.validity === 'valid').length, tickets.length - pending, tickets.length, 'tickets', !pending, 'Compass valid complaints');
     coverage(metrics, 'compliments', tickets.filter(t => t.kind === 'commendation').length, tickets.length, tickets.length, 'tickets', true, 'Compass commendations');
-    if (pending) notes.complaints = `${pending} complaint(s) await validity review in Compass.`;
+    const invalid = tickets.filter(t => t.kind === 'complaint' && t.validity === 'invalid').length;
+    notes.complaints = `Based on date received. Excluded ${invalid} invalid and ${pending} pending complaints.`;
+    notes.compliments = 'Compass commendations received during this period.';
   } else if (settings.length === 1 && reports.feedback?.length === 1 && (!start || period.from.slice(0, 7) < start)) {
     for (const key of ['complaints', 'compliments']) if (number(reports.feedback[0][key]) !== null)
       coverage(metrics, key, number(reports.feedback[0][key]), 1, 1, 'monthly report', true, 'Compass monthly feedback');
@@ -249,6 +253,8 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
       acceptedTimestamps: accepted.length, cancelled: statuses.size ? [...statuses.values()].filter(s => s.size === 1 && s.has('cancelled')).length : null,
       noShows: statuses.size ? [...statuses.values()].filter(s => s.size === 1 && s.has('no_show')).length : null,
       otherSourceTrips: sum(facts.filter(f => f.source !== 'pivit'), 'completedTrips'), sources: [...new Set(facts.map(f => f.source))].sort(),
+      reportedFareCents: fares.some(row => row.value !== null)
+        ? fares.reduce((total, row) => total + Math.round((row.value ?? 0) * 100), 0) : null,
       fareAmountTrips: completed.filter(t => number(t.fareCollection?.collectedAmount) !== null).length, fareExpectedTrips: totalTrips } };
   return { ...result, hash: createHash('sha256').update(JSON.stringify(result)).digest('hex') };
 }

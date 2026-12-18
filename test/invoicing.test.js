@@ -27,14 +27,14 @@ function memoryStore(){let data={version:1,users:[]},queue=Promise.resolve();con
 
 test('invoice mileage bands, strict 15-minute threshold and rates are independent of provider terms',()=>{
   const source=evidence();assert.deepEqual(source.quantities,{shortTrips:2,middleTrips:2,longTrips:1,excessMiles:.5,eligibleUnfulfilled:0});
-  assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,8);assert.equal(source.metrics.lateTrips,1);assert.equal(source.metrics.revenueHours,10.25);
+  assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,undefined);assert.equal(source.metrics.lateTrips,1);assert.equal(source.metrics.revenueHours,10.25);
   assert.equal(source.metrics.offered,5);assert.equal(source.metrics.accepted,5);assert.equal(source.quantities.eligibleUnfulfilled,0);
   const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.ready,true);assert.equal(invoice.totalCents,265220);assert.equal(invoice.derived.otp,.8);
   assert.equal(invoice.fareQuantity,null);assert.equal(invoice.fareValueCents,null);
 });
 test('unknown detail and conflicting trips retain other known figures but cannot become complete billing',()=>{
   let {snapshot,batch,trips}=fixture();trips[1].googleCalculatedMileage=null;trips[2].passengerCount=null;
-  let source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.quantities.shortTrips,1);assert.equal(source.fieldCoverage.shortTrips.complete,false);assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,6);assert.equal(source.fieldCoverage.passengers.complete,false);
+  let source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.quantities.shortTrips,1);assert.equal(source.fieldCoverage.shortTrips.complete,false);assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,undefined);assert.equal(source.coverage.passengersKnown,4);
   assert.equal(calculateInvoice(readyInput(),source,now).totalCents,null);assert.equal(calculateInvoice(readyInput(),source,now).ready,false);
   ({snapshot,batch,trips}=fixture());delete trips[0].googleCalculatedMileage;batch.collectedAt='2026-11-03T14:00:00Z';batch.trips=[{tripNumber:'1',googleCalculatedMileage:9}];
   source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.quantities.shortTrips,1);assert.equal(source.fieldCoverage.shortTrips.complete,false);
@@ -72,12 +72,12 @@ test('a mileage disagreement preserves agreeing passenger, timing and fare field
   trips[0].fareCollection={collectedAmount:1.75,mediaType:'Cash'};
   batch.publishedLedgerRows[0].tripRecords.push({...trips[0],googleCalculatedMileage:20});
   let source=buildInvoiceEvidence(snapshot,[batch]);
-  assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,8);assert.equal(source.metrics.lateTrips,1);
-  assert.equal(source.fieldCoverage.passengers.complete,true);assert.equal(source.fieldCoverage.lateTrips.complete,true);
+  assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,undefined);assert.equal(source.metrics.lateTrips,1);
+  assert.equal(source.coverage.passengersKnown,5);assert.equal(source.fieldCoverage.lateTrips.complete,true);
   assert.equal(source.fieldCoverage.shortTrips.complete,false);assert.equal(source.fares[0].value,1.75);
   assert.ok(source.issues.some(issue=>issue.detailField==='miles'));
   batch.publishedLedgerRows[0].tripRecords.push({...trips[0],tripStatus:'cancelled'});
-  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.fieldCoverage.passengers.complete,false);assert.equal(source.fares.length,0);
+  source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.coverage.passengersKnown,4);assert.equal(source.fares.length,0);
 });
 test('unpublished or wrong-period detail never bills; mixed reports keep canonical published operational totals',()=>{
   const {snapshot,batch}=fixture();assert.equal(buildInvoiceEvidence(snapshot,[{...batch,publishedAt:null}]).quantities.shortTrips,undefined);
@@ -156,7 +156,6 @@ test('four-tab Excel download keeps the template layout and extends only overflo
 test('unfinished exports include saved partial quantities, metrics, fares and zeroes, with unknown inputs left blank',async()=>{
   const source=evidence();
   source.fieldCoverage.shortTrips.complete=false;
-  source.fieldCoverage.passengers.complete=false;
   source.fieldCoverage.lateTrips.complete=false;
   source.fares=[{sourceKey:'pivit-fares:source',date:'2026-11-01',driver:'Driver',duty:'300',value:4,complete:false}];
   const input={...defaultInvoice('2026-11',now),fares:source.fares,invoiceDate:'',metrics:{compliments:0},incidents:[{description:'Under review'}]};
@@ -165,14 +164,14 @@ test('unfinished exports include saved partial quantities, metrics, fares and ze
   const zip=unzipSync(await exportInvoice({...invoice,evidence:source}));
   const sheet=i=>strFromU8(zip['xl/worksheets/sheet'+i+'.xml']);
   const cell=(i,ref)=>sheet(i).match(new RegExp('<c r="'+ref+'"[^>]*?(?:/>|>.*?</c>)'))[0];
-  for(const [i,refs] of [[1,['C5','C7','I25','I40','I46']],[2,['C18','C19','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','A3','J2','K2']]]){
+  for(const [i,refs] of [[1,['C5','C7','I25','I40','I46']],[2,['C11','C18','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','A3','J2','K2']]]){
     for(const ref of refs) assert.match(cell(i,ref),/\/>$/,ref);
   }
   assert.match(cell(1,'H13'),/<v>2<\/v>/);
   assert.match(cell(1,'H12'),/<v>2<\/v>/);
   assert.match(cell(1,'I12'),/<v>52<\/v>/);
   assert.match(cell(2,'C2'),/<v>2<\/v>/);
-  assert.match(cell(2,'C11'),/<v>8<\/v>/);
+  assert.match(cell(2,'C19'),/C18\*10000\/C11/);
   assert.match(cell(2,'C14'),/<v>1<\/v>/);
   assert.match(cell(4,'H2'),/<v>4<\/v>/);
   assert.match(cell(2,'C20'),/<v>0<\/v>/);
@@ -202,7 +201,7 @@ test('confirmed non-Pivit detail is reconciled, scoped, deduplicated and exclude
   snapshot.facts.push({...snapshot.facts[0],id:'spare',source:'spare',submissionId:'submission',date:'2026-11-01',sourceDutyId:'spare-duty',completedTrips:1});
   const row={date:'2026-11-01',sourceDutyId:'spare-duty',operator:'operator',tripRecords:[{sourceTripId:'S1',tripStatus:'performed',inVehicleMiles:2,googleCalculatedMileage:99,passengerCount:1}]};
   const submission={_id:'submission',division:division.id,status:'confirmed',source:'spare',rows:[row,{...row}, {...row,supersededBy:'new',tripRecords:[{sourceTripId:'old',tripStatus:'performed'}]}]};
-  let result=buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]});assert.equal(result.metrics.fulfilled,6);assert.equal(result.metrics.passengers,9);assert.equal(result.quantities.shortTrips,3);assert.equal(result.fieldCoverage.shortTrips.complete,true);
+  let result=buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]});assert.equal(result.metrics.fulfilled,6);assert.equal(result.coverage.passengersKnown,6);assert.equal(result.quantities.shortTrips,3);assert.equal(result.fieldCoverage.shortTrips.complete,true);
   assert.equal(result.trips.find(trip=>trip.reference==='S1').mileageBasis,'spare_in_vehicle_miles');
   row.tripRecords[0].inVehicleMiles=0;assert.equal(buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]}).trips.find(trip=>trip.reference==='S1').miles,0);
   delete row.tripRecords[0].inVehicleMiles;assert.equal(buildInvoiceEvidence(snapshot,[batch],{submissions:[submission]}).fieldCoverage.shortTrips.complete,false);
@@ -232,7 +231,7 @@ test('fare collections and Compass tickets populate draft logs with pinned evide
   const reports={incidents:[{_id:'case',division:division.id,occurredDate:'2026-11-02',eventType:'Accident',ticketNumber:'SAFE-1',preventability:'pending',description:'Reported event',revision:3}],
     feedbackSettings:[{customerServiceTicketStartMonth:'2026-10'}],feedback:[{complaints:99,compliments:99}],feedbackTickets:[{_id:'valid',division:division.id,receivedDate:'2026-11-02',kind:'complaint',validity:'valid'},{_id:'pending',division:division.id,receivedDate:'2026-11-02',kind:'complaint',validity:'pending'},{_id:'good',division:division.id,receivedDate:'2026-11-02',kind:'commendation'}]};
   const source=buildInvoiceEvidence(snapshot,[batch],reports),input=invoiceInputWithEvidence(readyInput(),source);
-  assert.equal(input.fares[0].value,1.75);assert.equal(input.fares[0].tickets,null);assert.equal(input.fares[0].other,null);assert.equal(input.fares[0].complete,false);assert.equal(source.coverage.fareAmountTrips,2);
+  assert.equal(input.fares[0].value,1.75);assert.equal(input.fares[0].tickets,null);assert.equal(input.fares[0].other,null);assert.equal(input.fares[0].complete,false);assert.equal(source.coverage.fareAmountTrips,2);assert.equal(source.coverage.reportedFareCents,175);
   assert.match(input.fares[0].media,/Paper Access monthly pass: 1/);assert.equal(input.incidents[0].ruling,'Pending');assert.equal(source.metrics.accidents,1);assert.equal(source.metrics.complaints,1);assert.equal(source.metrics.compliments,1);assert.equal(source.fieldCoverage.complaints.complete,false);
   const saved=calculateInvoice(input,source,now);assert.equal(saved.input.fares[0].media,input.fares[0].media);assert.equal(saved.input.incidents[0].revision,3);assert.equal(saved.fareValueCents,null);
   assert.notEqual(source.hash,buildInvoiceEvidence(snapshot,[batch],{...reports,incidents:[]}).hash);
@@ -374,4 +373,22 @@ test('a reconciled unassigned Spare duty requires an exact confirmed source duty
   row.sourceDutyId='s2';assert.equal(count(),0);
   row.sourceDutyId='s1';row.confirmedAction=null;assert.equal(count(),0);
   row.confirmedAction='reconciled';submission._id='other';assert.equal(count(),0);
+});
+
+test('only an external passenger count supplies C11 and the complaint rate, even with full trip data', async()=>{
+  const source=evidence();
+  assert.equal(source.metrics.passengers,undefined);
+  assert.match(source.notes.passengers,/external passenger report/);
+  source.metrics.passengers=99; // Older cached evidence must never prefill a new version.
+  const input={...readyInput(),metrics:{complaints:3}};
+  const blank=calculateInvoice(input,source,now);
+  assert.equal(blank.metrics.passengers.value,null);
+  assert.equal(blank.derived.complaintRate,null);
+  input.metrics.passengers=1200;
+  const entered=calculateInvoice(input,source,now);
+  assert.equal(entered.metrics.passengers.value,1200);
+  assert.equal(entered.derived.complaintRate,25);
+  const xml=strFromU8(unzipSync(await exportInvoice(entered))['xl/worksheets/sheet2.xml']);
+  assert.match(xml,/<c r="C11"[^>]*><v>1200<\/v>/);
+  assert.equal(calculateInvoice(entered.input,source,now).metrics.passengers.value,1200);
 });
