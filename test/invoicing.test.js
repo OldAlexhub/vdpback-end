@@ -153,9 +153,11 @@ test('four-tab Excel download keeps the template layout and extends only overflo
   await assert.rejects(exportInvoice({...invoice,template:{sha256:'changed'}}),/template has changed/);
 });
 
-test('unfinished invoice exports retain known zeroes, blank partial inputs, and never borrow November samples',async()=>{
+test('unfinished exports include saved partial quantities, metrics, fares and zeroes, with unknown inputs left blank',async()=>{
   const source=evidence();
   source.fieldCoverage.shortTrips.complete=false;
+  source.fieldCoverage.passengers.complete=false;
+  source.fieldCoverage.lateTrips.complete=false;
   source.fares=[{sourceKey:'pivit-fares:source',date:'2026-11-01',driver:'Driver',duty:'300',value:4,complete:false}];
   const input={...defaultInvoice('2026-11',now),fares:source.fares,invoiceDate:'',metrics:{compliments:0},incidents:[{description:'Under review'}]};
   const invoice=calculateInvoice(input,source,now,{download:true});
@@ -163,13 +165,18 @@ test('unfinished invoice exports retain known zeroes, blank partial inputs, and 
   const zip=unzipSync(await exportInvoice({...invoice,evidence:source}));
   const sheet=i=>strFromU8(zip['xl/worksheets/sheet'+i+'.xml']);
   const cell=(i,ref)=>sheet(i).match(new RegExp('<c r="'+ref+'"[^>]*?(?:/>|>.*?</c>)'))[0];
-  for(const [i,refs] of [[1,['C5','C7','H12','H16']],[2,['C18','F10','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','H2','A3','J2','K2']]]){
+  for(const [i,refs] of [[1,['C5','C7','H16','I25','I40','I46']],[2,['C15','C18','C19','F10','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','A3','J2','K2']]]){
     for(const ref of refs) assert.match(cell(i,ref),/\/>$/,ref);
   }
   assert.match(cell(1,'H13'),/<v>2<\/v>/);
-  assert.match(cell(2,'C2'),/<v><\/v>/);
+  assert.match(cell(1,'H12'),/<v>2<\/v>/);
+  assert.match(cell(1,'I12'),/<v>52<\/v>/);
+  assert.match(cell(2,'C2'),/<v>2<\/v>/);
+  assert.match(cell(2,'C11'),/<v>8<\/v>/);
+  assert.match(cell(2,'C14'),/<v>1<\/v>/);
+  assert.match(cell(4,'H2'),/<v>4<\/v>/);
   assert.match(cell(2,'C20'),/<v>0<\/v>/);
-  assert.match(cell(1,'I25'),/<v><\/v>/);
+  assert.equal(invoice.serviceCents,null);
   assert.match(cell(3,'G2'),/Under review/);
   assert.match(strFromU8(zip['xl/tables/table2.xml']),/ref="A1:G13"/);
   assert.match(strFromU8(zip['xl/tables/table3.xml']),/ref="A1:H199"/);
@@ -265,7 +272,18 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   body.sourceHash=source.hash;const response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body)});assert.equal(response.status,201);const saved=await response.json();assert.equal(saved.ready,true);
   const before=reads,checksBeforeExport=freshChecks;source={...source,hash:'changed'};const exported=await fetch(`${url}/${saved.id}/export`,{headers});assert.equal(exported.status,200);assert.equal(reads,before);assert.equal(freshChecks,checksBeforeExport);
   assert.equal(freshChecks,reads-beforeSaves);assert.equal(invalidations,reads-beforeSaves,'saves still verify current evidence');
-  source={...source,refreshComplete:false};body.sourceHash=source.hash;body.expectedId=saved.id;
+  source={...source,fieldCoverage:{...source.fieldCoverage,shortTrips:{known:4,total:5,complete:false}}};
+  body.sourceHash=source.hash;body.expectedId=saved.id;
+  const partialSaved=await (await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).json();
+  assert.equal(partialSaved.ready,false);
+  assert.equal(partialSaved.lines[0].complete,false);
+  source={...source,hash:'later',quantities:{...source.quantities,shortTrips:77}};
+  const savedDownload=await fetch(url+'/'+partialSaved.id+'/export',{headers});
+  assert.equal(savedDownload.status,200);
+  const cover=strFromU8(unzipSync(new Uint8Array(await savedDownload.arrayBuffer()))['xl/worksheets/sheet1.xml']);
+  assert.match(cover,/<c r="H12"[^>]*><v>2<\/v>/);
+  assert.match(cover,/<c r="I25"[^>]*\/>/);
+  source={...source,refreshComplete:false};body.sourceHash=source.hash;body.expectedId=partialSaved.id;
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,503,'an incomplete verification cannot save a reviewed invoice');
   assert.equal((await fetch(`${url}/${saved.id}/export`,{headers:viewer})).status,403);
   assert.equal((await fetch(`${url.replace(division.id,other.id)}/${saved.id}`,{headers})).status,404);

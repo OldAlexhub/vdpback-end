@@ -62,8 +62,11 @@ export async function exportInvoice(invoice) {
     D40:input.serviceCode,G40:input.purchaseOrder,H40:input.poLine,
     D41:input.pdcCode,G41:input.purchaseOrder,H41:input.poLine};
   const metrics = {H6:input.representative};
+  // Coverage qualifies the monthly totals. Preserve each observed value (including zero)
+  // exactly as it appeared in the invoice, even with partial source coverage.
+  const partialBilling = invoice.lines.some(line => line.complete === false);
   for (const line of invoice.lines) {
-    const r = line.row, quantity = line.complete === false ? null : line.quantity;
+    const {row:r,quantity} = line;
     cover['D'+r] = input.serviceCode;
     cover['G'+r] = dollars(line.rateCents);
     cover['H'+r] = quantity;
@@ -72,20 +75,24 @@ export async function exportInvoice(invoice) {
   }
   // Do not let Excel coerce a missing component into a confirmed zero or a partial total.
   cover.I23 = guarded("ISNUMBER('Metrics, Performance, PDCs'!F36)","'Metrics, Performance, PDCs'!F36",dollars(invoice.pdcCents));
-  cover.I25 = guarded('COUNT(I12:I16,I23)=6','SUM(I12:I24)',dollars(invoice.totalCents));
-  cover.I40 = guarded('COUNT(I12:I16)=5','SUM(I12:I22)',dollars(invoice.serviceCents));
+  cover.I25 = partialBilling ? null : guarded('COUNT(I12:I16,I23)=6','SUM(I12:I24)',dollars(invoice.totalCents));
+  cover.I40 = partialBilling ? null : guarded('COUNT(I12:I16)=5','SUM(I12:I22)',dollars(invoice.serviceCents));
   cover.I41 = guarded('ISNUMBER(I23)','I23',dollars(invoice.pdcCents));
-  cover.I46 = guarded('COUNT(I40:I41)=2','SUM(I39:I45)',dollars(invoice.totalCents));
+  cover.I46 = partialBilling ? null : guarded('COUNT(I40:I41)=2','SUM(I39:I45)',dollars(invoice.totalCents));
   for(let r=17;r<=22;r++) cover['I'+r] = guarded('COUNT(G'+r+':H'+r+')=2','G'+r+'*H'+r,null);
   for(let r=42;r<=44;r++) cover['I'+r] = guarded('D'+r+'<>""','SUMIF($D$11:$F$25,$D'+r+',$I$11:$I$24)',null);
   fill(zip,1,cover);
 
   for (const field of METRIC_FIELDS) {
     const metric = invoice.metrics[field.key];
-    metrics['C'+field.row] = metric?.complete === false ? null : metric?.value;
+    metrics['C'+field.row] = metric?.value;
   }
   for (const pdc of invoice.pdcs) metrics['F'+pdc.row] = dollars(pdc.amountCents);
-  const ratio = (a,b,formula,value) => guarded('AND(ISNUMBER('+a+'),ISNUMBER('+b+'),'+b+'>0)',formula,value);
+  // A displayed partial count must not become the denominator or numerator
+  // of a full-month performance rate when Excel recalculates the sheet.
+  const partialMetrics = new Set(METRIC_FIELDS.filter(field => invoice.metrics[field.key]?.complete === false)
+    .map(field => 'C'+field.row));
+  const ratio = (a,b,formula,value) => partialMetrics.has(a) || partialMetrics.has(b) ? null : guarded('AND(ISNUMBER('+a+'),ISNUMBER('+b+'),'+b+'>0)',formula,value);
   Object.assign(metrics,{
     C10:ratio('C9','C7','C9/C7',derived.fulfillment), C15:ratio('C14','C9','1-C14/C9',derived.otp),
     C19:ratio('C18','C11','C18*10000/C11',derived.complaintRate), C22:ratio('C21','C13','C21*10000/C13',derived.accidentRate),
@@ -112,7 +119,7 @@ export async function exportInvoice(invoice) {
     const duty = row.sourceKey?.startsWith('pivit-fares:') && (!original || row.duty === original.duty) ? null : row.duty;
     const subtotal = row.tickets == null || row.other == null ? null : row.tickets+row.other;
     for (const [col,value] of Object.entries({A:serial(row.date),B:row.driver,C:row.plate,D:duty,E:row.tickets,F:row.other,
-      G:guarded('COUNT(E'+r+':F'+r+')=2','SUM(E'+r+':F'+r+')',subtotal),H:partial ? null : row.value})) fares[col+r] = value;
+      G:guarded('COUNT(E'+r+':F'+r+')=2','SUM(E'+r+':F'+r+')',subtotal),H:row.value})) fares[col+r] = value;
   });
   const quantity = invoice.fareQuantity, value = incompleteValue ? null : dollars(invoice.fareValueCents);
   fares.J2 = quantity == null ? null : fx('SUM(Fares[Subtotal Quantity of Media])',quantity);
