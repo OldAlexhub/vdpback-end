@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { StatementError } from './domain/provider-statements.js';
+import { StatementError, statementTerms } from './domain/provider-statements.js';
 import { reportingPeriod } from './domain/warehouse-performance.js';
 import { isIndependentGroup } from './domain/payees.js';
 import { generatePayCycles } from './domain/pay-cycles.js';
@@ -104,6 +104,27 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
         return { id: row.id, name: row.name, summary: row.summary, pending,
           ...(pending ? { warehouseStatus: row.roster?.linked ? row.roster.status || null : null } : {}) };
       }), refreshedAt: report.refreshedAt });
+  }));
+  app.get('/api/provider/performance/closures', reporting(async (req,res,context) => {
+    const { divisionId, providerId, division, history, version, header } = context;
+    if (division.code !== 'DIV_13') throw new StatementError('Route estimates are unavailable for this division.',404);
+    const period = dates(req.query,division);
+    await context.checkActivity(period);
+    const {library,revisions} = await database.providerFinanceInputs(divisionId,providerId,null);
+    const token = version(['route-closures',period,revisions.map(row => row.id),library]);
+    if (sourceSync?.version && req.query.version === token) return res.json({unchanged:true,version:token,activity:header.activity});
+    const schedules = new Map();
+    const scheduleOn = date => {
+      if (!schedules.has(date)) {
+        const terms = statementTerms(library,revisions,division,{startDate:date,endDate:date},'',providerId);
+        const schedule = terms[0]?.schedule;
+        schedules.set(date,schedule?.scope === 'provider' && schedule.providerId === providerId ? schedule : null);
+      }
+      return schedules.get(date);
+    };
+    const report = await warehouse.providerClosures(divisionId,providerId,period,history,scheduleOn);
+    if (!report) throw new StatementError('This performance profile is not available.',404);
+    res.json({...report,profile:header.profile,period,version:token,activity:header.activity});
   }));
   app.get('/api/provider/performance/trips', reporting(async (req, res, context) => {
     const { divisionId, providerId, division, history, version } = context;

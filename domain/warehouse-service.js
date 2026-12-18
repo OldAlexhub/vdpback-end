@@ -9,6 +9,7 @@ import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
 import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
+import { routeClosureEarnings } from './route-closure-earnings.js';
 import { buildInvoiceEvidence } from './invoicing.js';
 import { retainHistoricalTolls } from './retained-tolls.js';
 import { priorTollVehicles } from './toll-ownership.js';
@@ -325,6 +326,12 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         report.standards = { pickupWindowMinutes, sparePickupOtpPopulation, lateToFirstGraceMinutes, lateDeployGraceMinutes };
       }
       return report;
+    },
+    async providerClosures(divisionId, providerId, period, historyPeriod, scheduleOn) {
+      const { history } = await snapshot(divisionId,period,historyPeriod);
+      if (history?.division.code !== 'DIV_13' || !history.providers.some(row => row.id === providerId)) return null;
+      return routeClosureEarnings({history,providerId,period,scheduleOn,
+        loadInputs: range => source.loadCalculationInputs(divisionId,range)});
     },
     async providerTrips(divisionId, providerId, operatorId, period, historyPeriod, currentFrom) {
       const { data, history, entry } = await snapshot(divisionId, period, historyPeriod);

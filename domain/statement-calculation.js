@@ -22,10 +22,16 @@ export function multiplyCents(rate, quantity) {
   const value = Number((BigInt(rate) * BigInt(Math.round(quantity * 1e6)) + 500000n) / 1000000n);
   return Number.isSafeInteger(value) ? value : null;
 }
-const rateFor = (schedule, role, unit) => {
+export const rateFor = (schedule, role, unit) => {
   const matches = engineFields(schedule).rates.filter((row) => row.role === role && (!unit || row.unit === unit));
   return matches.length === 1 && Number.isSafeInteger(matches[0].amountCents) ? matches[0].amountCents : null;
 };
+// Also used to price comparable trips in provider performance analytics.
+export function distanceCoreFare(rules, rate, middle, perMile, miles, mileageCents = 0) {
+  const extra = multiplyCents(perMile, Math.max(0, miles - rules.flatMiles));
+  if (extra === null || !Number.isSafeInteger(middle + extra + mileageCents)) return null;
+  return miles <= rules.baseMiles ? rate : middle + extra;
+}
 const sumKnown = (rows, field) => {
   const values = rows.map((row) => row[field]).filter(Number.isSafeInteger);
   const value = values.reduce((sum, item) => sum + item, 0);
@@ -213,9 +219,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       if (trips.length <= quantity && middle !== null && middle >= rate && perMile !== null && perMile >= 0) {
         let measuredCount = 0;
         for (const trip of measured) {
-          const extra = multiplyCents(perMile, Math.max(0, trip.miles - rules.flatMiles));
-          if (extra === null || !Number.isSafeInteger(middle + extra + mileageCents)) continue;
-          const fare = trip.miles <= rules.baseMiles ? rate : middle + extra;
+          const fare = distanceCoreFare(rules, rate, middle, perMile, trip.miles, mileageCents);
+          if (fare === null) continue;
           let tripIncentiveCents = earnedIncentiveCents === null ? null : 0;
           if (earnedIncentiveCents !== null && attainedTier) {
             const earnedExtra = multiplyCents(attainedTier.mileCents, Math.max(0, trip.miles - rules.flatMiles));
