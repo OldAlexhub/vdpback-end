@@ -6,6 +6,24 @@ import { createWarehouseSource } from '../db/source-warehouse.js';
 
 const divisionId = '000000000000000000000013', operatorId = '000000000000000000000002', providerId = '000000000000000000000003';
 const period = { from: '2026-12-07', to: '2026-12-13' };
+
+test('Provider Assignments reads only the scoped weekly events and rejects cross-division responses', async () => {
+  const effectiveAt = '2026-11-23T06:00:00.000Z';
+  const event = { id: 'event', providerId, effectiveAt, changedAt: effectiveAt, weeklyContractedHours: 88.25 };
+  const division = { _id: divisionId, code: 'DIV_13' };
+  const body = { divisions: [{ division, providers: [{ private: true }], hoursHistory: {
+    availableSince: effectiveAt, entries: [{ ...event, actor: 'private' }] } }] };
+  const source = createCompassPerformanceSource({ env: { compass_api: 'https://compass.fixture/api', compass_key: 'fixture-key' },
+    fetchImpl: async (url, options) => {
+      assert.equal(url, 'https://compass.fixture/api/provider-ownership?division=' + divisionId);
+      assert.equal(options.redirect, 'error'); assert.equal(options.method, 'GET');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-key');
+      return new Response(JSON.stringify(body));
+    } });
+  assert.deepEqual(await source.loadProviderHours(divisionId), { divisionId, availableSince: effectiveAt, entries: [event] });
+  division._id = operatorId;
+  await assert.rejects(source.loadProviderHours(divisionId), /retained/);
+});
 const row = { id: '000000000000000000000004', componentKey: 'duty-one', divisionId, date: '2026-12-10', source: 'pivit', operatorId, providerId,
   trips: 20, serviceHours: 8, revenueHours: 7.5, otpOnTimeCount: 12, otpEligibleCount: 15, otpPct: .8,
   otpPopulation: 'compass_population', metrics: { otpBasis: 'compass_pickup_policy' }, updatedAt: '2026-12-14T12:00:00Z',

@@ -45,7 +45,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const signed = schedule?.signedSchedule || reviewedScheduleFor(snapshot.division, payee, week.from);
     const compass = weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases);
     if (schedule?.routeAmendmentId) compass.routeAmendmentId = schedule.routeAmendmentId;
-    const related = Number.isFinite(compass.hours) ? null : relatedIndependentHours(inputs, snapshot, payee, week.from, week.to);
+    const related = compass.awaitingAssignment ? relatedIndependentHours(inputs, snapshot, payee, week.from, week.to) : null;
     if (related) {
       delete compass.awaitingAssignment;
       const { days, ...operator } = related;
@@ -60,6 +60,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
         compass.linkedAssignment = { hours: related.hours, operatorId: related.id, providerId: reviewed.sourceProviderId,
           assignmentId: reviewed.runCutId, masterRevisions: related.revisions };
         compass.days = days;
+        compass.breakRule = related.breakRule;
         compass.masterRevisions = related.revisions;
         compass.reason = `Compass still lists this assignment under ${related.providers.join(', ')} for ${related.name} at the Monday cutoff. The verified handover links these Monday hours to ${payee.name}.`;
       } else compass.reason = `${related.name} is the only reported operator. The Compass Monday master assigns ${related.hours} hours to that operator under ${related.providers.join(', ')}, while Compass performance lists the service under ${payee.name}.`;
@@ -116,14 +117,14 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       && facts.some(row => row.date >= week.from && row.date <= week.to)) {
       const applied = sourceTarget.hours, master = comparison.hours;
       const lunch = comparison.breakRule ? ` after ${comparison.breakRule.minutes} min scheduled lunch per duty` : '';
-      const label = { signed: 'Signed Schedule A', amended: 'Amended', profile: 'Profile', applied: 'Applied' }[comparison.differenceBasis];
+      const label = comparison.differenceBasis === 'signed' ? 'Signed' : 'Applied';
       const reason = comparison.status === 'different'
         ? `Compass Monday hours total ${master}${lunch}. ${label} hours minus Compass hours equal ${comparison.differenceHours}. Applied target before holidays is ${applied} hours.${comparison.linkedAssignment ? ` ${comparison.reason}` : ''}`
         : (comparison.reason || 'Compass Monday hours are unavailable for comparison.')
           + (Number.isFinite(comparison.relatedOperator?.signedHours) ? ` That operator’s signed Schedule A states ${comparison.relatedOperator.signedHours} hours.` : '');
       gap('compass_hours_discrepancy', 'Contracted hours need reconciliation with Compass.', 'Check Profile setup and the dated Compass assignment. Refresh the draft after correcting the discrepancy.', 1,
-        [record(week, { field: 'Contracted hours comparison', reason, signedHours: sourceTarget.signedSchedule?.weeklyHours,
-          enteredHours: comparison.enteredHours, compassHours: master, contractedHours: applied, differenceHours: comparison.differenceHours, correctionReason: sourceTarget.correction?.reason })]);
+        [record(week, { field: 'Contracted hours comparison', reason, signedHours: comparison.signedHours,
+          compassHours: master, contractedHours: applied, differenceHours: comparison.differenceHours, correctionReason: sourceTarget.correction?.reason })]);
     }
     // A historical utilization ratio is not required to validate Compass
     // contract hours. Actual duty attendance still has its own completeness check.
@@ -319,7 +320,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     else { current.quantity += line.quantity; current.amountCents += line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
   const result = { ...data, ...(includeAdditionalService && inputs?.holidayCalculation ? { holidayCalculation: inputs.holidayCalculation } : {}), activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
-    ...(useSourceHours ? { sourceChecks: useCompassHours ? { compassContractHours: !!inputs?.master && Array.isArray(inputs.revisions) }
+    ...(useSourceHours ? { sourceChecks: useCompassHours ? { compassContractHours: !!inputs?.master && Array.isArray(inputs.revisions)
+      && (payee.type !== 'provider' || !!inputs.master.providerHours && !weeklyTargets.some(row => row.providerHoursUnavailable)) }
       : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,

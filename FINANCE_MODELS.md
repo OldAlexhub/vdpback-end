@@ -28,9 +28,9 @@ The source cache retains projected inputs needed to reproduce displayed calculat
 
 For each Monday, use the latest master revision whose `effectiveAt` (or `recordedAt` when no effective timestamp exists) is at or before 00:00 in the division's timezone. A source snapshot recorded shortly afterward with an explicit midnight effective time applies at that effective time. Later daily changes wait until the next Monday. Current master values never fill missing historical ownership.
 
-Sum the recurring route windows after subtracting the division's scheduled lunch per duty. Use the dated break rule in effect on Monday from the read-only Compass threshold history. Include overnight windows and weekday overrides, and exclude inactive, off and standby assignments. Revenue ratios do not apply. Independent operators receive only their own canonical assignments under their dated group providers. Missing or conflicting ownership, windows or lunch rules leave the comparison pending.
+For a provider, take the latest effective `weeklyContractedHours` from Compass Provider Assignments (`GET /api/provider-ownership?division=…`) at the Monday cutoff. Match the exact division and provider ID. The published total already incorporates Compass break rules. Use it unchanged, including changes to paid breaks without a route revision. Keep the dated master for ownership checks and holiday weights. If the feed cannot be checked, retain the previous draft. Independent operators have no individual provider feed and use only their own canonical Compass duties with Compass’s dated route break settings. Group totals are never allocated to operators.
 
-Provider financials and new or recalculated VDPs use these Compass Monday hours as the weekly target. Staff can record the expected hours in Profile setup before Compass assigns routes. A complete Monday snapshot with no assignment shows **Awaiting Compass assignment**. Once Compass assigns the routes, compare the effective hours amendment, otherwise the provider's dated profile hours or signed reference, against the Monday hours after lunch. A mismatch is a review warning. Missing source history and conflicting ownership remain separate issues. Without an authorized correction for a single draft recipient and week, missing Monday hours leave the target unresolved. Signed rates and incentive terms still apply.
+Provider financials and new or recalculated VDPs use these Compass Monday hours as the weekly target. Staff can update signed hours in Profile setup before Compass assigns routes. A complete Monday snapshot with no assignment shows **Awaiting Compass assignment**. Compare a single effective signed value with Compass. A dated amendment replaces the reference starting that Monday, and a draft correction applies only to its recipient and week. The original proof stays in the audit history. A mismatch is a review warning. Missing source history and conflicting ownership remain separate issues. Without an authorized correction for a single draft recipient and week, missing Monday hours leave the target unresolved. Signed rates and incentive terms still apply.
 
 Statements retain the signed, Compass and applied hours, Monday cutoff, revision evidence and any recorded override. Differences appear in the statement and accounting queue for review. Selected holidays reduce the applied target by the dated schedule's daily share without removing worked hours, trips or core earnings. Released and approved statements keep their original calculations.
 
@@ -50,7 +50,7 @@ Read-only Compass verification on December 15 found these gross master windows f
 | December 7, 2026 | 250 | 135 |
 | December 14, 2026 | 250 | 145 |
 
-With the dated Division 13 lunch rule, the November 23 master windows yield 237.5 hours. An entry of 242.5 hours would show a +5-hour difference before holidays. With two of five equal weekdays excluded, the target is 142.5 hours.
+Compass Provider Assignments publishes 242.5 weekly hours for Melinio from November 23. With two of five equal weekdays excluded, the holiday target is 145.5 hours.
 
 ## Review and migration
 

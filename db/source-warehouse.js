@@ -45,8 +45,11 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     shouldRefresh: query => !(performanceSource && query.collection === 'networkkpientries' && query.filter.date && query.projection['metrics.completedTrips']),
   });
   const read = (collection, filter, projection, limit = 25000, sort) => (syncedRead || readNative)({ collection, filter, projection, limit, ...(sort ? { sort } : {}) });
-  const divisionForHours = division => read('divisions', { _id: division }, fields('code name type timezone thresholds.breakMinutes thresholds.revenueRatio'), 1);
+  const divisionForHours = division => read('divisions', { _id: division },
+    fields(`code name type timezone thresholds.breakMinutes thresholds.revenueRatio ${nested('thresholds.routeBreakChanges', 'route effectiveDate breakMinutes paidBreakMinutes')}`), 1);
   const divisionThresholds = division => read('divisionthresholdchanges', { division }, fields('effectiveDate breakMinutes revenueRatio'));
+  const providerHours = async division => division?.code === 'DIV_13'
+    ? { providerHours: await performanceSource?.loadProviderHours?.(String(division._id)).catch(() => null) ?? null } : {};
   async function roster(collection, filter, projection) {
     if (!sqlRoster) return read(collection, filter, projection);
     const identities = await read(collection, filter, fields('division provider mergedInto active updatedAt'));
@@ -152,7 +155,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     async loadDivisionHourSettings(divisionId) {
       const division = objectId(divisionId);
       const [divisions, thresholds] = await Promise.all([divisionForHours(division), divisionThresholds(division)]);
-      return divisions[0] ? { division: divisions[0], thresholds } : null;
+      return divisions[0] ? { division: divisions[0], thresholds, ...await providerHours(divisions[0]) } : null;
     },
     async loadCalculationInputs(divisionId, period) {
       const division = objectId(divisionId);
@@ -235,7 +238,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       const providerIds = objectIds([...operators, ...runCuts, ...plans, ...runCuts.flatMap((row) => row.weekdayOverrides || [])].map((row) => row.provider));
       const providers = await read('providers', { $or: [{ _id: { $in: providerIds } }, { 'uberRegistrations.division': division }] }, fields('name'));
       const links = providers.length ? await read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': { $in: objectIds(providers) } }, fields('orionId profiles.entityId')) : [];
-      return { division: divisions[0], runCuts, plans, thresholds, routes, providers, links };
+      return { division: divisions[0], runCuts, plans, thresholds, routes, providers, links, ...await providerHours(divisions[0]) };
     },
     async close() { if (client) await client.close(); },
   });

@@ -34,6 +34,23 @@ export function projectCompassPerformance(body, divisionId, period) {
   return [...rows.values()].sort((a, b) => JSON.stringify([a.id, a.componentKey]).localeCompare(JSON.stringify([b.id, b.componentKey])));
 }
 
+export function projectProviderHours(body, divisionId) {
+  const item = body?.divisions?.[0], history = item?.hoursHistory;
+  if (body?.truncated || body?.divisions?.length !== 1 || item?.division?._id !== divisionId || item.division.code !== 'DIV_13'
+    || !history || !Array.isArray(history.entries) || !Number.isFinite(Date.parse(history.availableSince))) {
+    throw new Error('Incomplete or out-of-scope Compass provider assignments.');
+  }
+  const entries = history.entries.map(row => {
+    if (!/^[a-f\d]{24}$/.test(row.providerId) || !Number.isFinite(Date.parse(row.effectiveAt))
+      || !Number.isFinite(Date.parse(row.changedAt)) || typeof row.id !== 'string'
+      || (row.weeklyContractedHours !== null && !(Number.isFinite(row.weeklyContractedHours) && row.weeklyContractedHours >= 0))) {
+      throw new Error('Invalid Compass provider hours history.');
+    }
+    return fields(row, ['id', 'providerId', 'effectiveAt', 'changedAt', 'weeklyContractedHours']);
+  });
+  return { divisionId, availableSince: history.availableSince, entries };
+}
+
 export function createCompassPerformanceSource({ env = process.env, fetchImpl = fetch, sourceSync } = {}) {
   const configured = !!(env.compass_api || env.COMPASS_API || env.compass_key || env.COMPASS_KEY);
   if (!configured) return null;
@@ -45,12 +62,10 @@ export function createCompassPerformanceSource({ env = process.env, fetchImpl = 
   } catch { /* Configuration errors stay credential-free. */ }
   const key = env.compass_key || env.COMPASS_KEY;
   const namespace = `compass-performance-v1:${sourceHash(origin || 'unconfigured')}`;
-  const load = async ({ divisionId, period }) => {
-    if (!origin || !key) throw new Error('Configure compass_api and compass_key for Compass performance.');
-    if (!/^[a-f\d]{24}$/i.test(divisionId) || !/^\d{4}-\d{2}-\d{2}$/.test(period.from) || !/^\d{4}-\d{2}-\d{2}$/.test(period.to) || period.from > period.to) throw new Error('Choose a valid Compass performance range.');
+  const request = async (path, query, project) => {
+    if (!origin || !key) throw new Error('Configure compass_api and compass_key for Compass.');
     try {
-      const query = new URLSearchParams({ division: divisionId, from: period.from, to: period.to });
-      const response = await fetchImpl(`${origin}/api/network-success/performance?${query}`, { method: 'GET', redirect: 'error',
+      const response = await fetchImpl(`${origin}/api/${path}?${new URLSearchParams(query)}`, { method: 'GET', redirect: 'error',
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: AbortSignal.timeout(90000) });
       if (!response.ok) throw new Error();
       // Bound the response before JSON decoding; a partial body cannot publish.
@@ -60,11 +75,21 @@ export function createCompassPerformanceSource({ env = process.env, fetchImpl = 
         if (bytes > 24 * 1024 * 1024) throw new Error();
         chunks.push(chunk);
       }
-      return projectCompassPerformance(JSON.parse(Buffer.concat(chunks).toString('utf8')), divisionId, period);
-    } catch { throw new Error('Compass performance could not be verified. Previously reconciled results were retained.'); }
+      return project(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    } catch { throw new Error('Compass data could not be verified. Previously reconciled results were retained.'); }
   };
+  const load = async ({ divisionId, period }) => {
+    if (!/^[a-f\d]{24}$/i.test(divisionId) || !/^\d{4}-\d{2}-\d{2}$/.test(period.from) || !/^\d{4}-\d{2}-\d{2}$/.test(period.to) || period.from > period.to) throw new Error('Choose a valid Compass performance range.');
+    return request('network-success/performance', { division: divisionId, from: period.from, to: period.to },
+      body => projectCompassPerformance(body, divisionId, period));
+  };
+  const assignments = async ({ divisionId }) => {
+    if (!/^[a-f\d]{24}$/i.test(divisionId)) throw new Error('Choose a valid Compass division.');
+    return request('provider-ownership', { division: divisionId }, body => projectProviderHours(body, divisionId));
+  };
+  const readHours = sourceSync ? sourceSync.reader(`compass-provider-hours-v1:${sourceHash(origin || 'unconfigured')}`, assignments, { lane: 'api' }) : assignments;
   const read = sourceSync ? sourceSync.reader(namespace, load, { lane: 'api' }) : load;
-  return Object.freeze({ namespace, async load(divisionId, period) {
+  return Object.freeze({ namespace, loadProviderHours: divisionId => readHours({ divisionId }), async load(divisionId, period) {
     const result = [];
     // Fixed weeks share saved feeds across views and avoid one huge response.
     for (let from = period.from; from <= period.to;) {

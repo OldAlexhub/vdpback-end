@@ -36,7 +36,7 @@ New native storage uses named collections, indexed scope metadata, one current d
 
 `domain/source-sync.js` schedules reconciliation at 18:00 and 00:00 America/New_York. Its minute timer checks the schedule; it does not reread sources every minute. Division 13 feed roots and their shared dependencies govern manual/scheduled reconciliation. Login, screen reads and normal polling reuse stored results. SQL work has its own bounded lane and CPU-heavy calculation uses a worker.
 
-Division 13 provider financials and staff and provider VDPs share a weekly target. Compass supplies the dated master route windows and scheduled lunch per duty at Monday midnight in the division timezone. Those inputs stay fixed through Sunday. Signed hours remain visible for comparison. A dated Contracting amendment overrides Compass, and an authorized draft correction takes precedence for that recipient and week. Holiday recalculation uses saved source inputs and each recipient's dated schedule, preserving worked hours. The existing manual-sync bridge to Compass remains separate.
+Division 13 financials and staff and provider VDPs read the dated weekly total from Compass Provider Assignments at Monday midnight in the division timezone. Compass already accounts for breaks. The total stays fixed through Sunday. Profile amendments update the signed hours for comparison from their effective Monday. An authorized draft correction applies to one recipient and week. Holiday recalculation uses the saved route weights, preserving worked hours. The manual Pivit sync bridge remains separate.
 
 ## Compatibility retained until migration
 

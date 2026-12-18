@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import { buildContractHours, createContractHoursService } from '../domain/contract-hours.js';
 import { createOrionContractsSource } from '../db/source-orion-contracts.js';
 const day = '2026-12-03';
+test('Division 13 comparisons use the published Monday hours without a second deduction', () => {
+  const data = raw(), effectiveAt = '2026-11-30T06:00:00Z';
+  Object.assign(data.division, { code: 'DIV_13', timezone: 'America/Chicago' });
+  data.providerHours = { availableSince: effectiveAt, entries: [
+    { providerId: 'p', effectiveAt, changedAt: effectiveAt, weeklyContractedHours: 19.5 },
+    { providerId: 'p', effectiveAt: '2026-12-01T06:00:00Z', changedAt: '2026-12-01T06:00:00Z', weeklyContractedHours: 12 },
+  ] };
+  assert.equal(buildContractHours(data, [], day).rows[0].compassHours, 19.5);
+  data.providerHours = null;
+  assert.equal(buildContractHours(data, [], day).rows[0].compassHours, null);
+});
 const raw = () => ({ division: { _id: 'd', code: 'DIV_3', type: 'standard', thresholds: { breakMinutes: 60, revenueRatio: .8 } },
   providers: [{ _id: 'p', name: 'Provider' }, { _id: 'p2', name: 'Second' }], links: [{ orionId: 'orion-p', profiles: [{ entityId: 'p' }] }],
   routes: [{ _id: 'r', active: true, type: 'standard' }], thresholds: [], plans: [],

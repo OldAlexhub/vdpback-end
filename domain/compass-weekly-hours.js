@@ -9,6 +9,29 @@ const weekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const round = value => Math.round(value * 1e6) / 1e6;
 const effectiveTime = row => row.effectiveAt || row.recordedAt ? +new Date(row.effectiveAt || row.recordedAt) : NaN;
 
+// Compass publishes a change history, including break-only changes. The latest
+// effective event at the local cutoff already contains the full weekly total.
+export function publishedProviderHours(history, providerId, cutoff) {
+  if (!history?.entries || !(Date.parse(history.availableSince) <= cutoff)) return null;
+  const events = history.entries.filter(row => row.providerId === providerId && Date.parse(row.effectiveAt) <= cutoff)
+    .sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt) || Date.parse(b.changedAt) - Date.parse(a.changedAt));
+  const latest = events[0];
+  if (!latest || !Number.isFinite(latest.weeklyContractedHours) || events.some(row => row.effectiveAt === latest.effectiveAt
+    && row.changedAt === latest.changedAt && row.weeklyContractedHours !== latest.weeklyContractedHours)) return null;
+  return { ...latest };
+}
+
+function routeBreak(changes, routeId, monday, standard) {
+  const rows = (changes || []).filter(change => id(change.route) === routeId && change.breakMinutes !== undefined && change.effectiveDate <= monday)
+    .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
+  const latest = rows[0];
+  if (!latest) return standard;
+  if (rows.some(row => row.effectiveDate === latest.effectiveDate && row.breakMinutes !== latest.breakMinutes)) return null;
+  if (latest.breakMinutes === null) return standard;
+  return Number.isFinite(latest.breakMinutes) && latest.breakMinutes >= 0
+    ? { routeId, effectiveFrom: latest.effectiveDate, minutes: latest.breakMinutes, paidBreakMinutes: latest.paidBreakMinutes ?? null } : null;
+}
+
 function mondayBreakRule(thresholds, monday) {
   // Compass threshold history stores effective service dates at UTC midnight.
   const cutoff = Date.parse(monday + 'T00:00:00Z');
@@ -29,8 +52,10 @@ function mondayBreakRule(thresholds, monday) {
 // The dated assignment and lunch policy stay fixed for the whole service week.
 // Only each payee's own windows contribute, including scheduled unworked routes.
 export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(from, 6), operatorAliases = {}) {
+  const published = payee.type === 'provider' && division.code === 'DIV_13';
   const base = { source: 'compass_master', policy: COMPASS_HOURS_POLICY, hours: null, historical: false,
     basis: 'Compass dated master route-window hours after scheduled lunch', from, to, days: [], masterRevisions: [] };
+  if (published) Object.assign(base, { policy: 'compass_provider_assignment_history_v1', basis: 'Compass Provider Assignments at the Monday cutoff' });
   const pending = reason => ({ ...base, reason });
   if (division.type === 'uber' || !['provider', 'operator'].includes(payee.type)) return pending('The Compass route-window target does not apply to this payee.');
   const timezone = inputs?.master?.division?.timezone || division.timezone;
@@ -46,8 +71,9 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
   const revisionKey = id(revision._id) || String(revision.sequence), signature = sourceHash(encodeSourceValue(revision.assignments));
   if (candidates.some(row => row !== revision && +new Date(row.effectiveAt || row.recordedAt) === +new Date(revision.effectiveAt || revision.recordedAt)
     && row.sequence === revision.sequence && sourceHash(encodeSourceValue(row.assignments)) !== signature)) return pending(`Conflicting Compass master snapshots cover the Monday cutoff ${from}.`);
-  const breakRule = mondayBreakRule(inputs.master?.thresholds, from);
-  if (breakRule.reason) return pending(breakRule.reason);
+  const breakRule = published ? null : mondayBreakRule(inputs.master?.thresholds, from);
+  if (breakRule?.reason) return pending(breakRule.reason);
+  const providerHours = published && publishedProviderHours(inputs.master?.providerHours, payee.id, cutoff);
   const days = [], evidence = new Map();
   for (let date = from; date <= to; date = plusDays(date, 1)) {
     evidence.set(revisionKey, { id: revisionKey, sequence: revision.sequence, effectiveAt: revision.effectiveAt || revision.recordedAt,
@@ -76,18 +102,31 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
       if (!assignmentId) return pending(`A Compass master assignment has no canonical identity on ${date}.`);
       const scheduledHours = (end - start) / 3600000;
       const row = { assignmentId, routeId: id(assignment.routeId), providerId, operatorId, startTime, endTime,
-        scheduledHours: round(scheduledHours), hoursAfterLunch: round(Math.max(0, scheduledHours - breakRule.minutes / 60)) };
+        scheduledHours: round(scheduledHours) };
+      // Independent operators have no individual provider total in Compass.
+      // Use only their dated duties and the deductions on those exact routes.
+      if (!published) {
+        const rule = routeBreak(inputs.master?.division?.thresholds?.routeBreakChanges, row.routeId, from, breakRule);
+        if (!rule) return pending('Compass has conflicting or invalid break settings for this route.');
+        if (rule !== breakRule) row.breakRule = rule;
+        row.hoursAfterLunch = Math.round(Math.max(0, scheduledHours - rule.minutes / 60) * 100) / 100;
+      }
       if (selected.has(assignmentId) && encodeSourceValue(selected.get(assignmentId)) !== encodeSourceValue(row)) return pending(`Conflicting copies of a Compass assignment cover ${date}.`);
       selected.set(assignmentId, row);
     }
     const routes = [...selected.values()];
     // Holiday weighting still uses each day's share of the scheduled windows.
     days.push({ date, scheduledHours: round(routes.reduce((sum, row) => sum + row.scheduledHours, 0)),
-      hoursAfterLunch: round(routes.reduce((sum, row) => sum + row.hoursAfterLunch, 0)), routes, masterRevisionId: revisionKey });
+      ...(!published ? { hoursAfterLunch: round(routes.reduce((sum, row) => sum + row.hoursAfterLunch, 0)) } : {}), routes, masterRevisionId: revisionKey });
   }
   const hasSchedule = days.some(day => day.routes.length);
-  const hours = hasSchedule ? round(days.reduce((sum, row) => sum + row.hoursAfterLunch, 0)) : null;
-  return { ...base, hours, historical: hasSchedule, timezone, cutoffAt: new Date(cutoff).toISOString(), breakRule, days, masterRevisions: [...evidence.values()],
+  if (published && (!inputs.master?.providerHours || hasSchedule && !providerHours)) {
+    return { ...pending('Compass Provider Assignments has no verified weekly total for this Monday.'), providerHoursUnavailable: true };
+  }
+  if (published && !hasSchedule && providerHours?.weeklyContractedHours > 0) return pending('Compass provider hours and dated route ownership disagree.');
+  const hours = !hasSchedule ? null : published ? providerHours.weeklyContractedHours : round(days.reduce((sum, row) => sum + row.hoursAfterLunch, 0));
+  return { ...base, hours, historical: hasSchedule, timezone, cutoffAt: new Date(cutoff).toISOString(),
+    ...(breakRule ? { breakRule } : {}), ...(providerHours ? { providerHours } : {}), days, masterRevisions: [...evidence.values()],
     ...(!hasSchedule && payee.type === 'provider' ? { awaitingAssignment: true } : {}),
     reason: hasSchedule ? null : 'No dated Compass master route windows establish a target for this payee and week.' };
 }
@@ -108,5 +147,5 @@ export function relatedIndependentHours(inputs, snapshot, payee, from, to) {
   const owners = [...new Set(assignment.days.flatMap(day => day.routes.map(route => route.providerId)))];
   if (!Number.isFinite(assignment.hours) || !owners.length || owners.some(id => !groups.has(id))) return null;
   return { id: operator.id, name: operator.name, hours: assignment.hours, providers: owners.map(id => groups.get(id)),
-    revisions: assignment.masterRevisions, days: assignment.days };
+    revisions: assignment.masterRevisions, breakRule: assignment.breakRule, days: assignment.days };
 }

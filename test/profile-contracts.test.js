@@ -224,7 +224,7 @@ test('profile APIs validate owners, separate operator settings, retain shared sh
   assert.equal(providerPreview.status, 200);
   const providerData = await providerPreview.json();
   assert.deepEqual(providerData.weekly.map(row => row.contractedHours), [null, null]);
-  assert.deepEqual(providerData.weekly.map(row => row.commitment.compassComparison.enteredHours), [275, 242.5]);
+  assert.deepEqual(providerData.weekly.map(row => row.commitment.compassComparison.signedHours), [275, 242.5]);
   assert.equal(providerData.weekly[0].commitment.compassComparison.status, 'awaiting_assignment');
   assert.equal(providerData.weekly[1].commitment.amendment.reason, 'Run-cut change');
 });

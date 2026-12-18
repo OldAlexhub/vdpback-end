@@ -39,16 +39,16 @@ export function reviewedScheduleFor(division, payee, date, revisions = []) {
 export function compareCompassHours({ compass, signed, amendment, profileHours, correction }) {
   // Only a verified handover can supply a linked Monday assignment.
   const comparisonHours = compass.hours ?? compass.linkedAssignment?.hours ?? null;
-  const entered = amendment?.weeklyHours ?? profileHours ?? signed?.weeklyHours;
-  const corrected = Number.isFinite(correction?.hours) && correction.hours !== comparisonHours;
-  const reference = corrected ? correction.hours : entered ?? comparisonHours;
-  const differenceBasis = corrected ? 'applied' : amendment ? 'amended'
-    : Number.isFinite(profileHours) && profileHours !== signed?.weeklyHours ? 'profile' : signed ? 'signed' : 'applied';
+  // Only the effective value is displayed. The reviewed PDF, amendment and
+  // week-specific correction remain separate, unmodified audit evidence.
+  const signedHours = correction?.hours ?? amendment?.weeklyHours ?? profileHours ?? signed?.weeklyHours;
+  const reference = signedHours ?? comparisonHours;
+  const differenceBasis = Number.isFinite(signedHours) ? 'signed' : 'applied';
   const differenceHours = Number.isFinite(reference) && Number.isFinite(comparisonHours) ? Math.round((reference - comparisonHours) * 1e6) / 1e6 : null;
   const waiting = comparisonHours == null && compass.awaitingAssignment && !compass.relatedOperator;
   return { status: waiting ? 'awaiting_assignment' : differenceHours === null ? 'unavailable' : differenceHours === 0 ? 'matching' : 'different',
     differenceBasis, hours: comparisonHours, differenceHours,
-    ...(Number.isFinite(entered) ? { enteredHours: entered } : {}),
+    ...(Number.isFinite(signedHours) ? { signedHours } : {}),
     effectiveFrom: compass.from, reason: compass.reason || null, masterRevisions: compass.masterRevisions,
     ...(compass.breakRule ? { breakRule: compass.breakRule } : {}),
     ...(compass.linkedAssignment ? { linkedAssignment: compass.linkedAssignment } : {}),
@@ -62,7 +62,7 @@ export function division13WeekTarget({ compass, signed, amendment, profileHours,
   return {
     ...compass, hours, source, historical: Number.isFinite(hours),
     basis: source === 'statement_hours_correction' ? 'Contracted hours entered for this VDP week'
-      : 'Compass Monday assignment after scheduled lunch',
+      : compass.basis || 'Compass Monday assignment',
     ...(signed ? { signedSchedule: signed } : {}), ...(amendment ? { amendment } : {}), ...(correction ? { correction } : {}),
     reason: Number.isFinite(hours) ? null : compass.reason || 'The dated Compass Monday assignment is unavailable.',
     compassComparison,

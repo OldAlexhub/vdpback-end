@@ -57,7 +57,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null, activeStatementHours(corrections, division.id, cycle.id, payee));
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
-    if (data.sourceChecks?.compassContractHours === false) throw new StatementError('Compass master run-cut history could not be checked. Please retry; the previous VDP is retained.', 503);
+    if (data.sourceChecks?.compassContractHours === false) throw new StatementError('Compass Provider Assignments or route history could not be verified. Please retry. The previous VDP is retained.', 503);
     const payeeTransition = division.code === 'DIV_13' ? statementPayeeTransition(directory, payee) : null;
     return { ...buildStatement({ division, cycle, data: { ...data, ...(payeeTransition ? { payeeTransition } : {}) }, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
   }

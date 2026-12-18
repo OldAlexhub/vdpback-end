@@ -407,6 +407,7 @@ test('a recorded hours amendment is compared from its exact Monday without chang
   assert.deepEqual(amended.weekly.map(row => row.contractedHours), [275, 275]);
   assert.deepEqual(amended.weekly.map(row => row.attainment), [9 / 275, 9 / 275]);
   assert.equal(amended.weekly[1].commitment.compassComparison.differenceHours, -32.5);
+  assert.deepEqual(amended.weekly.map(row => row.commitment.compassComparison.signedHours), [999, 242.5]);
   assert.equal(amended.weekly[1].commitment.amendment.id, 'hours-1');
   const changed = structuredClone(contracted);
   changed.from = '2026-11-23';
@@ -458,11 +459,13 @@ test('Compass Monday sets the target, signed hours are comparison only and a dra
   assert.equal(adjusted.weekly[0].contractedHours, 55);
   assert.equal(adjusted.weekly[0].commitment.signedSchedule.weeklyHours, 57.5);
   assert.equal(adjusted.weekly[0].commitment.compassComparison.hours, 60);
-  assert.equal(adjusted.weekly[0].commitment.compassComparison.differenceBasis, 'applied');
+  assert.equal(adjusted.weekly[0].commitment.compassComparison.differenceBasis, 'signed');
+  assert.equal(adjusted.weekly[0].commitment.compassComparison.signedHours, 55);
   assert.equal(adjusted.weekly[0].commitment.compassComparison.differenceHours, -5);
   const cleared = calculate([day], [contracted], { ...inputs, statementHoursCorrections: [{ ...correction, id: 'restored', hours: null }] }, 'standard', null, 'DIV_13');
   assert.equal(cleared.weekly[0].contractedHours, 60);
   assert.equal(cleared.weekly[0].commitment.source, 'compass_master');
+  assert.equal(cleared.weekly[0].commitment.compassComparison.signedHours, 57.5);
   assert.equal(adjusted.weekly[0].tui.hours, original.weekly[0].tui.hours);
   assert.equal(adjusted.summary.completedTrips, original.summary.completedTrips);
 });

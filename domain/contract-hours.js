@@ -1,5 +1,8 @@
 import { id } from './warehouse-performance.js';
 import { currentCalendarDate } from './pay-cycles.js';
+import { publishedProviderHours } from './compass-weekly-hours.js';
+import { scheduledInstant } from './tui-hours.js';
+import { mondayOf } from './division13-contract-hours.js';
 
 const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const key = (value) => String(value || '').trim().toLowerCase();
@@ -31,6 +34,12 @@ export function buildContractHours(raw, eligibilityRows, asOf) {
       if (seen.has(id(plan.provider))) { incomplete.add(id(plan.provider)); continue; }
       seen.add(id(plan.provider));
       add(plan.provider, !value ? null : value.active === false ? 0 : nonnegative(value.hours) ? value.hours : null);
+    }
+  } else if (division.code === 'DIV_13') {
+    const cutoff = scheduledInstant(mondayOf(asOf), '00:00', division.timezone);
+    for (const provider of providers) {
+      const published = publishedProviderHours(raw.providerHours, id(provider), cutoff);
+      if (published) add(provider, published.weeklyContractedHours);
     }
   } else {
     const thresholds = [...raw.thresholds].filter((row) => new Date(row.effectiveDate).toISOString().slice(0, 10) <= asOf).sort((a, b) => new Date(b.effectiveDate) - new Date(a.effectiveDate))[0] || division.thresholds;
@@ -87,7 +96,7 @@ export function buildContractHours(raw, eligibilityRows, asOf) {
     const status = conflicts.has(providerId) || incomplete.has(providerId) ? 'review' : difference === null ? 'missing' : difference === 0 ? 'matched' : 'different';
     return { providerId, providerName: provider.name || 'Unnamed provider', compassHours, orionHours, difference, status };
   }).sort((a, b) => a.providerName.localeCompare(b.providerName));
-  return { divisionId: id(division), asOf, basis: division.type === 'uber' ? 'Master weekly supply commitment' : 'Master scheduled system utilization hours per recurring week', rows, unownedAssignments,
+  return { divisionId: id(division), asOf, basis: division.type === 'uber' ? 'Master weekly supply commitment' : division.code === 'DIV_13' ? 'Compass Provider Assignments at the Monday cutoff' : 'Master scheduled system utilization hours per recurring week', rows, unownedAssignments,
     latestOrionImport: sourceDates.sort().at(-1) || null, counts: Object.fromEntries(['matched', 'different', 'missing', 'review'].map((status) => [status, rows.filter((row) => row.status === status).length])) };
 }
 
