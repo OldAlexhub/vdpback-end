@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
 import { buildPdf, contractTerms } from './signedPdf.js';
-import { digitalPages, digitalTemplates, division13Template, fingerprint } from './digitalForms.js';
+import { digitalPages, digitalTemplates, division13Template, fingerprint, reviseWording } from './digitalForms.js';
 import { formFields, renderForm, validateImage } from './formLayout.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
 import { createCalculationRevision, RevisionError, validateTermsDate } from '../domain/calculation-revisions.js';
@@ -19,7 +19,7 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 export const availableTemplate = (row, division) =>
   (!row.divisionCodes?.length || row.divisionCodes.includes(division.code)) &&
   (division.code !== 'DIV_13' || !row.family.startsWith('bundled-') || (row.formHash && division13Template(row)));
-export const templateView = ({ file, text: ignoredText, ...row }) => row;
+export const templateView = ({ file, text: ignoredText, textEdits, publication, ...row }) => row;
 export const latestTemplates = (rows, division = null) => {
   const available = division ? rows.filter((row)=>availableTemplate(row,division)) : rows;
   return available.filter((row) => !available.some((next) => next.family === row.family && next.version > row.version));
@@ -49,10 +49,40 @@ export async function bundledTemplates(division, existing) {
   return added;
 }
 
-export function reviewTemplate(state, division, id, input, now) {
+function currentTemplate(state,division,id) {
   const old = state.templates.find((row) => row.id === id && availableTemplate(row, division));
   if (!old) fail('Template not found.', 404);
   if (!latestTemplates(state.templates,division).some((row) => row.id === id)) fail('This template has a newer version. Refresh before saving.', 409);
+  return old;
+}
+
+function appendTemplate(state,division,old,changes,now,actor,publication) {
+  const next = { ...old, ...changes, id:randomUUID(), previousTemplateId:old.id,
+    version:Math.max(...state.templates.filter(row=>row.family===old.family).map(row=>row.version))+1,
+    divisionCodes:[division.code], createdAt:now.toISOString(),
+    publication:{...publication, actorId:actor?.id, by:actor?.displayName || actor?.username} };
+  state.templates.push(next);
+  return templateView(next);
+}
+
+export function editTemplateWording(state,division,id,input,now,actor,preview=false) {
+  const old = currentTemplate(state,division,id);
+  if (!old.formHash || !input || input.expectedVersion !== old.version || input.formHash !== old.formHash)
+    fail('Refresh the digital template before editing.',409);
+  const changes = reviseWording(old,input.changes);
+  if (preview) {
+    const pages = digitalPages({...old,...changes});
+    return {formHash:changes.formHash,pages};
+  }
+  if (input.reviewedHash !== changes.formHash) fail('Review the current wording before publishing.',409);
+  return appendTemplate(state,division,old,changes,now,actor,{
+    kind:'wording',clauses:input.changes.map(change=>change.id),
+    summary:text(input.summary || '', 'a change summary', 250, false),
+  });
+}
+
+export function reviewTemplate(state, division, id, input, now, actor) {
+  const old = currentTemplate(state,division,id);
   if (!Array.isArray(input.fields) || input.fields.length > 400) fail('Include up to 400 document fields.');
   const ids = new Set();
   const fields = input.fields.map((row) => {
@@ -68,8 +98,7 @@ export function reviewTemplate(state, division, id, input, now) {
       source:row.source || null,...(row.slots?{slots:row.slots.map(({x,w})=>({x,w}))}:{}),...(typeof row.unit==='string'?{unit:row.unit.slice(0,80)}:{}) };
   });
   if (!fields.some((row) => row.type === 'signature' && row.fillBy === 'contractor' && row.required)) fail('Include a required contractor signature field.');
-  const next = { ...old, id: randomUUID(), version: Math.max(...state.templates.filter((row)=>row.family===old.family).map((row)=>row.version))+1, divisionCodes:[division.code], fields, status: 'ready', warnings: [], createdAt: now.toISOString() };
-  state.templates.push(next); return templateView(next);
+  return appendTemplate(state,division,old,{fields,status:'ready',warnings:[]},now,actor,{kind:'fields'});
 }
 
 const mutableDoc = (doc) => ({ ...doc, markModified() {} });
@@ -99,6 +128,7 @@ export function createContract(state, division, payee, input, actor, now, introV
     if (!latestTemplates(state.templates,division).some(row=>row.id===template.id)) fail('The template changed. Refresh before preparing the contract.',409);
     if (Object.hasOwn(selected,'expectedRevisionId') && (selected.expectedRevisionId || null) !== (finance.latestRevisionId || null)) fail('Profile terms changed. Refresh before preparing the contract.',409);
     const doc = mutableDoc({ ...templateView(template), id: randomUUID(), templateId: template.id, templateVersion: template.version, sourceSha256: template.sha256, values: {}, status: 'awaiting_contractor', finance: { documentId: finance.id, expectedRevisionId: finance.latestRevisionId, terms: { ...finance, notes: (finance.notes || []).join('\n'), rates: finance.rates?.map((rate) => ({ label: rate.label, unit: rate.unit, role: rate.role, amount: rate.amountCents === null ? '' : (rate.amountCents / 100).toFixed(2) })) } } });
+    if (template.textEdits) doc.textEdits = structuredClone(template.textEdits);
     if (selected.terms) {
       // The shared style owns method, arrangement, rate purposes and units.
       // Only structured payee terms enter the package and later revisions.
@@ -158,7 +188,7 @@ export function publicView(contract, introVideoPolicy) {
     introVideo: effectiveIntroVideo(contract, introVideoPolicy),
     documents: contract.documents.map((doc) => ({ id: doc.id, formHash: doc.formHash, branch: doc.branch, name: doc.name, status: doc.status, fields: doc.fields, values: doc.values, locked: locked(contract,doc,'contractor'), contractor: doc.contractor && { name: doc.contractor.name, signedAt: doc.contractor.signedAt }, countersigner: doc.countersigner && { name: doc.countersigner.name, signedAt: doc.countersigner.signedAt } })) };
 }
-export function staffView(contract) { const { documents, ...rest } = contract; return { ...rest, documents: documents.map(({ executedPdf, file, ...doc }) => doc) }; }
+export function staffView(contract) { const { documents, ...rest } = contract; return { ...rest, documents: documents.map(({ executedPdf, file, textEdits, ...doc }) => doc) }; }
 export function findContract(state, divisionId, id) { const contract = state.contracts.find((row) => row.id === id && row.division.id === divisionId); if (!contract) fail('Contract not found.',404); return contract; }
 export function findToken(state, token) { if (!/^[A-Za-z0-9_-]{43}$/.test(token)) fail('Invalid signing link.',404); const contract = state.contracts.find((row) => row.token === token); if (!contract) fail('Invalid signing link.',404); if (contract.status === 'voided') fail('This contract was withdrawn.',410); return contract; }
 

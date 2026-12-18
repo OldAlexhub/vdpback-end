@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RevisionError } from '../domain/calculation-revisions.js';
+import { applyClauses, clauseBlocks, layoutClause } from './formClauses.js';
 import tuiAgreement from './forms/v1/service-tui-2027.json' with { type: 'json' };
 import schedule from './forms/v1/div13-provider.json' with { type: 'json' };
 
@@ -12,12 +13,52 @@ const editions = new Map(current.map(form => [fingerprint(form), form]));
 export const division13Template = row => current.some(({meta}) =>
   meta.family === row.family && meta.financeId === row.financeId && meta.branch === row.branch && row.tuiMode === 'tui');
 
-export function digitalPages(row) {
-  const form = editions.get(row.formHash);
-  if (!form || form.meta.financeId !== row.financeId || form.meta.branch !== row.branch) {
+function originalForm(row) {
+  const form = editions.get(row.baseFormHash || row.formHash);
+  const hash = row.baseFormHash ? fingerprint([row.baseFormHash,row.textEdits]) : row.formHash;
+  if (!form || hash !== row.formHash || (!row.baseFormHash && row.textEdits) ||
+      form.meta.financeId !== row.financeId || form.meta.branch !== row.branch) {
     throw new RevisionError('The original digital agreement version is unavailable.', 409);
   }
-  return form.pages;
+  return form;
+}
+
+export function digitalPages(row) {
+  const {pages} = originalForm(row);
+  return row.textEdits ? applyClauses(pages,row.textEdits) : pages;
+}
+
+export function templateClauses(row) {
+  return originalForm(row).pages.flatMap((page,i) => clauseBlocks(page,i+1,row.fields)
+    .map(({id,page:number,text,start,end}) => ({
+      id,page:number,text:row.textEdits?.find(edit=>edit.id===id)?.text || text,
+      boxes:page.runs.slice(start,end).map(({words,y,size}) =>
+        [words[0],y-size,words.at(-2)+words.at(-1)-words[0],size*1.15]),
+    })));
+}
+
+// A version holds its complete set of replacements, independent of later
+// versions, the browser's fonts and any subsequent layout algorithm changes.
+export function reviseWording(row, changes) {
+  if (!Array.isArray(changes) || !changes.length || changes.length>100)
+    throw new RevisionError('Choose between 1 and 100 clauses to revise.');
+  const form = originalForm(row);
+  const edits = new Map((row.textEdits || []).map(edit=>[edit.id,edit]));
+  const blocks = new Map(form.pages.flatMap((page,i)=>clauseBlocks(page,i+1,row.fields)).map(block=>[block.id,block]));
+  const seen = new Set();
+  for (const change of changes) {
+    const block = blocks.get(change?.id);
+    if (!block || seen.has(block.id)) throw new RevisionError('Choose an editable clause from this version.');
+    seen.add(block.id);
+    const edit = layoutClause(form.pages[block.page-1],block,change.text);
+    if (edit.text === (edits.get(block.id)?.text || block.text)) throw new RevisionError('Change the clause wording before publishing.');
+    if (edit.text === block.text) edits.delete(block.id);
+    else edits.set(block.id,edit);
+  }
+  const baseFormHash = row.baseFormHash || row.formHash;
+  const textEdits = [...edits.values()].sort((a,b)=>a.page-b.page || a.start-b.start);
+  return textEdits.length ? {baseFormHash,textEdits,formHash:fingerprint([baseFormHash,textEdits])}
+    : {baseFormHash:undefined,textEdits:undefined,formHash:baseFormHash};
 }
 
 export function digitalTemplates(existing) {

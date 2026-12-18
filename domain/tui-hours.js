@@ -95,6 +95,16 @@ function contractWindows(fact, start, end) {
 }
 
 export function dutyTui(fact, zone) {
+  return evaluateDuty(fact, zone, false);
+}
+
+// Analytics only. Use the matched window and reported breaks, leaving
+// actual attendance untouched. The statement path always requires actuals.
+export function potentialDutyTui(fact, zone) {
+  return evaluateDuty(fact, zone, true);
+}
+
+function evaluateDuty(fact, zone, fullWindow) {
   const attendance = fact.attendance || {};
   const base = { factId: fact.id, operatorId: fact.operatorId, providerId: fact.providerId, date: fact.date,
     route: fact.route, dutyId: fact.dutyId, scheduledStartTime: attendance.scheduledStartTime || null, scheduledEndTime: attendance.scheduledEndTime || null,
@@ -117,6 +127,12 @@ export function dutyTui(fact, zone) {
   base.additionalService = contractual.additionalService === true;
   if (contractual.error) return missing(contractual.error);
   if (!contractual.intervals.length) return { ...base, status: 'excluded', reason: 'This route, day or time is outside the contracted incentive windows.', hours: 0 };
+  if (fullWindow) {
+    // An early closure cannot recover time missed before deployment.
+    const from = Math.max(start, instant(attendance.actualStartAt) ?? start);
+    if (from >= end) return missing('The reported start falls after the scheduled window.');
+    return countedDuty(base, attendance, contractual, from, end, false);
+  }
   if (attendance.serviceHoursBasis === 'cancelled' && !attendance.actualStartAt && !attendance.actualEndAt && fact.completedTrips === 0) {
     return { ...base, status: 'complete', reason: 'Confirmed unworked cancellation.', hours: 0, loggedHours: 0, outsideHours: 0, breakHours: 0 };
   }
@@ -133,6 +149,11 @@ export function dutyTui(fact, zone) {
     'pivit_timing_import');
   if (login === null || logout === null) return missing(`${[login === null ? 'Actual login time' : null, logout === null ? 'actual logout time' : null].filter(Boolean).join(' and ')} missing or invalid.`);
   if (logout <= login || logout - login > 2 * DAY) return missing('Actual logout is not after login or the service interval exceeds two days.');
+  return countedDuty(base, attendance, contractual, login, logout, true);
+}
+
+function countedDuty(base, attendance, contractual, login, logout, actual) {
+  const missing = reason => ({ ...base, status: 'missing', reason });
   if (attendance.breakIntervalsUnavailable) return missing('Reported break times are unavailable for the current performance revision.');
   const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);
   if (breaks.some(([a, b]) => a === null || b === null || b <= a)) return missing('A reported break interval is invalid.');
@@ -140,8 +161,8 @@ export function dutyTui(fact, zone) {
   const counted = subtract(overlap, breaks);
   const outside = subtract([[login, logout]], contractual.intervals);
   const clippedBreaks = subtract(overlap, counted);
-  return { ...base, status: 'complete', reason: null, intervals: counted, loggedIntervals: [[login, logout]], outsideIntervals: outside, breakIntervals: clippedBreaks,
-    hours: round(duration(counted) / HOUR), loggedHours: round((logout - login) / HOUR), outsideHours: round(duration(outside) / HOUR), breakHours: round(duration(clippedBreaks) / HOUR) };
+  return { ...base, status: 'complete', reason: null, intervals: counted, loggedIntervals: actual ? [[login, logout]] : [], outsideIntervals: outside, breakIntervals: clippedBreaks,
+    hours: round(duration(counted) / HOUR), loggedHours: actual ? round((logout - login) / HOUR) : null, outsideHours: round(duration(outside) / HOUR), breakHours: round(duration(clippedBreaks) / HOUR) };
 }
 
 export function summarizeTui(rows) {

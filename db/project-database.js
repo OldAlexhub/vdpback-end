@@ -133,17 +133,21 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
     async providerFinanceInputs(divisionId, providerId, cycleId) {
       const data = await read(['calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations',
         'statementHoursCorrections', 'statementReleases', 'statementRecalls']);
-      const stream = [divisionId, 'provider', providerId, cycleId].join(':');
-      const latest = data.statementReleases?.filter(row => row.stream === stream).at(-1);
+      // Closure analytics span multiple cycles but never need a release body.
+      const cycleIds = Array.isArray(cycleId) ? cycleId : [cycleId];
+      const stream = Array.isArray(cycleId) ? null : [divisionId, 'provider', providerId, cycleId].join(':');
+      const latest = stream && data.statementReleases?.filter(row => row.stream === stream).at(-1);
       const pushed = latest && latest.providerId === providerId && latest.divisionId === divisionId
         && !data.statementRecalls?.some(row => row.releaseId === latest.id);
       return {
         library: retainReviewedUberStandards(data.calculationLibrary || initialCalculationLibrary()),
         revisions: (data.calculationRevisions || []).filter(row => row.divisionId === divisionId && !row.operatorId
           && (!row.providerId || row.providerId === providerId)),
-        holiday: currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId),
+        ...(Array.isArray(cycleId) ? { holidays: cycleId.map(id =>
+          currentHolidayCalculation(data.statementHolidayCalculations, divisionId, id)).filter(Boolean) }
+          : { holiday: currentHolidayCalculation(data.statementHolidayCalculations, divisionId, cycleId) }),
         corrections: (data.statementHoursCorrections || []).filter(row => row.divisionId === divisionId
-          && row.payeeType === 'provider' && row.payeeId === providerId && row.cycleId === cycleId),
+          && row.payeeType === 'provider' && row.payeeId === providerId && cycleIds.includes(row.cycleId)),
         releaseId: pushed ? latest.id : null,
       };
     },

@@ -11,7 +11,9 @@ import { createApp } from '../app.js';
 import { calculationEngineView, createAgreement } from '../domain/calculation-engine.js';
 import { contractStatus } from '../domain/profile-contracts.js';
 import { createCalculationRevision } from '../domain/calculation-revisions.js';
-import { createContract, reviewTemplate, applyToProfile, latestTemplates, bundledTemplates, documentPdf, documentForm, signDocument } from '../contracting/workflow.js';
+import { createContract, reviewTemplate, applyToProfile, latestTemplates, bundledTemplates, documentPdf, documentForm, signDocument, editTemplateWording } from '../contracting/workflow.js';
+import { digitalPages, templateClauses } from '../contracting/digitalForms.js';
+import { openPdf } from '../contracting/pdfGlyphs.js';
 
 const id=(n)=>String(n).padStart(24,'0');
 const division={id:id(1),code:'DIV_13',name:'Division 13',serviceType:'standard'}, now=new Date('2026-12-04T17:00:00Z'),actor={id:'staff',username:'Tester'};
@@ -175,6 +177,52 @@ test('Division 13 keeps reviewed fields and offers only the two TUI forms withou
   assert.equal(previous[0].file,'legacy');
 });
 
+test('wording edits are versioned, survive field reviews and never change prepared packages',async t=>{
+  const {database,temp}=await setup(t);
+  const state=await database.getContractingState();
+  state.templates=await bundledTemplates(division,[]);
+  const [original,schedule]=state.templates;
+  const term=templateClauses(original).find(row=>row.text.startsWith('Term.'));
+  const wording='Term. The provider will receive a renewal notice in writing.';
+  const payload={expectedVersion:original.version,formHash:original.formHash,summary:'Renewal notices',changes:[{id:term.id,text:wording}]};
+  const change=(input,preview=true)=>editTemplateWording(state,division,original.id,input,now,actor,preview);
+  const prepare=(payee,template)=>createContract(state,division,payee,{...input(payee),
+    documents:[{branch:'serviceagreement',templateId:template.id,terms:{}}]},actor,now);
+  prepare(provider,original);
+  assert.throws(()=>change({...payload,changes:[{id:'1-0',text:wording}]}),/editable clause/);
+  assert.throws(()=>change({...payload,changes:[{id:term.id,text:'Lengthy wording '.repeat(160)}]}),/available space/);
+  assert.throws(()=>change({...payload,changes:[{id:term.id,text:'Bad character \u{1F600}'}]}),/character/);
+  const reviewed=change(payload);
+  assert.equal(state.templates.length,2);
+  assert.ok(reviewed.pages[0].runs.some(run=>run.text===wording));
+  assert.throws(()=>change({...payload,reviewedHash:original.formHash},false),/Review the current/);
+  const next=change({...payload,reviewedHash:reviewed.formHash},false);
+  assert.throws(()=>change(payload),/newer version/);
+  assert.throws(()=>prepare(owner,original),/template changed/);
+  assert.equal(next.version,2);
+  assert.equal(state.templates.at(-1).publication.actorId,actor.id);
+  assert.deepEqual(next.fields,original.fields);
+  assert.equal(templateClauses(original).find(row=>row.id===term.id).text,term.text);
+  const fieldsVersion=reviewTemplate(state,division,next.id,{fields:next.fields},now,actor);
+  prepare(owner,fieldsVersion);
+  await database.updateContracting(data=>Object.assign(data,state));
+  const reopened=await openProjectDatabase({uri:'demo://compass-finance',dataDirectory:temp});
+  const stored=await reopened.getContractingState();
+  const [before,after]=stored.contracts;
+  assert.deepEqual(documentForm(before,before.documents[0]).pages,digitalPages(original));
+  assert.deepEqual(documentForm(after,after.documents[0]).pages,reviewed.pages);
+  assert.equal(after.documents[0].templateVersion,3);
+  assert.equal(latestTemplates(stored.templates,division).find(t=>t.branch==='schedulea').id,schedule.id);
+  const pdf=await openPdf(await documentPdf(stored,after,after.documents[0]));
+  try {
+    const page=await pdf.getPage(1);
+    const text=(await page.getTextContent()).items.map(item=>item.str).join('').replace(/\s+/g,'');
+    assert.ok(text.includes(wording.replace(/\s+/g,'')));
+  } finally { await pdf.loadingTask.destroy(); }
+  after.documents[0].textEdits[0].runs[0].text='Changed';
+  assert.throws(()=>documentForm(after,after.documents[0]),/unavailable/);
+});
+
 test('signed digital forms reopen from data alone and reject changes after countersigning', async t => {
   const {database,temp}=await setup(t);
   const templates=await bundledTemplates(division,[]);
@@ -250,6 +298,25 @@ test('contract preparation loads the bundled templates and Division Needs for an
   assert.equal(refreshed.status, 200);
   assert.deepEqual((await refreshed.json()).templates, prepared.templates);
   assert.deepEqual(routeReads, [[division.id, false], [division.id, true]]);
+  const schedule=prepared.templates.find(row=>row.branch==='schedulea');
+  const api=origin+'/api/staff/divisions/'+division.id+'/contracting/templates';
+  const path=api+'/'+schedule.id;
+  const {clauses}=await (await fetch(path+'/form',{headers:{cookie}})).json();
+  const clause=clauses.find(row=>row.text.startsWith('The Core Rate'));
+  const payload={formHash:schedule.formHash,expectedVersion:schedule.version,changes:[{id:clause.id,text:'Updated core rate language.'}]};
+  const post=(suffix,body)=>fetch(path+suffix,{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const preview=await (await post('/wording/review',payload)).json();
+  assert.notEqual(preview.formHash,schedule.formHash);
+  const published=await post('/wording',{...payload,reviewedHash:preview.formHash});
+  assert.equal(published.status,200);
+  assert.equal((await post('/wording',{...payload,reviewedHash:preview.formHash})).status,409);
+  const history=await (await fetch(api,{headers:{cookie}})).json();
+  const current=history.templates.find(row=>row.branch==='schedulea');
+  assert.equal(current.formHash,preview.formHash);
+  assert.deepEqual(current.versions.map(row=>row.version),[2,1]);
+  assert.ok(current.versions[0].by);
+  assert.equal((await fetch(path+'/pdf',{headers:{cookie}})).status,200);
+  assert.deepEqual((await (await fetch(api+'/'+current.id+'/form',{headers:{cookie}})).json()).pages,preview.pages);
   assert.equal((await database.getContractingState()).contracts.length, 0);
 });
 

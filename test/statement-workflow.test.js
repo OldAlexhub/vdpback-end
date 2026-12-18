@@ -296,11 +296,11 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
       activityChecks++;
       return { checkedAt: now.toISOString() };
     },
-    providerClosures: async (divisionId, providerId, period, history, scheduleOn) => {
+    providerClosures: async (divisionId, providerId, period, history, optionsForCycle) => {
       assert.deepEqual([divisionId,providerId,period.from,period.to],[division.id,provider.id,'2026-11-22','2026-11-28']);
       assert.equal(history.from,'2026-10-01');
-      assert.notEqual(scheduleOn(period.to)?.scope,'division');
-      return {rows:[{route:'301',date:'2026-11-24',additionalCents:1000}]};
+      assert.ok(Array.isArray(optionsForCycle(cycle).terms));
+      return {weeks:[{from:'2026-11-23',rows:[{route:'301',date:'2026-11-24',additionalCents:1000}]}]};
     },
     providerTrips: async (divisionId, providerId, operatorId) => {
       assert.deepEqual([divisionId, providerId, operatorId], [division.id, provider.id, individual.id]);
@@ -380,7 +380,7 @@ test('HTTP workflow recalculates before review/release, blocks stale amounts, is
   assert.equal((await get('/api/provider/performance', staff)).status, 403);
   const closuresUrl = '/api/provider/performance/closures?from=2026-11-22&to=2026-11-28';
   const closures = await (await get(closuresUrl,providerHeaders)).json();
-  assert.equal(closures.rows[0].additionalCents,1000);
+  assert.equal(closures.weeks[0].rows[0].additionalCents,1000);
   assert.equal((await (await get(closuresUrl+'&version='+closures.version,providerHeaders)).json()).unchanged,true);
   assert.equal((await get(closuresUrl,staff)).status,403);
   assert.equal((await get(closuresUrl+'&profile='+division.id+':'+other.id,providerHeaders)).status,404);

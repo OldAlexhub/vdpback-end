@@ -7,8 +7,8 @@ import { calculationEngineView } from '../domain/calculation-engine.js';
 import { validateTermsDate } from '../domain/calculation-revisions.js';
 import { reconcileProviderHandovers } from '../domain/provider-handovers.js';
 import { onboardingState } from './onboarding.js';
-import { digitalPages, digitalTemplates } from './digitalForms.js';
-import { documentForm, templatePdf, availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, checkVersion, log } from './workflow.js';
+import { digitalPages, digitalTemplates, templateClauses } from './digitalForms.js';
+import { documentForm, templatePdf, editTemplateWording, availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, checkVersion, log } from './workflow.js';
 
 export function registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo, enabledDivisionCodes = null }) {
   const root = '/api/staff/divisions/:divisionId/contracting';
@@ -43,7 +43,19 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
       return {...row,phone:source?.mobile || '',signerName:row.type === 'provider' ? source?.manager || '' : row.name,onboarding:onboardingState(state,div,row,source),status:contractStatus(state.library,state.revisions,div,row,currentCalendarDate(now()))};
     }), contracts:state.contracts.filter((row)=>row.division.id===div.id).map((row)=>({ id:row.id,number:row.number,payee:row.payee,contractor:row.contractor,status:row.status,effectiveDate:row.effectiveDate,updatedAt:row.updatedAt,profileSync:row.profileSync })) });
   }));
-  app.get(root+'/templates',requireStaff,wrap(async(req,res) => { const div=await division(req);await seed(div);const state=await database.getContractingState();res.json({templates:latestTemplates(state.templates,div).map(templateView),engines:calculationEngineView(state.library,div,{revisions:state.revisions,on:currentCalendarDate(now()),today:currentCalendarDate(now())})}); }));
+  app.get(root+'/templates',requireStaff,wrap(async(req,res) => {
+    const div=await division(req);
+    await seed(div);
+    const state=await database.getContractingState();
+    const templates=latestTemplates(state.templates,div).map(row=>({
+      ...templateView(row),
+      versions:state.templates.filter(item=>item.family===row.family && availableTemplate(item,div))
+        .sort((a,b)=>b.version-a.version).map(({id,version,createdAt,publication,formHash,pageCount})=>
+          ({id,version,createdAt,formHash,pageCount,by:publication?.by,kind:publication?.kind,
+            summary:publication?.summary,clauses:publication?.clauses})),
+    }));
+    res.json({templates,engines:calculationEngineView(state.library,div,{revisions:state.revisions,on:currentCalendarDate(now()),today:currentCalendarDate(now())})});
+  }));
   app.get(root+'/prepare',requireStaff,wrap(async(req,res) => {
     const div=await division(req), rows=await directory(div), payee=directoryPayees(rows,div).find(row=>row.key===req.query.payeeKey);
     if(!payee)fail('Choose a provider or independent operator in this division.',404);
@@ -58,11 +70,20 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
     const div=await division(req), state=await database.getContractingState();
     const row=state.templates.find(item=>item.id===req.params.id&&availableTemplate(item,div));
     if (!row) fail('Template not found.',404);
-    if (req.path.endsWith('/form')) return res.json({pages:digitalPages(row)});
+    if (req.path.endsWith('/form')) return res.json({pages:digitalPages(row),clauses:templateClauses(row)});
     res.type('pdf').set('Content-Disposition','inline').send(await templatePdf(row));
   }));
   app.post(root+'/templates',requireStaff,(req,res)=>res.status(410).json({message:'Document uploads are disabled. Prepare contracts digitally using the built-in templates.'}));
-  app.post(root+'/templates/:id/review',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>reviewTemplate(state,div,req.params.id,req.body,now()))); }));
+  app.post(root+'/templates/:id/review',requireStaff,writes,wrap(async(req,res)=>{const div=await division(req);res.json(await database.updateContracting((state)=>reviewTemplate(state,div,req.params.id,req.body,now(),req.session.user))); }));
+  app.post(root+'/templates/:id/wording/review',requireStaff,writes,wrap(async(req,res)=>{
+    const div=await division(req);
+    res.json(editTemplateWording(await database.getContractingState(),div,req.params.id,req.body,now(),req.session.user,true));
+  }));
+  app.post(root+'/templates/:id/wording',requireStaff,writes,wrap(async(req,res)=>{
+    const div=await division(req);
+    res.json(await database.updateContracting(state=>
+      editTemplateWording(state,div,req.params.id,req.body,now(),req.session.user)));
+  }));
   app.post(root+'/contracts',requireStaff,writes,wrap(async(req,res)=>{
     const policy=await videoPolicy(),div=await division(req),rows=await directory(div),payee=directoryPayees(rows,div).find((row)=>row.key===req.body.payeeKey);
     if(!payee)fail('Choose a provider or independent operator in this division.');

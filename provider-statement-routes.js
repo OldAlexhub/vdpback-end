@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { StatementError, statementTerms } from './domain/provider-statements.js';
+import { StatementError } from './domain/provider-statements.js';
 import { reportingPeriod } from './domain/warehouse-performance.js';
 import { isIndependentGroup } from './domain/payees.js';
 import { generatePayCycles } from './domain/pay-cycles.js';
 import { statementTripDetails } from './domain/statement-trip-details.js';
-import { calculateProviderFinancials, providerFinancialReport } from './domain/provider-financials.js';
+import { calculateProviderFinancials, providerFinancialReport, providerStatementOptions } from './domain/provider-financials.js';
 
 function providerDocument(statement) {
   const { contentHash, selection, createdBy, updatedBy, tollEvidence, pending, ...visible } = statement;
@@ -110,19 +110,17 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     if (division.code !== 'DIV_13') throw new StatementError('Route estimates are unavailable for this division.',404);
     const period = dates(req.query,division);
     await context.checkActivity(period);
-    const {library,revisions} = await database.providerFinanceInputs(divisionId,providerId,null);
-    const token = version(['route-closures',period,revisions.map(row => row.id),library]);
-    if (sourceSync?.version && req.query.version === token) return res.json({unchanged:true,version:token,activity:header.activity});
-    const schedules = new Map();
-    const scheduleOn = date => {
-      if (!schedules.has(date)) {
-        const terms = statementTerms(library,revisions,division,{startDate:date,endDate:date},'',providerId);
-        const schedule = terms[0]?.schedule;
-        schedules.set(date,schedule?.scope === 'provider' && schedule.providerId === providerId ? schedule : null);
+    const cycles = new Set();
+    for (let year = Number(period.from.slice(0,4)); year <= Number(period.to.slice(0,4)); year++) {
+      for (const cycle of generatePayCycles(year)) {
+        if (cycle.startDate <= period.to && cycle.endDate >= period.from) cycles.add(cycle.id);
       }
-      return schedules.get(date);
-    };
-    const report = await warehouse.providerClosures(divisionId,providerId,period,history,scheduleOn);
+    }
+    const inputs = await database.providerFinanceInputs(divisionId,providerId,[...cycles]);
+    const token = version(['route-closures',period,inputs.revisions.map(row => row.id),inputs.library,inputs.holidays,inputs.corrections]);
+    if (sourceSync?.version && req.query.version === token) return res.json({unchanged:true,version:token,activity:header.activity});
+    const report = await warehouse.providerClosures(divisionId,providerId,period,history,
+      cycle => providerStatementOptions(division,providerId,cycle,inputs));
     if (!report) throw new StatementError('This performance profile is not available.',404);
     res.json({...report,profile:header.profile,period,version:token,activity:header.activity});
   }));

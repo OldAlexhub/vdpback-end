@@ -200,13 +200,21 @@ export function providerFinancialReport(current, released, providerId, through) 
       .map(row => weeklyProgress(row, section, providerId)) };
 }
 
+export function providerStatementOptions(division, providerId, cycle, inputs) {
+  const { library, revisions, corrections, holidays, holiday } = inputs;
+  return {
+    terms: statementTerms(library, revisions, division, cycle, '', providerId),
+    hoursAmendments: contractHoursHistory(revisions, division.id, providerId),
+    holidayCalculation: holidays ? holidays.find(row => row.cycleId === cycle.id) || null : holiday,
+    statementHoursCorrections: activeStatementHours(corrections, division.id, cycle.id, { type: 'provider', id: providerId }),
+  };
+}
+
 export async function calculateProviderFinancials({ warehouse, division, providerId, cycle, history, inputs }) {
-  const { library, revisions, holiday, corrections } = inputs;
-  const terms = statementTerms(library, revisions, division, cycle, '', providerId);
+  const { terms, hoursAmendments, holidayCalculation, statementHoursCorrections } = providerStatementOptions(division, providerId, cycle, inputs);
   const range = { from: cycle.startDate, to: cycle.endDate };
   const report = await warehouse.statement(division.id, providerId, range, history, terms, null,
-    contractHoursHistory(revisions, division.id, providerId), holiday, null,
-    activeStatementHours(corrections, division.id, cycle.id, { type: 'provider', id: providerId }));
+    hoursAmendments, holidayCalculation, null, statementHoursCorrections);
   if (!report || report.sourceChecks?.compassContractHours === false) throw new StatementError('Financial inputs could not be verified. Please try again.', 503);
   return { ...report, terms };
 }

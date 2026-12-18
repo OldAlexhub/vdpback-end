@@ -1,60 +1,126 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compassHistory } from './fixtures/compass-hours.js';
 import { routeClosureEarnings } from '../domain/route-closure-earnings.js';
+import { providerRouteExceptions } from '../domain/provider-route-exceptions.js';
 
-const period = {from:'2026-11-23',to:'2026-11-29'};
-const schedule = {id:'div13-provider',rules:{model:'distance',baseMiles:5,flatMiles:8},rates:[
-  {role:'core',unit:'trip',amountCents:1600},{role:'middle_band',unit:'trip',amountCents:2000},
-  {role:'excess_mile',unit:'mile',amountCents:190},
-]};
-const service = (date,completedTrips,extra={}) => ({date,completedTrips,route:'301',routeId:'r',providerId:'p',
-  dutyId:date,operatorId:'operator',source:'pivit',...extra});
-const closure = (date,extra={}) => ({...service(date,0),kind:'closures',label:'Early Route Closure',...extra});
-const batch = (serviceDate,miles) => ({serviceDate,publishedAt:serviceDate,publishedLedgerRows:[
-  {operator:'operator',provider:'p',runCutDay:serviceDate,tripRecords:miles.map((googleCalculatedMileage,i)=>({
-    tripStatus:'performed',sourceTripId:String(i+1),googleCalculatedMileage,
-  }))},
-]});
-const compare = (facts,events,extra={}) => routeClosureEarnings({history:{facts,events},providerId:'p',period,
-  scheduleOn:()=>schedule,loadInputs:async()=>({pivitDays:[]}),...extra});
+const date = '2026-11-23', next = '2026-11-24';
+const schedule = {id:'div13-provider',scope:'provider',providerId:'p',tuiMode:'tui',
+  contractCore:{timezone:'UTC',weeklyHours:20,routes:[{route:'301',days:['MON','TUE'],start:'06:00',end:'16:00'}]},
+  tui:{enabled:true,method:'distance_bands',tiers:[
+    {minPercent:90,baseCents:1800,middleCents:2200,mileCents:195},
+    {minPercent:98,baseCents:1900,middleCents:2400,mileCents:200}]},
+  rules:{model:'distance',baseMiles:5,flatMiles:8},rates:[
+    {role:'core',unit:'trip',amountCents:1600},{role:'middle_band',unit:'trip',amountCents:2000},
+    {role:'excess_mile',unit:'mile',amountCents:190},
+  ]};
+const service = (route,providerId,miles,day=date,end='14:00') => ({
+  id:route+day,date:day,completedTrips:miles.length,route,routeId:'r'+route,providerId,
+  dutyId:route+day,operatorId:'op'+route,source:'pivit',miles,
+  attendance:{actualStartAt:day+'T06:00:00Z',actualEndAt:day+'T'+end+':00Z',serviceHoursBasis:'pivit_pullout_pullin'},
+});
+const closed = fact => ({...fact,kind:'closures',label:'Early Route Closure'});
+const a = service('301','p',[3]), b = service('301','p',[6],next);
+const peers = [service('401','other',[3,4]),service('402','another',[6,10,3,4])];
+async function compare(facts,events=[closed(a)],overrides={}) {
+  const history = {facts,events,operators:[],providers:[{id:'p',name:'Provider'}],vehicles:[],
+    division:{_id:'d',code:'DIV_13',timezone:'UTC'}};
+  const inputs = {...compassHistory(20,{providerId:'p',timezone:'UTC',days:['MON','TUE']}),scheduledDays:facts.map(row => ({_id:row.dutyId,date:row.date,division:'d',operator:row.operatorId,
+    route:row.routeId,startTime:'06:00',endTime:'16:00'})),
+    pivitDays:[date,next].map(serviceDate=>({serviceDate,publishedAt:serviceDate,
+      publishedLedgerRows:facts.filter(f=>f.date===serviceDate).map(row=>({operator:row.operatorId,provider:row.providerId,
+        runCutDay:row.dutyId,tripRecords:row.miles.map((googleCalculatedMileage,i)=>({
+          tripStatus:'performed',sourceTripId:row.dutyId+i,googleCalculatedMileage,
+        }))}))}))};
+  const options = {terms:[{from:'2026-11-16',through:'2026-11-29',schedule}]};
+  return routeClosureEarnings({history,providerId:'p',period:{from:date,to:next},
+    optionsForCycle:()=>options,loadInputs:async()=>inputs,...overrides});
+}
 
-test('compares only this provider and route, counts one closure per day and subtracts the trips already earned',async()=>{
-  const a='2026-11-16',b='2026-11-18',c='2026-11-24';
-  const seen=[];
-  const result=await compare([service(a,2),service(b,2),service(c,1),service(b,20,{providerId:'other'}),
-    service(b,3,{routeId:'other'}),service('2026-11-25',18),service('2026-10-01',11)],
-    [closure(c),closure(c,{operatorId:'replacement'}),closure(a,{providerId:'other'})],{
-      loadInputs:async range=>{seen.push(range);return {pivitDays:[batch(a,[4,10]),batch(b,[6,5]),batch(c,[3])]};},
-    });
-  assert.equal(seen.length,1);
-  assert.equal(result.rows.length,1);
-  assert.equal(result.rows[0].sampleDays,2);
-  assert.equal(result.rows[0].averageCents,(1600+2380+2000+1600)/2);
-  assert.equal(result.rows[0].earnedCents,1600);
-  assert.equal(result.averageAdditionalCents,2190);
-  assert.equal(result.additionalCents,2190);
+test('same-date average, remaining trips, full-week TUI and earned trip repricing use provider terms', async()=>{
+  const result = await compare([a,b,...peers,service('403','other',[4],next),service('404','other',[2],date)],
+    [closed(a),closed(a),closed(service('404','other',[2]))],{period:{from:date,to:date}});
+  const week = result.weeks[0], row = week.rows[0];
+  assert.equal(week.rows.length,1);
+  assert.equal(row.sampleRoutes,2);
+  assert.equal(row.averageTrips,3);
+  assert.equal(row.extraTrips,2);
+  assert.equal(week.attainment,.8);
+  assert.equal(week.projected,.9);
+  assert.equal(week.tierGainCents,400);
+  assert.equal(row.additionalCents,Math.round((1800*4+2200+2590)*2/6));
+  assert.equal(result.additionalCents,row.additionalCents+400);
+  assert.doesNotMatch(JSON.stringify(result),/other|401|op301/);
 });
 
-test('uses rates on the closure date, excludes prior closures, floors at zero and leaves unpriced days out',async()=>{
-  const dates=['2026-11-22','2026-11-23','2026-11-24','2026-11-25','2026-11-26'];
-  const result=await compare(dates.map((date,i)=>service(date,[4,0,8,null,2][i])),dates.slice(1).map(date=>closure(date)),{
-    scheduleOn:date=>date===dates[4]?null:{id:'scheduled',rules:{model:'trip'},rates:[
-      {role:'core',unit:'trip',amountCents:date===dates[1]?1500:1700}]},
-    loadInputs:async()=>assert.fail('Trip rates do not require mileage reads'),
-  });
-  assert.deepEqual(result.rows.map(row=>row.additionalCents),[null,null,0,6000]);
-  assert.deepEqual(result.rows.map(row=>row.averageCents),[null,6800,6800,6000]);
+test('two closed days move the week up two tiers together with one increase on performed trips',async()=>{
+  const result = await compare([a,b,...peers,service('401','other',[1,2],next),service('402','another',[1,2],next)],[closed(a),closed(b)]);
+  const [week] = result.weeks;
+  assert.deepEqual(week.rows.map(r=>r.projected),[.9,.9]);
+  assert.equal(week.projected,1);
+  assert.equal(week.tierGainCents,700);
   assert.equal(result.priced,2);
-  assert.equal(result.averageAdditionalCents,3000);
+  assert.equal(result.additionalCents,700+1900+Math.round((1900*4+2400+2800)/3));
 });
 
-test('missing mileage, inactive days and unknown routes cannot create a dollar estimate',async()=>{
-  const a='2026-11-21',b='2026-11-24';
-  const result=await compare([service(a,1),service('2026-11-22',0),service(b,0)],
-    [closure(b),closure(b,{route:'Unreported route',routeId:null,dutyId:'other'})],
-    {loadInputs:async()=>({pivitDays:[batch(a,[null])]})});
-  assert.equal(result.priced,0);
-  assert.equal(result.additionalCents,null);
-  assert.equal(result.rows[0].earnedCents,0);
-  assert.ok(result.rows.every(row=>row.reason && row.averageCents===null));
+test('holiday-adjusted target keeps worked hours and never invents more than 100% TUI',async()=>{
+  const result = await compare([a,b,...peers],undefined,{optionsForCycle:()=>({
+    terms:[{from:'2026-11-16',through:'2026-11-29',schedule}],statementHoursCorrections:[{weekFrom:date,hours:24}],
+    holidayCalculation:{dates:[next]}})});
+  const [week] = result.weeks;
+  assert.equal(week.target,12);
+  assert.equal(week.attainment,1);
+  assert.equal(week.projected,1);
+  assert.equal(week.tierGainCents,0);
+});
+
+test('missing evidence stays unknown and comparison never falls back to a prior date or one other route',async()=>{
+  for (const facts of [[a,b],[a,b,peers[0]],[a,b,peers[0],service('402','other',[null])],
+    [{...a,attendance:{}},b,...peers]]) {
+    const result = await compare(facts);
+    assert.equal(result.additionalCents,null);
+    assert.ok(result.weeks[0].rows[0].reason);
+  }
+});
+
+test('provider standards resolve independent overrides, paid breaks and resets on exact assignment days',()=>{
+  const data = {facts:[a,a,b,...peers],scheduledDuties:[{...a,date:'2026-11-25'}]};
+  const rules = [{route:a.routeId,effectiveDate:date,breakMinutes:0,paidBreakMinutes:30,revenueRatio:.95},
+    {route:a.routeId,effectiveDate:next,breakMinutes:null},
+    {route:a.routeId,effectiveDate:'2026-11-25',revenueRatio:null},
+    {route:peers[0].routeId,effectiveDate:date,breakMinutes:60}];
+  const result = providerRouteExceptions(data,'p',{from:date,to:'2026-11-25'},rules);
+  assert.deepEqual(result,[{route:'301',field:'revenueRatio',value:.95,effectiveFrom:date,dates:[date,next]},
+    {route:'301',field:'breakMinutes',value:0,paidMinutes:30,effectiveFrom:date,dates:[date]}]);
+  assert.deepEqual(providerRouteExceptions(data,'p',{from:'2026-11-25',to:'2026-11-25'},rules),[]);
+});
+
+test('open routes with incomplete mileage count for volume, never for distance pricing',async()=>{
+  const result = await compare([a,b,...peers,service('403','third',[null,null,null,null,null,null])]);
+  const [row] = result.weeks[0].rows;
+  assert.deepEqual([row.averageTrips,row.sampleRoutes,row.mileageRoutes],[4,3,2]);
+  assert.equal(row.additionalCents,Math.round((1800*4+2200+2590)/2));
+});
+
+test('a closed route cannot recover a late start, a break, or time spent covering another duty',async()=>{
+  const late = {...a,attendance:{...a.attendance,actualStartAt:date+'T07:00:00Z',
+    breaks:[{startAt:date+'T10:00:00Z',endAt:date+'T10:30:00Z'}]}};
+  const cover = {...service('999','p',[3]),operatorId:a.operatorId,attendance:{...a.attendance,isExtra:true,
+    actualStartAt:date+'T14:00:00Z',actualEndAt:date+'T15:00:00Z'}};
+  const [week] = (await compare([late,cover,b,...peers])).weeks;
+  assert.equal(week.attainment,15.5/20);
+  assert.equal(week.rows[0].additionalHours,1);
+  assert.equal(week.projected,16.5/20);
+  assert.equal(week.tierGainCents,0);
+});
+
+test('existing trips above average stay intact and a division fallback cannot price provider work',async()=>{
+  const many = service('301','p',[3,4,3,4]);
+  const result = await compare([many,b,...peers]);
+  assert.equal(result.weeks[0].rows[0].additionalCents,0);
+  assert.equal(result.additionalCents,1000);
+  const missing = await compare([a,b,...peers],undefined,{optionsForCycle:()=>({
+    terms:[{from:'2026-11-16',through:'2026-11-29',schedule:{...schedule,scope:'division'}}]})});
+  assert.equal(missing.additionalCents,null);
+  assert.equal(missing.weeks[0].rows[0].reason,'Provider Schedule A rates unavailable');
 });

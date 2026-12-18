@@ -335,12 +335,14 @@ test('provider analytics use published Compass totals and restrict trip detail t
   const raw = rawFixture();
   Object.assign(raw.division, { code: 'DIV_13', lateDeployGraceMinutes: 7, pickupWindowMinutes: 18 });
   raw.compassPerformance = [ids.provider, ids.provider2].map((providerId, index) => ({
-    id: ids.entry, componentKey: 'record' + index, date: period.from, providerId, operatorId: ids.operator, source: 'pivit',
+    id: ids.entry, componentKey: 'record' + index, date: period.from, routeId: index ? ids.other : ids.route, providerId, operatorId: ids.operator, source: 'pivit',
     trips: 3, hasTripData: true, otpOnTimeCount: 2, otpEligibleCount: 3, revenueHours: 2,
   }));
   const entries = [{ _id: ids.entry, division: ids.division, date: period.from, source: 'pivit',
     components: [0, 1].map(i => ({ sourceRecordKey: 'record' + i, sourceFields: { tripRecords: [{ sourceTripId: 'trip-' + i, tripStatus: 'performed' }] } })) }];
-  const service = createWarehouseService({ source: { loadSnapshot: async () => raw, loadTrips: async scoped => {
+  const service = createWarehouseService({ source: { loadSnapshot: async () => raw,
+    loadRouteExceptions: async () => [ids.route,ids.other].map((route,index)=>({route,effectiveDate:period.from,breakMinutes:index?90:20})),
+    loadTrips: async scoped => {
     assert.deepEqual(scoped.facts.map(fact => fact.providerId), [ids.provider]);
     return { pivitEntries: entries };
   } } });
@@ -349,6 +351,7 @@ test('provider analytics use published Compass totals and restrict trip detail t
   assert.equal(report.daily[0].completedTrips, 3);
   assert.equal(report.standards.pickupWindowMinutes, 18);
   assert.equal(report.standards.lateDeployGraceMinutes, 7);
+  assert.deepEqual(report.standards.exceptions.map(row => row.value), [20]);
   const trips = await service.providerTrips(ids.division, ids.provider, ids.operator, period, period);
   assert.deepEqual(trips.map(row => row.reference), ['trip-0']);
   assert.equal(trips[0].timing, undefined);
@@ -408,6 +411,11 @@ test('source facade exposes only projected reads; all performance queries are di
   await source.loadAdjustmentLinks(snapshot, ids.operator);
   await source.loadContractHours(ids.division);
   await source.loadDivisionHourSettings(ids.division);
+  await source.loadRouteExceptions(ids.division);
+  const exceptions = calls.at(-1);
+  assert.equal(String(exceptions.filter._id), ids.division);
+  assert.deepEqual(Object.keys(exceptions.settings.projection).sort(), ['_id',
+    ...['breakMinutes','effectiveDate','paidBreakMinutes','revenueRatio','route'].map(field => 'thresholds.routeBreakChanges.'+field)]);
   await source.loadCalculationInputs(ids.division, period);
   await source.loadProviderLinks(ids.provider);
   await source.loadInvoiceInputs(ids.division, period);
@@ -423,7 +431,7 @@ test('source facade exposes only projected reads; all performance queries are di
   assert.equal(dated.filter.date.$gte.toISOString().slice(0, 10), period.from);
   assert.equal(dated.settings.projection['actualReconciliation.baseline.revenueHours'], 1);
   assert.equal(options.retryWrites, false);
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadRouteExceptions', 'loadSnapshot', 'loadTrips']);
   const live = createWarehouseSource({ uri: 'fake://never-connect', databaseName: 'source-fixture', createClient: () => client,
     performanceSource: { load: async (divisionId, range) => {
       assert.equal(divisionId, ids.division); assert.deepEqual(range, period); return [];

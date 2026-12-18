@@ -191,7 +191,7 @@ test('the source facade exposes reads only and all durable writes go through the
   assert.equal((await reopened.loadProviderLinks('000000000000000000000001'))[0].orionId, 'fixture-registration');
   assert.equal(reads, 1);
   assert.ok(fixture.writes.every(name => name.startsWith('compass_finance_source_')));
-  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadSnapshot', 'loadTrips']);
+  assert.deepEqual(Object.keys(source).sort(), ['close', 'loadAdjustmentLinks', 'loadCalculationInputs', 'loadContractHours', 'loadContractRoutes', 'loadDivisionHourSettings', 'loadInvoiceInputs', 'loadInvoiceReports', 'loadMasterHistory', 'loadProviderLinks', 'loadPublishedActivity', 'loadRouteExceptions', 'loadSnapshot', 'loadTrips']);
   await second.close(); await source.close(); await reopened.close();
 });
 

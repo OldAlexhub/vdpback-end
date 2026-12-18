@@ -38,6 +38,25 @@ const sumKnown = (rows, field) => {
   return values.length && Number.isSafeInteger(value) ? value : null;
 };
 
+export function statementTuiFacts(facts, snapshot, inputs, terms, useSourceHours) {
+  const uber = snapshot.division.type === 'uber', includeAdditionalService = snapshot.division.code === 'DIV_13';
+  const useCompassHours = !uber && includeAdditionalService;
+  const scheduledAttendance = dailyRunCutAttendance(inputs?.scheduledDays, snapshot);
+  return facts.filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
+    .map(fact => uber ? fact : { ...fact, ...(useCompassHours ? { attendance: scheduledAttendance(fact) } : {}), includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useSourceHours ? { targetSource: useCompassHours ? 'compass_master' : 'orion' } : {}) },
+      contractRoute: snapshot.routes?.find(route => String(route._id || route.id) === fact.routeId)?.code || fact.route });
+}
+
+// Use the same thresholds, distance bands and cent rounding in estimates.
+export function attainedDistanceTier(fields, attainment) {
+  return Number.isFinite(attainment) ? fields.tui.tiers.filter(tier => attainment * 100 >= tier.minPercent).at(-1) : null;
+}
+
+export function tierTripCents(rules, tier, miles) {
+  const extra = multiplyCents(tier.mileCents, Math.max(0, miles - rules.flatMiles));
+  return miles <= rules.baseMiles ? tier.baseCents : extra === null || !Number.isSafeInteger(tier.middleCents) ? null : tier.middleCents + extra;
+}
+
 export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [], leaseInput = null) {
   const providerId = data.provider.id, uber = snapshot.division.type === 'uber';
   const payee = data.payee || { type: 'provider', id: providerId };
@@ -85,10 +104,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     ? operationsCommitment(snapshot, inputs, payee, week.from, week.to, leaseInput)
     : payee.type === 'operator' ? { hours: null, historical: false, basis: 'Individual contracted hours not established; group targets are not allocated to operators' }
       : weeklyCommitment(inputs, providerId, week.from));
-  const scheduledAttendance = dailyRunCutAttendance(inputs?.scheduledDays, snapshot);
-  const tuiRows = buildTuiRows(facts.filter((fact) => terms.some((segment) => segment.from <= fact.date && segment.through >= fact.date && tuiActive(segment.schedule)))
-    .map(fact => uber ? fact : { ...fact, ...(useCompassHours ? { attendance: scheduledAttendance(fact) } : {}), includeAdditionalService, contractCore: { ...coreSettings(terms.find(segment => segment.from <= fact.date && segment.through >= fact.date).schedule), ...(useSourceHours ? { targetSource: useCompassHours ? 'compass_master' : 'orion' } : {}) },
-      contractRoute: snapshot.routes?.find(route => String(route._id || route.id) === fact.routeId)?.code || fact.route }), snapshot.division.timezone);
+  const tuiRows = buildTuiRows(statementTuiFacts(facts, snapshot, inputs, terms, useSourceHours), snapshot.division.timezone);
   const mileageFor = createMileageReader(inputs, snapshot);
   const record = (row, extra = {}) => ({ date: row.date || row.from, through: row.through || row.to,
     operatorId: row.operatorId || null, operatorName: snapshot.operators.find(operator => operator.id === row.operatorId)?.name || null,
@@ -206,7 +222,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     let amountCents = multiplyCents(rate, quantity), mileageCents = 0, missingMiles = 0;
     const distanceTui = tuiActive(schedule) && fields.tui.method === 'distance_bands';
     const week = weekly.find(row => fact.date >= row.from && fact.date <= row.to);
-    const attainedTier = distanceTui && Number.isFinite(week?.attainment) ? fields.tui.tiers.filter(tier => week.attainment * 100 >= tier.minPercent).at(-1) : null;
+    const attainedTier = distanceTui ? attainedDistanceTier(fields, week?.attainment) : null;
     let earnedIncentiveCents = !tuiActive(schedule) ? 0 : distanceTui && Number.isFinite(week?.attainment) && !uber ? 0 : null;
     const topTier = distanceTui ? fields.tui.tiers.at(-1) : null;
     let distanceTopUpCents = topTier && ['baseCents', 'middleCents', 'mileCents'].every((key) => Number.isSafeInteger(topTier[key])) ? 0 : null;
@@ -223,8 +239,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
           if (fare === null) continue;
           let tripIncentiveCents = earnedIncentiveCents === null ? null : 0;
           if (earnedIncentiveCents !== null && attainedTier) {
-            const earnedExtra = multiplyCents(attainedTier.mileCents, Math.max(0, trip.miles - rules.flatMiles));
-            const earnedFare = trip.miles <= rules.baseMiles ? attainedTier.baseCents : earnedExtra === null || !Number.isSafeInteger(attainedTier.middleCents) ? null : attainedTier.middleCents + earnedExtra;
+            const earnedFare = tierTripCents(rules, attainedTier, trip.miles);
             earnedIncentiveCents = Number.isSafeInteger(earnedFare) && earnedFare >= fare && Number.isSafeInteger(earnedIncentiveCents + earnedFare - fare) ? earnedIncentiveCents + earnedFare - fare : null;
             tripIncentiveCents = Number.isSafeInteger(earnedFare) && earnedFare >= fare ? earnedFare - fare : null;
           }

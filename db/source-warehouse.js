@@ -152,6 +152,11 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     async loadMasterHistory(divisionId) {
       return read('masterruncutrevisions', { division: objectId(divisionId) }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId operatorId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId providerOwnershipEstablished startTime endTime status')}`), 1500);
     },
+    async loadRouteExceptions(divisionId) {
+      const [division] = await read('divisions', { _id: objectId(divisionId) },
+        fields(nested('thresholds.routeBreakChanges', 'route effectiveDate breakMinutes paidBreakMinutes revenueRatio')), 1);
+      return division ? division.thresholds?.routeBreakChanges || [] : null;
+    },
     async loadDivisionHourSettings(divisionId) {
       const division = objectId(divisionId);
       const [divisions, thresholds] = await Promise.all([divisionForHours(division), divisionThresholds(division)]);
