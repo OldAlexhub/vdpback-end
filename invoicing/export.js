@@ -64,6 +64,12 @@ export async function exportInvoice(invoice) {
   const metrics = {H6:input.representative};
   // Coverage qualifies the monthly totals. Preserve each observed value (including zero)
   // exactly as it appeared in the invoice, even with partial source coverage.
+  const paratransit = invoice.billingPolicy === 'paratransit-v2';
+  // Show the supported incentives on the cover even when other PDCs are
+  // awaiting review. In that case the invoice grand total must stay blank.
+  const known = invoice.pdcs.filter(p => p.amountCents != null);
+  const shownPdc = paratransit && known.length ? known.reduce((sum,p) => sum + p.amountCents, 0) : invoice.pdcCents;
+  const incompletePdc = paratransit && invoice.pdcCents == null;
   const partialBilling = invoice.lines.some(line => line.complete === false);
   for (const line of invoice.lines) {
     const {row:r,quantity} = line;
@@ -74,11 +80,11 @@ export async function exportInvoice(invoice) {
     if (line.metricRow) metrics['C'+line.metricRow] = guarded('ISNUMBER(\'INVOICE COVER\'!H'+r+')', "'INVOICE COVER'!H"+r,quantity);
   }
   // Do not let Excel coerce a missing component into a confirmed zero or a partial total.
-  cover.I23 = guarded("ISNUMBER('Metrics, Performance, PDCs'!F36)","'Metrics, Performance, PDCs'!F36",dollars(invoice.pdcCents));
-  cover.I25 = partialBilling ? null : guarded('COUNT(I12:I16,I23)=6','SUM(I12:I24)',dollars(invoice.totalCents));
+  cover.I23 = guarded("ISNUMBER('Metrics, Performance, PDCs'!F36)","'Metrics, Performance, PDCs'!F36",dollars(shownPdc));
+  cover.I25 = partialBilling || incompletePdc ? null : guarded('COUNT(I12:I16,I23)=6','SUM(I12:I24)',dollars(invoice.totalCents));
   cover.I40 = partialBilling ? null : guarded('COUNT(I12:I16)=5','SUM(I12:I22)',dollars(invoice.serviceCents));
-  cover.I41 = guarded('ISNUMBER(I23)','I23',dollars(invoice.pdcCents));
-  cover.I46 = partialBilling ? null : guarded('COUNT(I40:I41)=2','SUM(I39:I45)',dollars(invoice.totalCents));
+  cover.I41 = guarded('ISNUMBER(I23)','I23',dollars(shownPdc));
+  cover.I46 = partialBilling || incompletePdc ? null : guarded('COUNT(I40:I41)=2','SUM(I39:I45)',dollars(invoice.totalCents));
   for(let r=17;r<=22;r++) cover['I'+r] = guarded('COUNT(G'+r+':H'+r+')=2','G'+r+'*H'+r,null);
   for(let r=42;r<=44;r++) cover['I'+r] = guarded('D'+r+'<>""','SUMIF($D$11:$F$25,$D'+r+',$I$11:$I$24)',null);
   fill(zip,1,cover);
@@ -87,6 +93,15 @@ export async function exportInvoice(invoice) {
     const metric = invoice.metrics[field.key];
     metrics['C'+field.row] = metric?.value;
   }
+  if (paratransit) {
+    metrics.C16 = guarded("ISNUMBER('INVOICE COVER'!H16)", "'INVOICE COVER'!H16", metrics.C16);
+    if (metrics.C7 != null) {
+      const completed = metrics.C7 - (invoice.metrics.noRiderFault.value ?? 0);
+      metrics.C7 = fx(completed + '+SUM(C16)', metrics.C7);
+      metrics.C8 = fx('C7', metrics.C8);
+      metrics.C9 = fx('C7', metrics.C9);
+    }
+  }
   for (const pdc of invoice.pdcs) metrics['F'+pdc.row] = dollars(pdc.amountCents);
   // A displayed partial count must not become the denominator or numerator
   // of a full-month performance rate when Excel recalculates the sheet.
@@ -94,9 +109,9 @@ export async function exportInvoice(invoice) {
     .map(field => 'C'+field.row));
   const ratio = (a,b,formula,value) => partialMetrics.has(a) || partialMetrics.has(b) ? null : guarded('AND(ISNUMBER('+a+'),ISNUMBER('+b+'),'+b+'>0)',formula,value);
   Object.assign(metrics,{
-    C10:ratio('C9','C7','C9/C7',derived.fulfillment), C15:ratio('C14','C9','1-C14/C9',derived.otp),
+    C10:ratio('C9','C7','C9/C7',derived.fulfillment), C15:paratransit ? derived.otp : ratio('C14','C9','1-C14/C9',derived.otp),
     C19:ratio('C18','C11','C18*10000/C11',derived.complaintRate), C22:ratio('C21','C13','C21*10000/C13',derived.accidentRate),
-    F36:guarded('COUNT(F10,F15,F24:F26)=5','SUM(F7:F35)',dollars(invoice.pdcCents)),
+    F36:guarded(paratransit ? 'COUNT(F10,F15,F24:F26)>0' : 'COUNT(F10,F15,F24:F26)=5','SUM(F7:F35)',dollars(shownPdc)),
     C45:guarded('ISNUMBER(FARES!J2)','FARES!J2',invoice.fareQuantity),
     C46:guarded('ISNUMBER(FARES!K2)','FARES!K2',dollars(invoice.fareValueCents)),
   });

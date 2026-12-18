@@ -107,7 +107,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       // Dedicated Pivit projection for customer invoices. No fares are inferred
       // from trip costs, and no passenger identities or addresses are read.
       return read('pivitdays', { division: objectId(divisionId), serviceDate: { $gte: period.from, $lte: period.to }, publishedAt: { $ne: null } },
-        fields(`serviceDate publishedAt collectedAt publicationWarning ${nested('trips', 'tripNumber googleCalculatedMileage numPassengers scheduledPUTime arriveAtPickupTime tripAcceptTime fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId sourceDriverId actualRevenueHours revenueHoursBasis')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt acceptedAt fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')}`), 31);
+        fields(`serviceDate publishedAt collectedAt publicationWarning ${nested('trips', 'tripNumber googleCalculatedMileage numPassengers scheduledPUTime cancellationApprovalTime arriveAtPickupTime tripAcceptTime fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')} ${nested('publishedLedgerRows', 'operator provider runCutDay sourceDutyId sourceDriverId actualRevenueHours revenueHoursBasis')} ${nested('publishedLedgerRows.tripRecords', 'sourceTripId tripStatus googleCalculatedMileage passengerCount scheduledPickupAt cancellationApprovedAt noRiderFault actualPickupAt acceptedAt fareCollection.collectedAmount fareCollection.mediaType fareCollection.nonPaymentReason')}`), 31);
     },
     async loadInvoiceReports(snapshot) {
       const division = objectId(id(snapshot.division)), period = snapshot.period;
@@ -115,7 +115,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       const names = ['submissions', 'incidents', 'feedback', 'feedbackSettings', 'feedbackTickets'];
       const results = await Promise.allSettled([
         submissionIds.length ? read('actualoperationssubmissions', { _id: { $in: submissionIds }, division, status: 'confirmed', removedAt: null },
-          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', 'sourceTripId tripStatus inVehicleMiles googleCalculatedMileage passengerCount scheduledPickupAt actualPickupAt')}`), 1500) : [],
+          fields(`division source status removedAt confirmedAt ${nested('rows', 'date sourceDutyId runCutDay operator confirmedAction matchStatus supersededBy')} ${nested('rows.tripRecords', 'sourceTripId tripStatus inVehicleMiles googleCalculatedMileage passengerCount scheduledPickupAt cancellationApprovedAt noRiderFault actualPickupAt')}`), 1500) : [],
         read('safetytickets', { division, occurredDate: { $gte: period.from, $lte: period.to }, eventType: { $in: ['Accident', 'Incident'] } },
           fields('division ticketNumber occurredDate eventType operator operatorName vehicle vehicleName route location description preventability revision updatedAt eventKey'), 2000),
         read('customerserviceentries', { division, month: period.from.slice(0, 7) }, fields('division month complaints compliments updatedAt'), 2),

@@ -1,3 +1,4 @@
+import { paratransitKpis } from './invoice-kpis.js';
 import { createHash } from 'node:crypto';
 import { publishedOtp } from './warehouse-performance.js';
 
@@ -9,6 +10,34 @@ const inPeriod = (date, period) => date >= period.from && date <= period.to;
 const instant = value => value && Number.isFinite(Date.parse(value));
 const signature = value => JSON.stringify(value);
 
+// Published cancellations can be unassigned. Collect them before matching
+// performed duties, then resolve duplicate trip identities across the month.
+const timedStatuses = new Set(['cancelled', 'no_show', 'missed', 'missed_trip']);
+function timestamp(value) {
+  if (!(value instanceof Date) && (typeof value !== 'string' || !/T.*(?:Z|[+-]\d\d:\d\d)$/i.test(value))) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+function classifyEvents(events, conflicted) {
+  const counts = { eligible: 0, cancellations: 0, noShows: 0, missed: 0, missingTime: 0, after: 0, early: 0, unresolved: 0 };
+  const records = [];
+  for (const [key, copies] of events) {
+    const event = copies[0], { status, scheduled, cancelled, noRiderFault } = event;
+    let decision;
+    if (conflicted.has(key) || copies.some(copy => signature(copy) !== signature(event))) decision = 'unresolved';
+    else if (scheduled === null || cancelled === null) decision = 'missingTime';
+    else if (cancelled > scheduled) decision = 'after';
+    else if (scheduled - cancelled > 3600000) decision = 'early';
+    else if (status === 'cancelled') decision = 'cancellations';
+    else if (status === 'no_show') decision = 'noShows';
+    else decision = noRiderFault ? 'missed' : 'unresolved';
+    counts[decision]++;
+    records.push({ key, ...event, decision });
+  }
+  counts.eligible = counts.cancellations + counts.noShows + counts.missed;
+  return { counts, records };
+}
+
 // Invoice evidence uses the same canonical published duties as reporting. Each
 // measure has its own coverage: missing trip mileage must not erase duty hours,
 // fulfilled trips, safety tickets or other supported figures.
@@ -16,11 +45,19 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
   const facts = snapshot.facts, period = snapshot.period, canonical = value => snapshot.operatorAliases?.[sid(value)] || sid(value);
   const candidates = [], issues = [], publications = [], statuses = new Map();
   const quantities = {}, metrics = {}, fieldCoverage = {}, notes = {};
-  const addStatus = (date, trip) => {
-    if (!trip.sourceTripId) return;
+  const events = new Map();
+  const addStatus = (date, trip, source, field = key => trip[key]) => {
+    if (!trip.sourceTripId) {
+      if (timedStatuses.has(trip.tripStatus)) issues.push({ date, field: 'Trip number', message: 'A cancellation has no stable trip number.' });
+      return;
+    }
     const key = `${date}:${trip.sourceTripId}`;
     if (!statuses.has(key)) statuses.set(key, new Set());
     statuses.get(key).add(trip.tripStatus);
+    if (!timedStatuses.has(trip.tripStatus)) return;
+    if (!events.has(key)) events.set(key, []);
+    events.get(key).push({ source, status: trip.tripStatus, scheduled: timestamp(field('scheduledPickupAt')),
+      cancelled: timestamp(field('cancellationApprovedAt')), noRiderFault: trip.noRiderFault === true });
   };
   const add = (fact, trip, publicationId, field = key => trip[key]) => {
     if (!trip.sourceTripId) { issues.push({ date: fact.date, field: 'Trip number', message: 'A published trip has no stable number.' }); return; }
@@ -38,19 +75,31 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     const raw = new Map();
     for (const trip of batch.trips || []) { const key = String(trip.tripNumber); raw.set(key, [...(raw.get(key) || []), trip]); }
     const rawSafe = !batch.publicationWarning && batch.collectedAt && +new Date(batch.collectedAt) <= +new Date(batch.publishedAt);
+    const readTrip = trip => {
+      const copies = raw.get(String(trip.sourceTripId)) || [], original = copies.length && new Set(copies.map(signature)).size === 1 ? copies[0] : null;
+      const rawKeys = { passengerCount: 'numPassengers', scheduledPickupAt: 'scheduledPUTime', cancellationApprovedAt: 'cancellationApprovalTime', actualPickupAt: 'arriveAtPickupTime', acceptedAt: 'tripAcceptTime' };
+      return key => Object.hasOwn(trip, key) ? trip[key] : rawSafe && original ? original[rawKeys[key] || key] : null;
+    };
     for (const row of batch.publishedLedgerRows || []) {
-      for (const trip of row.tripRecords || []) addStatus(batch.serviceDate, trip);
+      for (const trip of row.tripRecords || []) addStatus(batch.serviceDate, trip, 'pivit', readTrip(trip));
+      // A division invoice can use the trip mileage on an exact dated duty
+      // despite differing provider assignments. Never change the VDP owner.
+      const exactDuty = f => f.dutyId && f.dutyId === sid(row.runCutDay);
       const matches = facts.filter(f => f.source === 'pivit' && f.date === batch.serviceDate
-        && (f.assignmentOverridden || f.operatorId === canonical(row.operator) && f.providerId === sid(row.provider))
-        && (f.dutyId && row.runCutDay ? f.dutyId === sid(row.runCutDay) : f.sourceDutyId && f.sourceDutyId === (row.sourceDutyId || (row.sourceDriverId ? `pivit:${batch.serviceDate}:${row.sourceDriverId}:unassigned` : ''))));
+        && (f.dutyId && row.runCutDay ? exactDuty(f) : f.sourceDutyId && f.sourceDutyId === (row.sourceDutyId || (row.sourceDriverId ? `pivit:${batch.serviceDate}:${row.sourceDriverId}:unassigned` : '')))
+        && (f.assignmentOverridden || f.operatorId && f.operatorId === canonical(row.operator)
+          && (f.providerId === sid(row.provider) || exactDuty(f) && f.sourceDutyId && f.sourceDutyId === row.sourceDutyId)));
       if (matches.length !== 1) {
         if (row.tripRecords?.some(t => t.tripStatus === 'performed')) issues.push({ date: batch.serviceDate, reference: row.sourceDutyId || '', field: 'Published duty', message: 'Completed trip details need a unique canonical duty.' });
         continue;
       }
+      if (sid(row.provider) !== matches[0].providerId && !matches[0].assignmentOverridden) {
+        issues.push({ date: batch.serviceDate, reference: row.sourceDutyId, field: 'Duty provider',
+          reportedProviderId: sid(row.provider), compassProviderId: matches[0].providerId,
+          message: 'Compass and Pivit list different providers for the same duty and operator. Trip details count once for the division.' });
+      }
       for (const trip of row.tripRecords || []) {
-        const copies = raw.get(String(trip.sourceTripId)) || [], original = copies.length && new Set(copies.map(signature)).size === 1 ? copies[0] : null;
-        const rawKeys = { passengerCount: 'numPassengers', scheduledPickupAt: 'scheduledPUTime', actualPickupAt: 'arriveAtPickupTime', acceptedAt: 'tripAcceptTime' };
-        add(matches[0], trip, sid(batch), key => Object.hasOwn(trip, key) ? trip[key] : rawSafe && original ? original[rawKeys[key] || key] : null);
+        add(matches[0], trip, sid(batch), readTrip(trip));
       }
     }
   }
@@ -59,10 +108,11 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     for (const row of submission.rows || []) {
       if (!inPeriod(row.date, period) || row.supersededBy || row.confirmedAction === 'excluded' || ['skipped', 'duplicate'].includes(row.matchStatus)) continue;
       const matches = facts.filter(f => f.source !== 'pivit' && f.source === submission.source && f.submissionId === sid(submission) && f.date === row.date
-        && (f.assignmentOverridden || f.operatorId === canonical(row.operator))
+        && (f.assignmentOverridden || (f.operatorId ? f.operatorId === canonical(row.operator)
+          : !row.operator && row.confirmedAction === 'reconciled' && f.sourceDutyId && f.sourceDutyId === row.sourceDutyId))
         && (f.sourceDutyId ? f.sourceDutyId === row.sourceDutyId : f.dutyId && f.dutyId === sid(row.runCutDay)));
       if (matches.length !== 1) continue;
-      for (const trip of row.tripRecords || []) { addStatus(row.date, trip); add(matches[0], trip, sid(submission)); }
+      for (const trip of row.tripRecords || []) { addStatus(row.date, trip, submission.source); add(matches[0], trip, sid(submission)); }
     }
   }
   const grouped = new Map();
@@ -94,7 +144,18 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     fieldCoverage[key] = { known, total, unit, complete, basis };
     if (value !== null) group[key] = value;
   };
-  coverage(metrics, 'fulfilled', knownFacts.length ? totalTrips : null, knownFacts.length, facts.length, 'duties', knownFacts.length === facts.length && facts.length > 0);
+  const { counts, records } = classifyEvents(events, conflicted);
+  const completedKnown = knownFacts.length > 0 && knownFacts.length === facts.length;
+  const missing = counts.missingTime + counts.unresolved;
+  const detailAvailable = !reports.unavailable && !reports.unavailableFields?.some(key => ['pivit','submissions'].includes(key));
+  const eligibleComplete = detailAvailable && reconciled && missing === 0;
+  const eligible = counts.eligible || (eligibleComplete || events.size > missing ? 0 : null);
+  coverage(quantities, 'eligibleUnfulfilled', eligible, events.size - missing, events.size, 'events', eligibleComplete, 'Cancelled 0–60 minutes before scheduled pickup');
+  coverage(metrics, 'noRiderFault', eligible, events.size - missing, events.size, 'events', eligibleComplete, 'Billable cancellations, no-shows and missed trips');
+  for (const key of ['offered', 'accepted', 'fulfilled'])
+    coverage(metrics, key, knownFacts.length ? totalTrips + (eligible ?? 0) : null, knownFacts.length, facts.length, 'duties', completedKnown, 'Completed trips plus qualifying events');
+  fieldCoverage.completedTrips = { known: knownFacts.length, total: facts.length, complete: completedKnown };
+  if (missing) issues.push({ field: 'Cancellation review', message: `${counts.missingTime} missing pickup or cancellation times and ${counts.unresolved} unresolved events excluded from billing.` });
   const performance = { otp: publishedOtp(facts) };
   // The workbook's >15-minute measure is separate from the published OTP rule.
   // Store both without deriving late counts from rounded percentages or using
@@ -114,12 +175,8 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
     ['lateTrips', timing, timing.filter(t => Date.parse(t.actualPickupAt) - Date.parse(t.scheduledPickupAt) > 900000).length]])
     coverage(metrics, key, rows.length || reconciled && totalTrips === 0 ? value : null, rows.length, totalTrips, 'trips', reconciled && rows.length === totalTrips,
       key === 'lateTrips' ? 'Scheduled pickup + 15 minutes' : key === 'revenueMiles' ? 'Reconciled trip mileage' : 'Reported trip passengers');
-  // Acceptances are lower-bound evidence. Rejected, deleted or untimestamped
-  // records cannot establish a complete offered/accepted trip count.
   const accepted = trips.filter(t => instant(t.acceptedAt));
-  coverage(metrics, 'accepted', accepted.length ? accepted.length : null, accepted.length, statuses.size, 'trip records', reconciled && trips.length > 0 && statuses.size === trips.length && accepted.length === trips.length, 'Recorded acceptances');
-  notes.offered = 'The published trip ledger does not establish the complete number of offers.';
-  notes.eligibleUnfulfilled = 'Cancellation status does not establish fault or billable eligibility.';
+  notes.eligibleUnfulfilled = 'All events require a cancellation time from 0 to 60 minutes before scheduled pickup, including no-shows.';
   notes.revenueHours = 'Published duty system utilization hours; confirm the invoice reporting definition.';
   notes.lateTrips = 'This workbook measure compares scheduled pickup and arrival with a strict 15-minute threshold. Operational OTP uses Compass pickup rules and its eligible population.';
   notes.fares = 'Pivit fare collection amounts and media types are imported when published. Ticket quantities are not supplied by this API.';
@@ -181,14 +238,14 @@ export function buildInvoiceEvidence(snapshot, batches, reports = {}) {
       coverage(metrics, key, number(reports.feedback[0][key]), 1, 1, 'monthly report', true, 'Compass monthly feedback');
   }
   const result = { status: 'available', refreshComplete: !reports.unavailable && !reports.unavailableFields?.length,
-    period, quantities, metrics, performance, fieldCoverage, notes, issues, publications, trips, fares, incidents,
+    period, quantities, metrics, performance, paratransitKpis, cancellationEvents: records, fieldCoverage, notes, issues, publications, trips, fares, incidents,
     // Pin the small consumed duty metrics as well as trip evidence so the hash
     // detects changed source selection even if the overall total is unchanged.
     dutyReferences: facts.map(f => ({ id: f.id, entryId: f.entryId || null, submissionId: f.submissionId || null,
       date: f.date, source: f.source, completedTrips: f.completedTrips, revenueHours: f.revenueHours, hoursBasis: f.hoursBasis || null,
       otp: f.otp || null, otpBasis: f.otpBasis || null, otpPopulation: f.otpPopulation || null })),
     reportReferences: { safety: incidents.map(i => ({ id: i.sourceKey, revision: i.revision })), feedback: (reports.feedbackTickets || []).map(t => ({ id: sid(t), revision: t.revision ?? null, updatedAt: t.updatedAt || null })) },
-    coverage: { publishedDays: new Set(facts.map(f => f.date)).size, completedTrips: totalTrips, tripRecords: trips.length, milesKnown: mileage.length, passengersKnown: passengers.length,
+    coverage: { eligibility: counts, publishedDays: new Set(facts.map(f => f.date)).size, completedTrips: totalTrips, tripRecords: trips.length, milesKnown: mileage.length, passengersKnown: passengers.length,
       acceptedTimestamps: accepted.length, cancelled: statuses.size ? [...statuses.values()].filter(s => s.size === 1 && s.has('cancelled')).length : null,
       noShows: statuses.size ? [...statuses.values()].filter(s => s.size === 1 && s.has('no_show')).length : null,
       otherSourceTrips: sum(facts.filter(f => f.source !== 'pivit'), 'completedTrips'), sources: [...new Set(facts.map(f => f.source))].sort(),

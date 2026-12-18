@@ -382,7 +382,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       };
     },
   };
-  const invoice = persist('invoice', args => service.invoicing(...args));
+  const invoice = persist('invoice-v2', args => service.invoicing(...args));
   const adjustments = persist('adjustments', args => service.adjustments(...args));
   return { ...service, adjustments: (...args) => adjustments(args), invoicing: (...args) => statements(() => invoice(args)), statement: (...args) => statements(() => service.statement(...args)) };
 }

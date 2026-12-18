@@ -15,7 +15,7 @@ const division={id:'000000000000000000000013',code:'DIV_13',name:'Division 13',s
 const other={id:'000000000000000000000012',code:'DIV_12',name:'Division 12'};
 const now=new Date('2026-12-08T15:00:00Z');
 function fixture() {
-  const fact={id:'pivit:2026-11-02:duty',source:'pivit',date:'2026-11-02',operatorId:'operator',providerId:'provider',dutyId:'duty',route:'300',completedTrips:5,revenueHours:10.25};
+  const fact={id:'pivit:2026-11-02:duty',source:'pivit',date:'2026-11-02',operatorId:'operator',providerId:'provider',dutyId:'duty',route:'300',completedTrips:5,otp:{numerator:4,denominator:5,reported:true,estimated:false},revenueHours:10.25};
   const snapshot={division,period:{from:'2026-11-01',to:'2026-11-30'},facts:[fact],operatorAliases:{operator:'operator'}};
   const trips=[0,3,3.01,8,8.5].map((m,i)=>({sourceTripId:String(i+1),tripStatus:'performed',googleCalculatedMileage:m,passengerCount:i===0?0:2,scheduledPickupAt:'2026-11-02T15:00:00Z',actualPickupAt:i===0?'2026-11-02T15:15:01Z':'2026-11-02T15:15:00Z'}));
   const batch={_id:'batch',serviceDate:'2026-11-02',publishedAt:'2026-11-03T13:00:00Z',collectedAt:'2026-11-03T12:00:00Z',publishedLedgerRows:[{operator:'operator',provider:'provider',runCutDay:'duty',tripRecords:trips}]};
@@ -26,10 +26,10 @@ function readyInput() {return {...defaultInvoice('2026-11',now),invoiceNumber:'1
 function memoryStore(){let data={version:1,users:[]},queue=Promise.resolve();const reads=[];return {reads,store:invoiceStore(async keys=>{reads.push(keys);await queue;return structuredClone(Object.fromEntries(keys.map(k=>[k,data[k]])));},(fn)=>{const operation=queue.then(async()=>{data=await fn(data);});queue=operation.catch(()=>{});return operation;})};}
 
 test('invoice mileage bands, strict 15-minute threshold and rates are independent of provider terms',()=>{
-  const source=evidence();assert.deepEqual(source.quantities,{shortTrips:2,middleTrips:2,longTrips:1,excessMiles:.5});
+  const source=evidence();assert.deepEqual(source.quantities,{shortTrips:2,middleTrips:2,longTrips:1,excessMiles:.5,eligibleUnfulfilled:0});
   assert.equal(source.metrics.fulfilled,5);assert.equal(source.metrics.passengers,8);assert.equal(source.metrics.lateTrips,1);assert.equal(source.metrics.revenueHours,10.25);
-  assert.equal(source.metrics.offered,undefined);assert.equal(source.metrics.accepted,undefined);assert.equal(source.quantities.eligibleUnfulfilled,undefined);
-  const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.ready,true);assert.equal(invoice.totalCents,15220);assert.equal(invoice.derived.otp,.8);
+  assert.equal(source.metrics.offered,5);assert.equal(source.metrics.accepted,5);assert.equal(source.quantities.eligibleUnfulfilled,0);
+  const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.ready,true);assert.equal(invoice.totalCents,265220);assert.equal(invoice.derived.otp,.8);
   assert.equal(invoice.fareQuantity,null);assert.equal(invoice.fareValueCents,null);
 });
 test('unknown detail and conflicting trips retain other known figures but cannot become complete billing',()=>{
@@ -58,9 +58,9 @@ test('published OTP shares reporting counts, remains independent of workbook tim
   snapshot.facts.pop();snapshot.facts[0].otp={numerator:5,denominator:5,reported:true,estimated:false};
   for(const trip of trips)trip.googleCalculatedMileage=null;
   source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.performance.otp.value,1);assert.equal(source.performance.otp.complete,true);assert.equal(source.fieldCoverage.shortTrips.complete,false);
-  const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.derived.otp,.8,'workbook definition is independent of operational OTP');
+  const invoice=calculateInvoice(readyInput(),source,now);assert.equal(invoice.derived.otp,1,'C15 follows Compass while C14 retains the separate late count');
   const xml=strFromU8(unzipSync(await exportInvoice({...invoice,createdAt:now.toISOString()}))['xl/worksheets/sheet2.xml']);
-  assert.match(xml,/<c\b[^>]*r="C15"[^>]*>[^]*?<v>0.8<\/v>/);
+  assert.match(xml,/<c\b[^>]*r="C15"[^>]*><v>1<\/v>/);
   snapshot.facts[0].otp={numerator:4.5,denominator:5,estimated:true,reported:true};
   source=buildInvoiceEvidence(snapshot,[batch]);assert.equal(source.performance.otp.value,.9);assert.equal(source.performance.otp.estimated,true);assert.equal(source.performance.otp.complete,false);
   snapshot.facts[0].otp={numerator:0,denominator:0,reported:true};
@@ -118,7 +118,7 @@ test('project invoice saves are immutable, serialized, scoped and reject stale m
   const saved=await store.saveInvoice(division,calc,evidence(),null,actor,now);
   const results=await Promise.allSettled([store.saveInvoice(division,{...calc,totalCents:10},evidence(),saved.id,actor,now),store.saveInvoice(division,{...calc,totalCents:20},evidence(),saved.id,actor,now)]);
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.find(r=>r.status==='rejected').reason.status,409);
-  assert.equal((await store.getInvoice(division.id,saved.id)).totalCents,15220);assert.equal(await store.getInvoice(other.id,saved.id),null);
+  assert.equal((await store.getInvoice(division.id,saved.id)).totalCents,265220);assert.equal(await store.getInvoice(other.id,saved.id),null);
   assert.equal((await store.listInvoices(division.id)).length,2);assert.deepEqual(reads.at(-1),[`invoiceIndex:${division.id}`]);
 });
 test('four-tab Excel download keeps the template layout and extends only overflowing data tables',async()=>{
@@ -165,7 +165,7 @@ test('unfinished exports include saved partial quantities, metrics, fares and ze
   const zip=unzipSync(await exportInvoice({...invoice,evidence:source}));
   const sheet=i=>strFromU8(zip['xl/worksheets/sheet'+i+'.xml']);
   const cell=(i,ref)=>sheet(i).match(new RegExp('<c r="'+ref+'"[^>]*?(?:/>|>.*?</c>)'))[0];
-  for(const [i,refs] of [[1,['C5','C7','H16','I25','I40','I46']],[2,['C15','C18','C19','F10','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','A3','J2','K2']]]){
+  for(const [i,refs] of [[1,['C5','C7','I25','I40','I46']],[2,['C18','C19','H4','H6']],[3,['B2','C2','I6']],[4,['D2','E2','F2','A3','J2','K2']]]){
     for(const ref of refs) assert.match(cell(i,ref),/\/>$/,ref);
   }
   assert.match(cell(1,'H13'),/<v>2<\/v>/);
@@ -186,6 +186,8 @@ test('Pivit invoice source facade uses projected find only with division and mon
   const source=createWarehouseSource({uri:'mongodb://fixture',databaseName:'fixture',createClient:()=>({db:name=>({collection:collection=>({find:(filter,options)=>{calls.push({name,collection,filter,options});return {limit:()=>({toArray:async()=>[]})};}})}),close:async()=>{}})});
   await source.loadInvoiceInputs(division.id,{from:'2026-11-01',to:'2026-11-30'});
   const call=calls[0];assert.equal(call.collection,'pivitdays');assert.equal(String(call.filter.division),division.id);assert.deepEqual(call.filter.serviceDate,{$gte:'2026-11-01',$lte:'2026-11-30'});
+  assert.equal(call.options.projection['publishedLedgerRows.tripRecords.cancellationApprovedAt'],1);
+  assert.equal(call.options.projection['trips.cancellationApprovalTime'],1);
   assert.equal(call.options.projection['trips.tripAcceptTime'],1);assert.equal(call.options.projection['trips.actualTripCost'],undefined);assert.equal(call.options.projection['trips.riderName'],undefined);
   assert.equal(call.options.projection['publishedLedgerRows.tripRecords.fareCollection.collectedAmount'],1);
   assert.equal(call.options.projection['trips.fareCollection.mediaReference'],undefined);
@@ -287,4 +289,89 @@ test('HTTP invoice authorization, stale source checks, version saving and immuta
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(body)})).status,503,'an incomplete verification cannot save a reviewed invoice');
   assert.equal((await fetch(`${url}/${saved.id}/export`,{headers:viewer})).status,403);
   assert.equal((await fetch(`${url.replace(division.id,other.id)}/${saved.id}`,{headers})).status,404);
+});
+
+test('only verified cancellations up to 60 minutes before pickup count once across the cover, trip totals and incentives',async()=>{
+  const {snapshot,batch}=fixture();
+  const event=(id,time,status='cancelled')=>({sourceTripId:id,tripStatus:status,
+    scheduledPickupAt:'2026-11-02T15:00:00Z',cancellationApprovedAt:time && '2026-11-02T'+time+'Z'});
+  const records=[event('a','14:00:00'),event('a','14:00:00'),event('b','15:00:00','no_show'),
+    {...event('c','14:30:00','missed'),noRiderFault:true}, event('d','14:00:00','missed'),
+    event('e','13:59:59.999'),event('f','15:00:00.001'),event('g',null,'no_show'),
+    event('h','14:30:00'),event('h','14:32:00'),event('i',null)];
+  batch.publishedLedgerRows.push({tripRecords:records});
+  const source=buildInvoiceEvidence(snapshot,[batch]);
+  assert.deepEqual(source.coverage.eligibility,{eligible:3,cancellations:1,noShows:1,missed:1,missingTime:2,after:1,early:1,unresolved:2});
+  assert.equal(source.fieldCoverage.eligibleUnfulfilled.complete,false);
+  const input={...readyInput(),quantities:{},metrics:{offered:1,accepted:2,fulfilled:3,noRiderFault:0}};
+  const invoice=calculateInvoice(input,source,now);
+  assert.deepEqual(['offered','accepted','fulfilled','noRiderFault'].map(k=>invoice.metrics[k].value),[8,8,8,3]);
+  assert.equal(invoice.lines[4].amountCents,6000);
+  assert.equal(invoice.totalCents,null);
+  assert.equal(invoice.derived.fulfillment,1);
+  assert.deepEqual(invoice.pdcs.slice(0,2).map(p=>p.amountCents),[250000,0]);
+  const zip=unzipSync(await exportInvoice(invoice));
+  const sheet=i=>strFromU8(zip['xl/worksheets/sheet'+i+'.xml']);
+  const cell=(i,ref)=>sheet(i).match(new RegExp('<c r="'+ref+'"[^>]*?(?:/>|>.*?</c>)'))[0];
+  for (const ref of ['C7','C8','C9']) assert.match(cell(2,ref),/<v>8<\/v>/);
+  assert.match(cell(2,'C16'),/<v>3<\/v>/);
+  assert.match(cell(1,'H16'),/<v>3<\/v>/);
+  assert.match(cell(1,'I16'),/<v>60<\/v>/);
+  assert.match(cell(1,'I23'),/<v>2500<\/v>/);
+  const corrected=calculateInvoice({...input,quantities:{eligibleUnfulfilled:4}},source,now);
+  assert.equal(corrected.ready,true);
+  assert.deepEqual(['offered','accepted','fulfilled','noRiderFault'].map(k=>corrected.metrics[k].value),[9,9,9,4]);
+  assert.equal(corrected.totalCents,273220);
+  records[0].cancellationApprovedAt='2026-11-02T14:01:00Z';
+  assert.notEqual(buildInvoiceEvidence(snapshot,[batch]).hash,source.hash);
+});
+
+test('paratransit incentives use strict thresholds, complete Compass counts and no assumed zeroes',()=>{
+  for(const [numerator,expected] of [[9500,0],[9501,250000],[9350,0]]) {
+    const source=evidence();
+    source.performance.otp={complete:true,numerator,denominator:10000};
+    const invoice=calculateInvoice(readyInput(),source,now);
+    assert.equal(invoice.derived.otp,numerator/10000);
+    assert.equal(invoice.pdcs[1].amountCents,expected);
+    source.performance.otp.complete=false;
+    assert.equal(calculateInvoice(readyInput(),source,now).pdcs[1].amountCents,null);
+  }
+  const {snapshot,batch}=fixture();
+  snapshot.facts[0].completedTrips=0;
+  snapshot.facts[0].otp=null;
+  batch.publishedLedgerRows[0].tripRecords=[];
+  const invoice=calculateInvoice(readyInput(),buildInvoiceEvidence(snapshot,[batch]),now);
+  assert.equal(invoice.derived.fulfillment,null);
+  assert.equal(invoice.pdcs[0].amountCents,null);
+  assert.equal(invoice.ready,false);
+});
+
+test('division invoice retains exact duty mileage across provider changes without reassigning a VDP',()=>{
+  const {snapshot,batch}=fixture(),row=batch.publishedLedgerRows[0];
+  row.sourceDutyId=snapshot.facts[0].sourceDutyId='duty';
+  row.provider='previous';
+  const source=buildInvoiceEvidence(snapshot,[batch]);
+  assert.equal(source.coverage.milesKnown,5);
+  assert.equal(source.issues.find(i=>i.field==='Duty provider').reportedProviderId,'previous');
+  assert.ok(source.trips.every(t=>t.providerId==='provider'));
+  row.operator='other';
+  assert.equal(buildInvoiceEvidence(snapshot,[batch]).coverage.milesKnown,0);
+  row.operator='operator';row.sourceDutyId='mismatch';
+  assert.equal(buildInvoiceEvidence(snapshot,[batch]).coverage.milesKnown,0);
+  row.sourceDutyId='duty';snapshot.facts.push({...snapshot.facts[0],id:'ambiguous'});
+  assert.equal(buildInvoiceEvidence(snapshot,[batch]).coverage.milesKnown,0);
+});
+
+test('a reconciled unassigned Spare duty requires an exact confirmed source duty and submission',()=>{
+  const {snapshot}=fixture();
+  snapshot.division={_id:division.id};
+  Object.assign(snapshot.facts[0],{source:'spare',sourceDutyId:'s1',dutyId:null,operatorId:null,submissionId:'report',completedTrips:1});
+  const row={date:'2026-11-02',sourceDutyId:'s1',confirmedAction:'reconciled',matchStatus:'unmatched',
+    tripRecords:[{sourceTripId:'t1',tripStatus:'performed',inVehicleMiles:3}]};
+  const submission={_id:'report',division:division.id,source:'spare',status:'confirmed',rows:[row]};
+  const count=()=>buildInvoiceEvidence(snapshot,[],{submissions:[submission]}).coverage.milesKnown;
+  assert.equal(count(),1);
+  row.sourceDutyId='s2';assert.equal(count(),0);
+  row.sourceDutyId='s1';row.confirmedAction=null;assert.equal(count(),0);
+  row.confirmedAction='reconciled';submission._id='other';assert.equal(count(),0);
 });

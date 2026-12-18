@@ -1,3 +1,4 @@
+import { paratransitKpis, kpiAmount } from './invoice-kpis.js';
 import { currentCalendarDate } from './pay-cycles.js';
 
 export class InvoiceError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
@@ -7,7 +8,7 @@ export const BILLING_FIELDS = [
   { key: 'middleTrips', label: 'Trips over 3 through 8 miles', row: 13, metricRow: 3, rate: '33.00', unit: 'trip' },
   { key: 'longTrips', label: 'Trips over 8 miles', row: 14, metricRow: 4, rate: '33.00', unit: 'trip' },
   { key: 'excessMiles', label: 'Miles beyond 8 on completed trips', row: 15, metricRow: 5, rate: '2.40', unit: 'mile' },
-  { key: 'eligibleUnfulfilled', label: 'Eligible rider / CapMetro-fault unfulfilled trips', row: 16, rate: '20.00', unit: 'trip' },
+  { key: 'eligibleUnfulfilled', label: 'Billable no-shows, cancellations and missed trips', row: 16, rate: '20.00', unit: 'trip' },
 ];
 export const METRIC_FIELDS = [
   ['offered',7,'Total offered trips','count'], ['accepted',8,'Total accepted trips','count'], ['fulfilled',9,'Total fulfilled trips','count'],
@@ -97,14 +98,36 @@ export function calculateInvoice(input,evidence,now=new Date(),{download=false}=
     if(rate===null||quantity===null)gaps.push(`${field.label}: enter ${rate===null?'rate':''}${rate===null&&quantity===null?' and ':''}${quantity===null?'quantity':''}.`);
     else if(!complete)gaps.push(`${field.label}: the imported quantity covers ${evidence.fieldCoverage[field.key].known} of ${evidence.fieldCoverage[field.key].total} trips. Resolve the source detail or enter the reviewed month total.`);
   }
+  const eligible = lines.find(line => line.key === 'eligibleUnfulfilled');
+  const completed = evidence.fieldCoverage?.completedTrips?.complete ? evidence.coverage.completedTrips : null;
+  const counted = evidence.metrics?.fulfilled == null ? null : evidence.coverage.completedTrips + (eligible.quantity ?? 0);
+  const linked = { offered: counted, accepted: counted, fulfilled: counted, noRiderFault: eligible.quantity };
   for(const field of METRIC_FIELDS){
+    if (Object.hasOwn(linked, field.key)) {
+      normalized.metrics[field.key] = null;
+      metrics[field.key] = { value: linked[field.key], complete: field.key === 'noRiderFault' ? eligible.complete : completed !== null, basis: 'calculated' };
+      continue;
+    }
     const override=amount(input.metrics?.[field.key],field.label,{integer:field.type==='count'});
     normalized.metrics[field.key]=override;metrics[field.key]={value:override??evidence.metrics?.[field.key]??null,complete:override!==null||evidence.fieldCoverage?.[field.key]?.complete!==false,basis:override!==null?'manual':'warehouse'};
     if(override!==null)manual.push(field.label);
   }
-  const pdcs=PDC_FIELDS.map(field=>{const value=amount(input.pdcs?.[field.key],field.label,{signed:true});normalized.pdcs[field.key]=value;
+  const published = evidence.performance?.otp;
+  const fulfillment = completed !== null && counted > 0 ? linked.fulfilled / linked.offered : null;
+  const otp = published?.complete && !published.estimated && published.denominator > 0 ? published.numerator / published.denominator : null;
+  const automatic = { fulfillment, otp };
+  const pdcs=PDC_FIELDS.map(field=>{
+    if (Object.hasOwn(automatic, field.key)) {
+      normalized.pdcs[field.key] = null;
+      const amountCents = kpiAmount(paratransitKpis[field.key], automatic[field.key]);
+      if (amountCents === null) gaps.push(`${field.label} needs complete Compass performance data.`);
+      return { ...field, amountCents, basis: 'calculated' };
+    }
+    const value=amount(input.pdcs?.[field.key],field.label,{signed:true});
+    normalized.pdcs[field.key]=value;
     if(value===null)gaps.push(`${field.label}: enter the reviewed amount, including zero when none applies.`);
-    return {...field,amountCents:value===null?null:Math.round(value*100)};});
+    return {...field,amountCents:value===null?null:Math.round(value*100)};
+  });
   normalized.fares=validateRows(input.fares||[],'fares',period,download);normalized.incidents=validateRows(input.incidents||[],'incidents',period,download);
   for(const kind of ['fares','incidents']) for(const row of normalized[kind]) {
     const original=(evidence[kind]||[]).find(r=>r.sourceKey===row.sourceKey);
@@ -121,16 +144,15 @@ export function calculateInvoice(input,evidence,now=new Date(),{download=false}=
   if(period.to>=currentCalendarDate(now))gaps.push('The service month is still in progress. Refresh and review after month-end.');
   if(manual.length&&!normalized.reviewNote)gaps.push('Add a review note or report reference for manual figures.');
   const values=key=>metrics[key]?.complete===false?null:metrics[key]?.value;
-  if(values('fulfilled')!==null&&values('offered')!==null&&values('fulfilled')>values('offered'))gaps.push('Fulfilled trips cannot exceed offered trips.');
-  if(values('lateTrips')!==null&&values('fulfilled')!==null&&values('lateTrips')>values('fulfilled'))gaps.push('Late trips cannot exceed fulfilled trips.');
+  if(values('lateTrips')!==null&&completed!==null&&values('lateTrips')>completed)gaps.push('Late trips cannot exceed completed trips.');
   const bandTotal=lines.slice(0,3).every(l=>l.quantity!==null&&l.complete)?lines.slice(0,3).reduce((n,l)=>n+l.quantity,0):null;
-  if(values('fulfilled')!==null&&bandTotal!==null&&bandTotal!==values('fulfilled'))gaps.push('The three mileage-band trip counts must equal fulfilled trips.');
+  if(completed!==null&&bandTotal!==null&&bandTotal!==completed)gaps.push('The three mileage-band trip counts must equal completed trips.');
   const ratio=(a,b,m=1)=>a!=null&&b>0?a/b*m:null;
-  const derived={fulfillment:ratio(values('fulfilled'),values('offered')),otp:values('lateTrips')!=null&&values('fulfilled')>0?1-values('lateTrips')/values('fulfilled'):null,
+  const derived={fulfillment,otp,
     complaintRate:ratio(values('complaints'),values('passengers'),10000),accidentRate:ratio(values('accidents'),values('revenueMiles'),10000)};
   const serviceCents=lines.every(l=>l.amountCents!==null&&l.complete)?lines.reduce((n,l)=>n+l.amountCents,0):null;
   const pdcCents=pdcs.every(p=>p.amountCents!==null)?pdcs.reduce((n,p)=>n+p.amountCents,0):null;
   for(const value of [serviceCents,pdcCents,serviceCents===null||pdcCents===null?null:serviceCents+pdcCents])if(value!==null&&!Number.isSafeInteger(value))throw new InvoiceError('Invoice total is too large.');
-  return {input:normalized,period,lines,metrics,pdcs,derived,fareQuantity,fareValueCents,serviceCents,pdcCents,totalCents:serviceCents===null||pdcCents===null?null:serviceCents+pdcCents,
+  return {billingPolicy:"paratransit-v2",input:normalized,period,lines,metrics,pdcs,derived,fareQuantity,fareValueCents,serviceCents,pdcCents,totalCents:serviceCents===null||pdcCents===null?null:serviceCents+pdcCents,
     gaps,ready:gaps.length===0,missingMetrics:METRIC_FIELDS.filter(f=>metrics[f.key].value===null||metrics[f.key].complete===false).map(f=>f.label),template:INVOICE_TEMPLATE};
 }
