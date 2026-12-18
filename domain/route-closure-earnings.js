@@ -4,7 +4,7 @@ import { createMileageReader } from './trip-mileage.js';
 import { engineFields } from './engine-rules.js';
 import { tuiActive } from './tui-settings.js';
 import { hasReportedService } from './statement-activity.js';
-import { buildTuiRows, potentialDutyTui, summarizeTui } from './tui-hours.js';
+import { buildTuiRows, potentialDutyTui, summarizeTui, tuiAttainment } from './tui-hours.js';
 import { calculateStatement, statementTuiFacts, distanceCoreFare, rateFor, attainedDistanceTier, tierTripCents } from './statement-calculation.js';
 
 const total = values => {
@@ -134,15 +134,17 @@ function estimateWeek(week, groups, context) {
       row.extraTrips = Math.max(0,sample.average - row.completedTrips);
     }
     const selected = day.filter(f => duties.size ? duties.has(f.dutyId) : day.length === 1);
-    const windows = statementTuiFacts(selected,data,inputs,terms,true).map(f => potentialDutyTui(f,zone));
-    if (!rates) row.reason = 'Provider Schedule A rates unavailable';
+    const windows = statementTuiFacts(selected,data,inputs,terms,true).map(f => potentialDutyTui(f,zone,actual));
+    if (week.standby?.length) row.reason = 'Standby compensation under review';
+    else if (!rates) row.reason = 'Provider Schedule A rates unavailable';
     else if (!Number.isFinite(week.attainment) || !(week.contractedHours > 0)) row.reason = 'Weekly TUI inputs incomplete';
     else if (!windows.length || windows.length !== selected.length || windows.some(w => w.status !== 'complete')
       || [...duties].some(id => !selected.some(f => f.dutyId === id))) row.reason = 'Eligible duty window unverified';
     else {
       const hours = summarizeTui([...actual,...windows]).hours;
+      row.outsideIncentive = windows.every(window => window.additionalService);
       row.additionalHours = Math.max(0,hours - week.qualifyingHours);
-      row.projected = Math.min(1,hours / week.contractedHours);
+      row.projected = tuiAttainment(hours,week.contractedHours);
       if (!sample) row.reason = 'Insufficient same-day routes';
       else if (row.extraTrips > 0 && !sample.miles?.length) row.reason = 'Same-day mileage incomplete';
       else eligible.push({row,windows,sample,rates});
@@ -150,7 +152,7 @@ function estimateWeek(week, groups, context) {
   }
   if (!eligible.length) return scenario;
   const combined = summarizeTui([...actual,...eligible.flatMap(item => item.windows)]);
-  scenario.projected = Math.min(1,combined.hours / week.contractedHours);
+  scenario.projected = tuiAttainment(combined.hours,week.contractedHours);
   for (const {row,sample,rates} of eligible) {
     row.tier = rates.tier(week.attainment)?.minPercent ?? 0;
     row.projectedTier = rates.tier(scenario.projected)?.minPercent ?? 0;

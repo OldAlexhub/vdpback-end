@@ -39,7 +39,7 @@ export async function openMongoFinanceModels(config, { createClient = (uri, opti
       const load = async (key, selectedScope) => {
         const model = financeModel(key), filter = { '__finance.key': key, ...(key === 'statements' && selectedScope ? financeStatementFilter(selectedScope) : {}) };
         let rows = await db.collection(model.collection).find(filter, { session,
-          ...(summary && key === 'statements' ? { projection: { _id: 1, __finance: 1 } } : {}) }).sort({ '__finance.order': 1 }).toArray();
+          ...(summary && key === 'statements' ? { projection: { _id: 1, __finance: 1, 'calculation.additionalServicePolicy': 1, 'recipientSections.calculation.additionalServicePolicy': 1 } } : {}) }).sort({ '__finance.order': 1 }).toArray();
         if (summary && key === 'statements') {
           const missing = rows.filter(row => !row.__finance?.summary).map(row => row._id);
           if (missing.length) {

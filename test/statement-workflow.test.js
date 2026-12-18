@@ -581,3 +581,15 @@ test('background worker starts immediately, coalesces slow jobs and drains befor
   complete(); await stopped; assert.equal(drained, true);
   await new Promise(resolve => setTimeout(resolve, 30)); assert.equal(calls, 1);
 });
+
+test('draft using superseded extra-hour credit requires refresh before review or push',async t=>{
+  const {database} = await fixture(t);
+  const old = statement();
+  old.calculation.additionalServicePolicy = 'div13_core_first_v1';
+  const saved = await database.saveStatement(old,actor,now);
+  const [item] = await database.statementQueue(division.id,cycle.id);
+  assert.equal(item.status,'needs_refresh');
+  assert.equal(item.incentiveChanged,true);
+  await assert.rejects(database.reviewStatement(division.id,{statementId:saved.id,contentHash:saved.contentHash},actor,now),/Schedule A incentive/);
+  await assert.rejects(database.releaseStatements(division.id,[{statementId:saved.id,reviewId:'old'}],actor,now),/Schedule A incentive/);
+});

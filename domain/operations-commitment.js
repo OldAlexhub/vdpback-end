@@ -83,6 +83,27 @@ export function publishedSchedules(raw, resolveOperator) {
   return [...rows.values()];
 }
 
+// Schedule A V. A regular operator covering an extra route does not acquire
+// a standby guarantee. Keep the dated standby schedule separate from TUI.
+export function standbyAssignments(snapshot, payee, facts, week) {
+  const inWeek = row => row.date >= week.from && row.date <= week.to;
+  const active = facts.filter(inWeek);
+  const assignments = (snapshot.scheduledDuties || []).filter(row => inWeek(row) && payeeOwnsFact(payee,row)
+    && row.routeType === 'standby' && row.operatorId && !row.conflict && !row.isExtra
+    && !['removed','off','retired','inactive'].includes(row.status));
+  const operators = new Set(active.filter(f => f.operatorId && (f.routeType === 'standby'
+    || assignments.some(row => row.operatorId === f.operatorId))).map(f => f.operatorId));
+  return [...operators].map(operatorId => {
+    // Published schedules are already deduplicated by dated duty. Service
+    // hours are the availability commitment, independent of utilization.
+    const duties = assignments.filter(row => row.operatorId === operatorId);
+    const days = [...new Set(duties.map(row => row.date))].sort();
+    const hours = duties.length && duties.every(row => known(row.serviceHours))
+      ? Math.round(duties.reduce((sum,row) => sum + row.serviceHours, 0) * 1e6) / 1e6 : null;
+    return {operatorId, days, hours, amountCents:null};
+  });
+}
+
 // Published duty snapshots already contain the date's schedule and thresholds.
 // Never rebuild them from today's master or reject them for a later audit start.
 export function operationsCommitment(snapshot, inputs, payee, from, to, ownershipInput = null) {

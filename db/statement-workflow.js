@@ -18,7 +18,13 @@ const releaseFor = (data, stream) => (data.statementReleases || []).filter(row =
 const recallFor = (data, id) => (data.statementRecalls || []).find(row => row.releaseId === id) || null;
 const approvalFor = (data, id) => (data.statementApprovals || []).find(row => row.releaseId === id) || null;
 const activeAccount = (data, statement) => (data.users || []).some(user => user.role === 'provider' && user.active !== false && user.links?.some(link => link.divisionId === statement.division.id && link.providerId === statement.provider.id));
+// A pre-change draft cannot keep an accounting review earned under the
+// superseded rule. Statements already delivered retain their original terms.
+const obsoleteIncentiveDraft = (data, statement) => statement.division.code === 'DIV_13'
+  && [statement, ...(statement.recipientSections || [])].some(row => row.calculation?.additionalServicePolicy === 'div13_core_first_v1')
+  && !(data.statementReleases || []).some(release => release.statementId === statement.id);
 const assertCurrent = (data, statement) => {
+  if (obsoleteIncentiveDraft(data, statement)) fail('Schedule A incentive hours changed. Refresh this VDP and review the recalculated draft.', 409);
   if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
   if (!statementHoursAreCurrent(statement, data.statementHoursCorrections)) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
@@ -100,19 +106,21 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
       }).map(statement => {
         const hoursChanged = !contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections);
         const holidaysChanged = !holidaysAreCurrent(statement, data.statementHolidayCalculations);
+        const incentiveChanged = obsoleteIncentiveDraft(data, statement);
+        const needsRefresh = hoursChanged || holidaysChanged || incentiveChanged;
         const compassHoursReview = [statement, ...(statement.recipientSections || [])].some(section =>
           (section.weekly || []).some(week => week.commitment?.compassComparison?.status === 'different'));
-        const stream = statementStream(statement), review = hoursChanged || holidaysChanged ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
+        const stream = statementStream(statement), review = needsRefresh ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
         const readiness = statementReadiness(statement), payee = statementPayee(statement);
         const relatedOperator = statement.relatedOperator || statementRelatedOperator(statement);
-        if (hoursChanged || holidaysChanged) readiness.ready = false;
+        if (needsRefresh) readiness.ready = false;
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
           ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
           ...(relatedOperator ? { relatedOperator } : {}),
-          readiness, review, hoursChanged, holidaysChanged, compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
+          readiness, review, hoursChanged, holidaysChanged, ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
-          status: hoursChanged || holidaysChanged ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
+          status: needsRefresh ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',
         };
       }).sort((a, b) => a.payee.name.localeCompare(b.payee.name));
     },

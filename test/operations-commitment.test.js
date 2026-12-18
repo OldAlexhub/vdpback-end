@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWarehouseSnapshot } from '../domain/warehouse-performance.js';
-import { operationsCommitment } from '../domain/operations-commitment.js';
+import { operationsCommitment, standbyAssignments } from '../domain/operations-commitment.js';
 import { calculateStatement } from '../domain/statement-calculation.js';
 import { providerStatementData } from '../domain/provider-statements.js';
 import { initialCalculationLibrary } from '../domain/calculation-engine.js';
@@ -195,4 +195,13 @@ test('provider TUI uses the Compass Monday target once, independently of Schedul
   assert.equal(unconfigured.weekly[0].contractedHours, null);
   assert.equal(unconfigured.weekly[0].qualifyingHours, 52);
   assert.ok(unconfigured.calculation.gaps.some(row => row.code === 'compass_contract_hours'));
+});
+
+test('only a dated standby designation supplies weekly guarantee hours, independent of trips and utilization',()=>{
+  const duty = (date, id, operator='operator') => entry({date,_id:id,components:[],
+    deployment:{canonicalRoute:'S1',routeType:'standby',assignments:[assignment({operator,runCutDay:id,scheduledRevenueHours:5})]}});
+  const snap = snapshot([entry(),duty(period.from,'s1'),duty('2026-11-17','s2'),duty('2026-11-18','s3','other-operator')]);
+  assert.deepEqual(standbyAssignments(snap,payee,snap.facts,period),
+    [{operatorId:'operator',days:[period.from,'2026-11-17'],hours:16,amountCents:null}]);
+  assert.deepEqual(standbyAssignments({...snap,scheduledDuties:[]},payee,snap.facts,period),[]);
 });

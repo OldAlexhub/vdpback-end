@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dailyRunCutAttendance, dutyTui, buildTuiRows, summarizeTui, scheduledInstant } from '../domain/tui-hours.js';
+import { dailyRunCutAttendance, dutyTui, buildTuiRows, summarizeTui, tuiAttainment, scheduledInstant } from '../domain/tui-hours.js';
 
 const zone = 'America/Chicago';
 const fact = (attendance = {}, extra = {}) => ({ id: 'one', operatorId: 'operator', providerId: 'provider', date: '2026-11-16', source: 'spare', completedTrips: 10,
@@ -97,10 +97,15 @@ test('additional route overlaps count once and core service keeps priority', () 
   const core = fact({}, { id: 'z-core', route: '101', contractCore, includeAdditionalService: true });
   const extra = fact({ isExtra: true, scheduledStartTime: '12:00', scheduledEndTime: '18:00', actualStartAt: '2026-11-16T18:00:00Z', actualEndAt: '2026-11-17T00:00:00Z' }, { id: 'a-extra', route: '999', contractCore, includeAdditionalService: true });
   const result = summarizeTui(buildTuiRows([extra, core, { ...extra, id: 'duplicate' }], zone));
-  assert.equal(result.hours, 10); assert.equal(result.coreHours, 8); assert.equal(result.additionalHours, 2);
+  assert.equal(result.hours, 8); assert.equal(result.coreHours, 8); assert.equal(result.additionalHours, 2);
   assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, status: 'off' } }, zone).hours, 0);
   assert.equal(dutyTui({ ...extra, routeType: 'standby' }, zone).hours, 0);
-  assert.equal(dutyTui({ ...extra, attendance: { ...extra.attendance, actualEndAt: null } }, zone).hours, null);
+  const missing = dutyTui({ ...extra, attendance: { ...extra.attendance, actualEndAt: null } }, zone);
+  assert.equal(missing.hours, 0);
+  assert.equal(missing.additionalHours, null);
+  assert.equal(summarizeTui([missing]).incompleteAdditional, 1);
+  assert.equal(dutyTui({ ...core, attendance: { ...core.attendance, isExtra: true } }, zone).hours, 0);
+  assert.equal(dutyTui({ ...core, route: '999' }, zone).hours, 0);
 });
 test('daily run cut clocks cap the reported actuals without replacing them', () => {
   const actual = fact({}, { dutyId: 'day' });
@@ -113,4 +118,12 @@ test('daily run cut clocks cap the reported actuals without replacing them', () 
   assert.equal(dutyTui({ ...actual, attendance }, zone).hours, 6);
   const wrong = dailyRunCutAttendance([{ ...row, operator: 'unrelated' }], snapshot)(actual);
   assert.match(dutyTui({ ...actual, attendance: wrong }, zone).reason, /different operators/);
+});
+
+test('fractional targets reach the exact Schedule A thresholds without rounding up a shortfall',()=>{
+  assert.equal(tuiAttainment(4.05,4.5),.9);
+  assert.equal(tuiAttainment(10.29,10.5),.98);
+  assert.ok(tuiAttainment(4.049999,4.5)<.9);
+  assert.ok(tuiAttainment(10.289999,10.5)<.98);
+  assert.equal(tuiAttainment(8,0),null);
 });

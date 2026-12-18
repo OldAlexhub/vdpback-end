@@ -147,3 +147,12 @@ test('the queue distinguishes waiting for an assignment from an actual hours dif
   assert.equal(queue.length, 4);
   assert.deepEqual(queue.filter(row => row.compassHoursReview).map(row => row.id), ['different']);
 });
+
+test('older summary metadata retains the draft incentive policy without rewriting the statement',()=>{
+  const old = statement('old');
+  old.calculation.additionalServicePolicy='div13_core_first_v1';
+  const [row]=financeDocuments('statements',[old]);
+  delete row.__finance.summary.calculation.additionalServicePolicy;
+  assert.equal(financeValue(row,true).calculation.additionalServicePolicy,'div13_core_first_v1');
+  assert.deepEqual(financeValue(row),old);
+});

@@ -108,9 +108,9 @@ test('a closed route cannot recover a late start, a break, or time spent coverin
   const cover = {...service('999','p',[3]),operatorId:a.operatorId,attendance:{...a.attendance,isExtra:true,
     actualStartAt:date+'T14:00:00Z',actualEndAt:date+'T15:00:00Z'}};
   const [week] = (await compare([late,cover,b,...peers])).weeks;
-  assert.equal(week.attainment,15.5/20);
+  assert.equal(week.attainment,14.5/20);
   assert.equal(week.rows[0].additionalHours,1);
-  assert.equal(week.projected,16.5/20);
+  assert.equal(week.projected,15.5/20);
   assert.equal(week.tierGainCents,0);
 });
 
@@ -123,4 +123,17 @@ test('existing trips above average stay intact and a division fallback cannot pr
     terms:[{from:'2026-11-16',through:'2026-11-29',schedule:{...schedule,scope:'division'}}]})});
   assert.equal(missing.additionalCents,null);
   assert.equal(missing.weeks[0].rows[0].reason,'Provider Schedule A rates unavailable');
+});
+
+test('closing outside an incentive day can change trip earnings but never projected weekly TUI',async()=>{
+  const offDay = {...schedule,contractCore:{...schedule.contractCore,routes:[{...schedule.contractCore.routes[0],days:['TUE']}]}};
+  const result = await compare([a,b,...peers],undefined,{optionsForCycle:()=>({
+    terms:[{from:'2026-11-16',through:'2026-11-29',schedule:offDay}]})});
+  const [week] = result.weeks;
+  assert.equal(week.attainment,.4);
+  assert.equal(week.projected,.4);
+  assert.equal(week.rows[0].outsideIncentive,true);
+  assert.equal(week.rows[0].additionalHours,0);
+  assert.equal(week.tierGainCents,0);
+  assert.ok(result.additionalCents>0);
 });

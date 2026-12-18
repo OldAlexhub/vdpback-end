@@ -67,6 +67,9 @@ function weeklyProgress(week, section, providerId) {
     row.date >= from && row.date <= to && row.status === 'missing' && row.issueKind === 'pivit_timing_import');
   const progress = { from, to, target, hours, attainment, tier: excluded ? 'No TUI target' : pending ? 'Pending' : week.tier,
     targetSource: week.commitment?.source,
+    ...(section.calculation.additionalServicePolicy === 'div13_incentive_windows_v2'
+      ? { additionalHours: week.additionalRouteHours, additionalIncomplete: !!week.tui?.incompleteAdditional } : {}),
+    ...(week.standby?.length ? { standbyReview: true } : {}),
     ...(missingClocks.length && !excluded ? { clockCoverage: { missing: missingClocks.length,
       dates: [...new Set(missingClocks.map(row => row.date))].sort() } } : {}),
     ...(!pending && !Number.isFinite(attainment) && Number.isFinite(week.availableTuiAttainment)

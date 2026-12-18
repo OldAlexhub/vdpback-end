@@ -1,13 +1,13 @@
 import { createMileageReader } from './trip-mileage.js';
 import { known, observedHours, weeklyCommitment, uberEarnings } from './statement-inputs.js';
-import { buildTuiRows, dailyRunCutAttendance, summarizeTui } from './tui-hours.js';
+import { buildTuiRows, dailyRunCutAttendance, summarizeTui, tuiAttainment } from './tui-hours.js';
 
 import { engineFields } from './engine-rules.js';
 import { tuiActive } from './tui-settings.js';
 import { calculateFuel } from './fuel-calculation.js';
 import { payeeOwnsFact } from './payees.js';
 import { calculateLeases } from './lease-calculation.js';
-import { operationsCommitment } from './operations-commitment.js';
+import { operationsCommitment, standbyAssignments } from './operations-commitment.js';
 import { coreSettings, weeklyContractCore } from './contract-core.js';
 import { hasReportedService, hasStatementData } from './statement-activity.js';
 import { weeklyOrionHours } from './orion-weekly-hours.js';
@@ -133,6 +133,12 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const tui = summarizeTui(tuiRows.filter((row) => row.date >= week.from && row.date <= week.to));
     const weekTerms = terms.filter((segment) => segment.from <= week.to && segment.through >= week.from);
     const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
+    const standby = useCompassHours ? standbyAssignments(snapshot, payee, facts, week) : [];
+    if (standby.length) gap('standby_guarantee', 'Standby compensation requires verification.',
+      'Confirm scheduled availability, the division guarantee and any qualifying work accepted after the commitment.', standby.length,
+      standby.map(row => record({ ...week, operatorId: row.operatorId }, { field: 'Standby guarantee',
+        reason: row.hours === null ? 'Dated standby service hours are unavailable.'
+          : row.hours + ' scheduled standby hours across ' + row.days.length + ' days. Guarantee and bonus eligibility are unverified.' })));
     const sourceTarget = weeklyTargets[index];
     const comparison = sourceTarget?.compassComparison;
     if (useCompassHours && (comparison?.status === 'different' || comparison?.relatedOperator)
@@ -183,14 +189,13 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (hours.missing && weekTerms.some(term => ['hour', 'online hour'].includes(engineFields(term.schedule).rules.model))) gap('hours_missing', 'Some activity has no usable system utilization or online hours.', 'Complete the missing actual-hours records in the warehouse.', hours.missing, facts.filter(row => row.date >= week.from && row.date <= week.to && observedHours([row], uber).missing).map(row => record(row, { field: uber ? 'Online hours' : 'System utilization hours', reason: 'Hours are not reported for this duty.' })));
     if (hours.provisional) gap('provisional_activity', 'Some Uber driver-day reports are provisional.', 'Wait for complete source reports.', hours.provisional);
     return { ...week, ...(holiday ? { holiday } : {}), contractedHours: commitment.hours, reportedHours: hours.hours, reportedServiceHours: hours.serviceHours,
-      tui, qualifyingHours: tui.hours,
+      tui, qualifyingHours: tui.hours, ...(standby.length ? { standby } : {}),
       ...(includeAdditionalService && weekTui ? { coreRouteHours: tui.coreHours, additionalRouteHours: tui.additionalHours,
-        additionalHoursToCore: known(tui.coreHours) && known(tui.additionalHours) && commitment.hours > 0 ? Math.min(tui.additionalHours, Math.max(0, commitment.hours - tui.coreHours)) : null,
-        additionalRevenueHours: known(tui.coreHours) && known(tui.additionalHours) && commitment.hours > 0 ? Math.max(0, tui.additionalHours - Math.max(0, commitment.hours - tui.coreHours)) : null } : {}),
+        additionalHoursToCore: 0, additionalRevenueHours: tui.additionalHours } : {}),
       reportedAttainment: known(hours.hours) && commitment.hours > 0 ? hours.hours / commitment.hours : null,
-      availableTuiAttainment: weekTui && !mixedTui && commitment.historical && commitment.hours > 0 && known(tui.hours) ? Math.min(1, tui.hours / commitment.hours) : null,
+      availableTuiAttainment: weekTui && !mixedTui && commitment.historical && commitment.hours > 0 && known(tui.hours) ? tuiAttainment(tui.hours, commitment.hours) : null,
       attainment: !weekTui ? known(hours.hours) && commitment.hours > 0 && (commitment.source !== 'operations' || commitment.historical) ? hours.hours / commitment.hours : null
-        : !mixedTui && tui.complete && commitment.historical && attendanceEstablished && commitment.hours > 0 && known(tui.hours) ? Math.min(1, tui.hours / commitment.hours) : null,
+        : !mixedTui && tui.complete && commitment.historical && attendanceEstablished && commitment.hours > 0 && known(tui.hours) ? tuiAttainment(tui.hours, commitment.hours) : null,
       tier: weekTerms.length && !weekTui ? 'Not applicable' : 'Eligibility review',
       hoursBasis: hours.basis, missingHours: hours.missing, commitment, operationsSchedule: contractCore || sourceTarget ? operationsSchedule : undefined,
       indicative: !commitment.historical || !!hours.missing || !!hours.provisional };
@@ -222,8 +227,9 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     let amountCents = multiplyCents(rate, quantity), mileageCents = 0, missingMiles = 0;
     const distanceTui = tuiActive(schedule) && fields.tui.method === 'distance_bands';
     const week = weekly.find(row => fact.date >= row.from && fact.date <= row.to);
-    const attainedTier = distanceTui ? attainedDistanceTier(fields, week?.attainment) : null;
-    let earnedIncentiveCents = !tuiActive(schedule) ? 0 : distanceTui && Number.isFinite(week?.attainment) && !uber ? 0 : null;
+    const standbyReview = week?.standby?.some(row => row.operatorId === fact.operatorId);
+    const attainedTier = distanceTui && !standbyReview ? attainedDistanceTier(fields, week?.attainment) : null;
+    let earnedIncentiveCents = !tuiActive(schedule) ? 0 : distanceTui && !standbyReview && Number.isFinite(week?.attainment) && !uber ? 0 : null;
     const topTier = distanceTui ? fields.tui.tiers.at(-1) : null;
     let distanceTopUpCents = topTier && ['baseCents', 'middleCents', 'mileCents'].every((key) => Number.isSafeInteger(topTier[key])) ? 0 : null;
     if (amountCents === null) { gap('amount_overflow', 'A calculation exceeds supported monetary precision.', 'Review the source quantity and rate.'); continue; }
@@ -288,7 +294,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (distanceTui && distanceTopUpCents === null && !(includeAdditionalService && missingMiles)) gap('tui_tier_inputs', 'The TUI tier illustration needs complete mileage and tier rates.', 'Complete the listed tier rates or trip-mileage items. No flat top-up is substituted.', 1, [record(fact, { reason: missingMiles ? `${missingMiles} trip(s) on this duty have unresolved mileage; see the trip items.` : 'The highest TUI tier has missing or invalid fare amounts.' })]);
     const duplicateTuiGap = includeAdditionalService && (missingMiles || distanceTopUpCents === null
       || !Number.isFinite(week?.attainment) && tuiGapWeeks.has(week?.from));
-    if (distanceTui && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
+    if (distanceTui && !standbyReview && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
     if (earnedIncentiveCents === null) for (const trip of tripDetails.slice(factTripStart)) { trip.incentiveCents = null; trip.tier = null; }
     lines.push({ date: fact.date, operatorId: fact.operatorId, scheduleId: schedule.id, revisionId: schedule.revisionId,
       quantity, unit: unitLabel, rateCents: rate, amountCents, mileageCents, missingMiles,
@@ -345,7 +351,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),
     leaseReferences: (data.leaseReferences || []).map((row) => ({ ...row, frequency: 'weekly', frequencyBasis: 'project_rule' })),
     weekly: enrichedWeekly, operators, daily,
-    calculation: { version: useCompassHours ? 16 : 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_core_first_v1', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : [...gaps.values()].some(row => row.severity !== 'warning') ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
+    calculation: { version: useCompassHours ? 17 : 15, ...(includeAdditionalService ? { additionalServicePolicy: 'div13_incentive_windows_v2', tripDetails: statementTripDetails(tripDetails), tripDetailsComplete: lines.length === facts.length && lines.every(line => !line.missingMiles) } : {}), status: estimatedCoreCents === null ? 'blocked' : [...gaps.values()].some(row => row.severity !== 'warning') ? 'partial' : 'ready', estimatedCoreCents, earnedIncentiveCents, lease,
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,

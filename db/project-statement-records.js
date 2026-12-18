@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 import { statementRelatedOperator } from '../domain/payees.js';
 
-export const STATEMENT_SUMMARY_VERSION = 8;
+export const STATEMENT_SUMMARY_VERSION = 9;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -27,9 +27,10 @@ export function statementRecordMetadata(statement) {
     ...(relatedOperator ? { relatedOperator } : {}),
     ...(statement.recipientSections ? { recipientSections: statement.recipientSections.map(section => ({ division: section.division, cycle: section.cycle, payee: section.payee,
       holidayCalculation: section.holidayCalculation ? { id: section.holidayCalculation.id } : null,
+      ...(section.calculation?.additionalServicePolicy ? { calculation: { additionalServicePolicy: section.calculation.additionalServicePolicy } } : {}),
       weekly: (section.weekly || []).map(weeklySummary) })) } : {}),
     weekly: (statement.weekly || []).map(weeklySummary),
-    ...(calculation ? { calculation: { knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
+    ...(calculation ? { calculation: { additionalServicePolicy: calculation.additionalServicePolicy, knownSubtotalCents: calculation.knownSubtotalCents, gaps: calculation.gaps } } : {}) });
   return {
     statementScope: { divisionId: division.id, cycleId: cycle.id, payeeType: payee?.type || 'provider', payeeId: payee?.id || provider?.id },
     ...(Buffer.byteLength(summaryJson) <= 64 * 1024 ? { summaryJson, summaryVersion: STATEMENT_SUMMARY_VERSION } : {}),

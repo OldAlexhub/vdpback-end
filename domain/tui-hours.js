@@ -100,8 +100,15 @@ export function dutyTui(fact, zone) {
 
 // Analytics only. Use the matched window and reported breaks, leaving
 // actual attendance untouched. The statement path always requires actuals.
-export function potentialDutyTui(fact, zone) {
-  return evaluateDuty(fact, zone, true);
+export function potentialDutyTui(fact, zone, actual = []) {
+  const row = evaluateDuty(fact, zone, true);
+  if (row.status !== 'complete' || row.additionalService) return row;
+  // Time already spent covering another route cannot be recovered by
+  // keeping this one open, even when the other duty earns no TUI.
+  const occupied = actual.filter(other => other.operatorId === row.operatorId && other.factId !== row.factId)
+    .flatMap(other => other.loggedIntervals);
+  const intervals = subtract(row.intervals, occupied);
+  return { ...row, intervals, hours: round(duration(intervals) / HOUR) };
 }
 
 function evaluateDuty(fact, zone, fullWindow) {
@@ -112,11 +119,14 @@ function evaluateDuty(fact, zone, fullWindow) {
     source: fact.source, sourceBasis: attendance.serviceHoursBasis || null, timezone: zone || null,
     ...(attendance.scheduleSource ? { scheduleSource: attendance.scheduleSource, scheduleId: attendance.scheduleId } : {}),
     intervals: [], loggedIntervals: [], outsideIntervals: [], breakIntervals: [], hours: null, loggedHours: null, outsideHours: null, breakHours: null };
-  const missing = (reason, issueKind) => ({ ...base, status: 'missing', reason, ...(issueKind ? { issueKind } : {}) });
+  const missing = (reason, issueKind) => base.additionalService
+    ? { ...base, status: 'excluded', hours: 0, additionalHours: null, reason: 'Outside Schedule A incentive hours. ' + reason }
+    : { ...base, status: 'missing', reason, ...(issueKind ? { issueKind } : {}) };
   if (fact.source === 'uber') return missing('Uber daily hour totals do not contain login/logout intervals matched to scheduled shifts.');
   if (!fact.operatorId) return missing('The dated operator identity is missing.');
   if (fact.assignmentOverridden) return missing('The corrected operator/provider assignment has unresolved login/logout attribution.');
   if (attendance.isExtra && !fact.includeAdditionalService || ['off', 'removed', 'retired'].includes(attendance.status) || fact.routeType === 'standby') return { ...base, status: 'excluded', reason: 'This duty is outside the scheduled core assignment.', hours: 0 };
+  if (attendance.isExtra && fact.includeAdditionalService) base.additionalService = true;
   if (attendance.scheduleIssue) return missing(attendance.scheduleIssue);
   const start = scheduledInstant(fact.date, attendance.scheduledStartTime, zone);
   const endDate = clock(attendance.scheduledEndTime) && clock(attendance.scheduledStartTime) && attendance.scheduledEndTime < attendance.scheduledStartTime
@@ -124,7 +134,7 @@ function evaluateDuty(fact, zone, fullWindow) {
   const end = scheduledInstant(endDate, attendance.scheduledEndTime, zone);
   if (start === null || end === null || end <= start) return missing('A valid dated scheduled window or timezone is missing.');
   const contractual = contractWindows(fact, start, end);
-  base.additionalService = contractual.additionalService === true;
+  base.additionalService = base.additionalService || contractual.additionalService === true;
   if (contractual.error) return missing(contractual.error);
   if (!contractual.intervals.length) return { ...base, status: 'excluded', reason: 'This route, day or time is outside the contracted incentive windows.', hours: 0 };
   if (fullWindow) {
@@ -153,7 +163,9 @@ function evaluateDuty(fact, zone, fullWindow) {
 }
 
 function countedDuty(base, attendance, contractual, login, logout, actual) {
-  const missing = reason => ({ ...base, status: 'missing', reason });
+  const missing = reason => base.additionalService
+    ? { ...base, status: 'excluded', hours: 0, additionalHours: null, reason }
+    : { ...base, status: 'missing', reason };
   if (attendance.breakIntervalsUnavailable) return missing('Reported break times are unavailable for the current performance revision.');
   const breaks = (attendance.breaks || []).map((row) => [instant(row.startAt), instant(row.endAt)]);
   if (breaks.some(([a, b]) => a === null || b === null || b <= a)) return missing('A reported break interval is invalid.');
@@ -161,8 +173,25 @@ function countedDuty(base, attendance, contractual, login, logout, actual) {
   const counted = subtract(overlap, breaks);
   const outside = subtract([[login, logout]], contractual.intervals);
   const clippedBreaks = subtract(overlap, counted);
-  return { ...base, status: 'complete', reason: null, intervals: counted, loggedIntervals: actual ? [[login, logout]] : [], outsideIntervals: outside, breakIntervals: clippedBreaks,
-    hours: round(duration(counted) / HOUR), loggedHours: actual ? round((logout - login) / HOUR) : null, outsideHours: round(duration(outside) / HOUR), breakHours: round(duration(clippedBreaks) / HOUR) };
+  return { ...base, status: 'complete',
+    reason: base.additionalService ? 'Additional service outside Schedule A incentive hours.' : null, intervals: counted, loggedIntervals: actual ? [[login, logout]] : [], outsideIntervals: outside, breakIntervals: clippedBreaks,
+    ...creditedHours(base, counted), loggedHours: actual ? round((logout - login) / HOUR) : null, outsideHours: round(duration(outside) / HOUR), breakHours: round(duration(clippedBreaks) / HOUR) };
+}
+
+// Schedule A III limits attainment to the elected incentive periods. Keep
+// nonqualifying service measurable without using it to fill a shortfall.
+function creditedHours(row, intervals) {
+  const hours = round(duration(intervals) / HOUR);
+  return row.additionalService ? { hours: 0, additionalHours: hours } : { hours };
+}
+
+// Both the attendance total and the holiday target are stored to six
+// decimals. Divide their integer units so 4.05 / 4.5 reaches exactly 90%.
+export function tuiAttainment(hours, target) {
+  if (!Number.isFinite(hours) || hours < 0 || !Number.isFinite(target) || !(target > 0)) return null;
+  const denominator = Math.round(target * 1e6);
+  return Math.min(1, denominator && round(target) === target && round(hours) === hours
+    ? Math.round(hours * 1e6) / denominator : hours / target);
 }
 
 export function summarizeTui(rows) {
@@ -170,10 +199,9 @@ export function summarizeTui(rows) {
   // from giving the same operator multiple hours for one clock interval.
   const groups = new Map();
   for (const row of rows.filter((row) => row.status === 'complete')) groups.set(row.operatorId, [...(groups.get(row.operatorId) || []), row]);
-  let hours = 0, core = 0, additional = 0, logged = 0, outside = 0, breaks = 0;
+  let core = 0, additional = 0, logged = 0, outside = 0, breaks = 0;
   for (const group of groups.values()) {
     const counted = mergeIntervals(group.flatMap((row) => row.intervals));
-    hours += duration(counted);
     const coreIntervals = mergeIntervals(group.filter(row => !row.additionalService).flatMap(row => row.intervals));
     core += duration(coreIntervals);
     additional += duration(subtract(group.filter(row => row.additionalService).flatMap(row => row.intervals), coreIntervals));
@@ -183,12 +211,14 @@ export function summarizeTui(rows) {
   }
   const missing = rows.filter((row) => row.status === 'missing').length;
   const available = rows.some((row) => row.status !== 'missing');
-  return { hours: available ? round(hours / HOUR) : null, loggedHours: available ? round(logged / HOUR) : null,
+  const incompleteAdditional = rows.filter(row => row.additionalService && row.additionalHours === null).length;
+  return { hours: available ? round(core / HOUR) : null, loggedHours: available ? round(logged / HOUR) : null,
     coreHours: available ? round(core / HOUR) : null, additionalHours: available ? round(additional / HOUR) : null,
     outsideHours: available ? round(outside / HOUR) : null, breakHours: available ? round(breaks / HOUR) : null,
+    ...(incompleteAdditional ? { incompleteAdditional } : {}),
     records: rows.length, missingRecords: missing, excludedRecords: rows.filter((row) => row.status === 'excluded').length,
     complete: rows.length > 0 && missing === 0,
-    basis: 'Actual login/logout overlapping the published scheduled window; early login, late logout and reported breaks excluded.' };
+    basis: 'Only verified attendance within both the scheduled duty and the applicable incentive window counts. Reported breaks and extra duties are excluded.' };
 }
 
 export function buildTuiRows(facts, zone) {
@@ -200,6 +230,6 @@ export function buildTuiRows(facts, zone) {
     const prior = credited.get(row.operatorId) || [];
     const intervals = subtract(row.intervals, prior);
     credited.set(row.operatorId, mergeIntervals([...prior, ...row.intervals]));
-    return { ...row, intervals, hours: round(duration(intervals) / HOUR), overlappingHoursRemoved: round((duration(row.intervals) - duration(intervals)) / HOUR) };
+    return { ...row, intervals, ...creditedHours(row, intervals), overlappingHoursRemoved: round((duration(row.intervals) - duration(intervals)) / HOUR) };
   });
 }

@@ -51,7 +51,17 @@ export function financeDocuments(key, value) {
 
 export function financeValue(row, summary = false) {
   if (!row?.__finance) throw new Error('Finance storage metadata is missing.');
-  if (summary && row.__finance.summary) return structuredClone(row.__finance.summary);
+  if (summary && row.__finance.summary) {
+    const result = structuredClone(row.__finance.summary);
+    // Earlier compact summaries omitted the calculation policy. Read only
+    // that field from the original body alongside the summary.
+    if (row.calculation?.additionalServicePolicy && result.calculation) result.calculation.additionalServicePolicy = row.calculation.additionalServicePolicy;
+    for (const [index, section] of (row.recipientSections || []).entries()) {
+      const policy = section.calculation?.additionalServicePolicy;
+      if (policy && result.recipientSections?.[index]) result.recipientSections[index].calculation = { additionalServicePolicy: policy };
+    }
+    return result;
+  }
   const { _id, __finance, ...body } = row;
   return __finance.object ? body : body.value;
 }

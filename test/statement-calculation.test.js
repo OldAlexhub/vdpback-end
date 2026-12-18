@@ -582,7 +582,7 @@ test('reviewed Division 13 mileage-band enrichment is idempotent and preserves c
 });
 
 
-test('Division 13 additional routes fill core first and use the entered mileage TUI tiers once', () => {
+test('Division 13 extra service keeps trip revenue but cannot earn a higher weekly tier', () => {
   const contracted = term('div13-provider', { scope: 'provider', contractCore: { weeklyHours: 10, timezone: 'America/Chicago', routes: [{ route: '101', days: ['MON'], start: '08:00', end: '16:00' }] } });
   contracted.agreement = { scope: 'provider', revisionId: 'agreement' };
   const core = fact({ id: 'core', route: '101', completedTrips: 2, attendance: { scheduledStartTime: '08:00', scheduledEndTime: '16:00', actualStartAt: '2026-11-16T13:00:00Z', actualEndAt: '2026-11-16T23:00:00Z', serviceHoursBasis: 'pivit_pullout_pullin' } });
@@ -594,13 +594,29 @@ test('Division 13 additional routes fill core first and use the entered mileage 
   const result = calculate([core, extra], [contracted], inputs, 'standard', null, 'DIV_13');
   assert.equal(result.weekly[0].coreRouteHours, 8);
   assert.equal(result.weekly[0].additionalRouteHours, 4);
-  assert.equal(result.weekly[0].additionalHoursToCore, 2);
-  assert.equal(result.weekly[0].additionalRevenueHours, 2);
+  assert.equal(result.weekly[0].additionalHoursToCore, 0);
+  assert.equal(result.weekly[0].additionalRevenueHours, 4);
   assert.equal(result.weekly[0].contractedHours, 10);
-  assert.equal(result.weekly[0].attainment, 1);
-  assert.equal(result.calculation.earnedIncentiveCents, (260 + 284) * 2);
-  assert.equal(result.calculation.knownSubtotalCents, (1690 + 2525 + 260 + 284) * 2);
-  assert.equal(result.calculation.additionalServicePolicy, 'div13_core_first_v1');
+  assert.equal(result.weekly[0].attainment, .8);
+  assert.equal(result.calculation.earnedIncentiveCents, 0);
+  assert.equal(result.calculation.knownSubtotalCents, (1690 + 2525) * 2);
+  assert.equal(result.calculation.additionalServicePolicy, 'div13_incentive_windows_v2');
+  assert.equal(result.daily[1].tui.hours,0);
+  assert.equal(result.operators[0].tui.hours,8);
+  assert.equal(result.calculation.tui.hours,8);
+  assert.equal(result.calculation.tui.rows[1].hours,0);
+  assert.equal(result.calculation.tui.rows[1].additionalHours,4);
+  assert.equal(result.calculation.gaps.some(gap => gap.code === 'standby_guarantee'),false);
+  const offDay = { ...extra, route:'101', attendance:{...extra.attendance,isExtra:false} };
+  const off = calculate([core, offDay], [contracted], inputs, 'standard', null, 'DIV_13');
+  assert.equal(off.weekly[0].attainment,.8);
+  assert.equal(off.calculation.earnedIncentiveCents,0);
+  const tier = calculate([core, offDay], [contracted], { ...inputs, ...compassHistory(8, {days:['MON'], start:'08:00'}) }, 'standard', null, 'DIV_13');
+  assert.equal(tier.weekly[0].attainment,1);
+  assert.equal(tier.calculation.knownSubtotalCents,(1950+2809)*2);
+  const standby = calculate([{...core,routeType:'standby'}],[contracted],inputs,'standard',null,'DIV_13');
+  assert.ok(standby.calculation.gaps.some(gap => gap.code === 'standby_guarantee'));
+  assert.equal(standby.calculation.earnedIncentiveCents,null);
   const unchanged = calculate([core, extra], [contracted], { ...inputs, ...masterInput(), orionCommitments: orionHistory(10, 'DIV_6') }, 'standard', null, 'DIV_6');
   assert.equal(unchanged.weekly[0].tui.hours, 8);
   assert.equal(unchanged.calculation.earnedIncentiveCents, 0);
