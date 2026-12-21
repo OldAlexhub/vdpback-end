@@ -43,6 +43,12 @@ export function buildContractRouteOptions(raw) {
   return result;
 }
 
+// One route may have several selectable schedules across its open weekdays.
+export function openContractRouteCount(options) {
+  if (!options?.applicable || !options.revisionId || !options.timezone || !Array.isArray(options.routes)) return null;
+  return new Set(options.routes.filter(row => row.weeklyMinutes > 0).map(row => row.route)).size;
+}
+
 export function selectedContractRoutes(options, selectedIds, fail) {
   if (!options?.applicable || !options.timezone) fail('The division time zone is unavailable. Refresh Division Needs before preparing this contract.');
   if (!Array.isArray(selectedIds) || !selectedIds.length || selectedIds.length > 50 || new Set(selectedIds).size !== selectedIds.length) fail('Select 1 to 50 available route schedules.');

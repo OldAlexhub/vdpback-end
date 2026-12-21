@@ -493,3 +493,25 @@ test('a concurrent source correction cannot publish a calculation with an incorr
   pause = false; await sync.run(); assert.equal((await report({})).total, 20);
   await sync.close();
 });
+
+test('a profile uses the oldest actual Compass check and loses verification on refresh failure', async () => {
+  const store = await fixtureStore().store;
+  let time = Date.parse('2026-12-01T10:00:00Z'), fail = false;
+  const sync = createSourceSync({ store, clock: () => time });
+  const read = sync.reader('assignments', async key => {
+    if (fail && key === 'master') throw new Error('Master unavailable');
+    return [{ id: key }];
+  });
+  const check = () => sync.withSourceChecks(() => Promise.all([read('master'), read('hours')]));
+  const first = await check();
+  assert.equal(first.checkedAt, new Date(time).toISOString());
+  time += 5000;
+  await sync.fresh(() => read('hours'));
+  assert.equal((await check()).checkedAt, first.checkedAt);
+  await sync.fresh(() => read('master'));
+  assert.equal((await check()).checkedAt, new Date(time).toISOString());
+  fail = true;
+  await assert.rejects(sync.fresh(() => read('master')));
+  assert.equal((await check()).checkedAt, null);
+  await sync.close();
+});

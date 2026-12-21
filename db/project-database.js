@@ -224,7 +224,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
       await updateData((current) => {
         assertNotFinalized(current, statement);
         checkAdjustmentHistory(statement, current.statementAdjustments);
-        if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Contracted hours changed. Refresh the VDP before saving.', 409);
+        if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Schedule A rates, route windows or contracted hours changed. Refresh the VDP before saving.', 409);
         if (!statementHoursAreCurrent(statement, current.statementHoursCorrections)) throw new StatementError('The draft’s hours correction changed. Refresh the VDP before saving.', 409);
         if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
         const statements = current.statements || [];

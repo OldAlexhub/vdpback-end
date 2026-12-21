@@ -101,7 +101,7 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
       const assignmentId = id(assignment.assignmentId);
       if (!assignmentId) return pending(`A Compass master assignment has no canonical identity on ${date}.`);
       const scheduledHours = (end - start) / 3600000;
-      const row = { assignmentId, routeId: id(assignment.routeId), providerId, operatorId, startTime, endTime,
+      const row = { assignmentId, routeId: id(assignment.routeId), ...(assignment.route ? { route: String(assignment.route) } : {}), providerId, operatorId, startTime, endTime,
         scheduledHours: round(scheduledHours) };
       // Independent operators have no individual provider total in Compass.
       // Use only their dated duties and the deductions on those exact routes.

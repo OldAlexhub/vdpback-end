@@ -6,7 +6,7 @@ import { currentCalendarDate, FIRST_SCHEDULE_YEAR, LAST_SCHEDULE_YEAR, summarize
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView, readCalculationDocument } from './domain/calculation-engine.js';
 import { activeProviderEngine, RevisionError, validateTermsDate } from './domain/calculation-revisions.js';
-import { contractHoursView } from './domain/contract-hours-amendments.js';
+import { assignmentVerification, contractHoursView } from './domain/contract-hours-amendments.js';
 import { compareCompassHours, reviewedScheduleFor } from './domain/division13-contract-hours.js';
 import { registerStatementRoutes } from './statement-routes.js';
 import { FUEL_BENCHMARKS } from './domain/fuel-rules.js';
@@ -258,6 +258,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
         compass: compassWeek, signed: signedSchedule, amendment: hoursAmendments.current,
         profileHours: activeProviderEngine(revisions, division.id, owner.id, on)?.terms.contractCore?.weeklyHours,
       });
+      if (comparison) comparison.verification = assignmentVerification(compassWeek, comparison, hoursAmendments);
       response.json({ ...context, contracts, owner: owner || null, status: owner ? contractStatus(library, revisions, division, owner, on) : null,
         ...(compassWeek ? { compassWeek, signedSchedule, comparison } : {}),
         hoursAmendments,
@@ -383,7 +384,7 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
   app.get('/api/staff/divisions/:divisionId/operators/:recordId/adjustments', requireStaff, warehouseRead('adjustments'));
 
   registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now });
-  registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, now, introVideo, enabledDivisionCodes });
+  registerContractingRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, now, introVideo, enabledDivisionCodes });
   app.use('/api', (request, response) => response.status(404).json({ message: 'API route not found.' }));
   app.use((error, request, response, next) => {
     if (response.headersSent) return next(error);

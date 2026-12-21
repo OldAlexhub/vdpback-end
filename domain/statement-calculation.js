@@ -70,6 +70,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const signed = schedule?.signedSchedule || reviewedScheduleFor(snapshot.division, payee, week.from);
     const compass = weeklyCompassHours(inputs, snapshot.division, payee, week.from, week.to, snapshot.operatorAliases);
     if (schedule?.routeAmendmentId) compass.routeAmendmentId = schedule.routeAmendmentId;
+    if (schedule?.rateAmendmentId) compass.rateAmendmentId = schedule.rateAmendmentId;
     const related = compass.awaitingAssignment ? relatedIndependentHours(inputs, snapshot, payee, week.from, week.to) : null;
     if (related) {
       delete compass.awaitingAssignment;
@@ -297,6 +298,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (distanceTui && !standbyReview && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
     if (earnedIncentiveCents === null) for (const trip of tripDetails.slice(factTripStart)) { trip.incentiveCents = null; trip.tier = null; }
     lines.push({ date: fact.date, operatorId: fact.operatorId, scheduleId: schedule.id, revisionId: schedule.revisionId,
+      ...(schedule.rateAmendmentId ? { rateAmendmentId: schedule.rateAmendmentId } : {}),
       quantity, unit: unitLabel, rateCents: rate, amountCents, mileageCents, missingMiles,
       earnedIncentiveCents, attainedTier: attainedTier?.minPercent ?? null,
       maximumTopUpCents: distanceTui ? distanceTopUpCents : maximumTopUp === null ? null : multiplyCents(maximumTopUp, incentiveQuantity),

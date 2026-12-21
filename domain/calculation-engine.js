@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { effectiveRateAmendment } from './contract-hours-amendments.js';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import catalog from './calculation-catalog.json' with { type: 'json' };
@@ -50,6 +51,8 @@ export function agreementForSchedule(schedule, agreements) {
 
 export function calculationEngineView(library, division, { revisions = [], on = currentCalendarDate(new Date()), today = currentCalendarDate(new Date()), providerId = null, operatorId = null } = {}) {
   validateCalculationLibrary(library);
+  const amendment = division.code === 'DIV_13' && providerId && !operatorId
+    ? effectiveRateAmendment(revisions, division.id, providerId, on) : null;
   const withRevision = (item, kind) => {
     const defaults = revisionTimeline(item, kind, revisions, division.id);
     const history = providerId || operatorId ? revisionTimeline(item, kind, revisions, division.id, providerId, operatorId) : defaults;
@@ -58,7 +61,8 @@ export function calculationEngineView(library, division, { revisions = [], on = 
     const selectedRevision = inherited ? effectiveRevision(defaults, on) : candidate;
     if (!selectedRevision) return null;
     const stream = revisions.filter((row) => row.divisionId === division.id && sameScope(row, providerId, operatorId) && ((providerId || operatorId) && kind === 'schedules' ? row.kind === kind : row.documentId === item.id));
-    const value = { ...item, ...selectedRevision.terms };
+    const applied = kind === 'schedules' && amendment?.rateSchedule.scheduleRevisionId === selectedRevision.id ? amendment : null;
+    const value = { ...item, ...selectedRevision.terms, ...(applied ? { rates: applied.rateSchedule.rates, tui: applied.rateSchedule.tui, rateAmendmentId: applied.id } : {}) };
     return { ...value, ...(kind === 'schedules' ? engineFields(value) : {}), history, selectedRevision, inherited,
       latestRevisionId: stream.at(-1)?.id || null };
   };
@@ -72,6 +76,7 @@ export function calculationEngineView(library, division, { revisions = [], on = 
     on, today, providerId, ...(operatorId ? { operatorId } : {}), activeEngineId: activeProviderEngine(revisions, division.id, providerId, on, operatorId)?.documentId || null,
     schedules: schedules.map((schedule) => ({ id: schedule.id, name: schedule.name, tuiMode: schedule.tuiMode, paymentBasis: schedule.paymentBasis,
       documentYear: schedule.documentYear, status: schedule.status, rates: schedule.rates, notes: schedule.notes, reviewNotes: schedule.reviewNotes,
+      ...(schedule.rateAmendmentId ? {rateAmendmentId: schedule.rateAmendmentId} : {}),
       rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui, contractCore: schedule.contractCore, inherited: schedule.inherited, contractReference: schedule.contractReference || '',
       agreementId: agreementForSchedule(schedule, agreements).id, source: document(schedule.source, schedule.id),
       history: schedule.history, selectedRevision: schedule.selectedRevision, latestRevisionId: schedule.latestRevisionId,

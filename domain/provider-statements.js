@@ -170,12 +170,13 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
     const routes = division.code === 'DIV_13' && providerId && !operatorId
       ? effectiveRouteAmendment(revisions, division.id, providerId, date) : null;
     const key = [schedule.id, revision.id, agreement.id, agreement.selectedRevision.id, signedSchedule?.hash || signedSchedule?.revisionId,
-      ...(routes ? [routes.id] : [])].join(':');
+      ...(routes ? [routes.id] : []), ...(schedule.rateAmendmentId ? ['rates', schedule.rateAmendmentId] : [])].join(':');
     if (segments.at(-1)?.key === key) { segments.at(-1).through = date; continue; }
     segments.push({ key, from: date, through: date,
       schedule: { id: schedule.id, revisionId: schedule.selectedRevision.id, name: schedule.name, tuiMode: schedule.tuiMode,
         rules: schedule.rules, fuel: schedule.fuel, tui: schedule.tui,
         ...(routes ? { routeAmendmentId: routes.id } : {}),
+        ...(schedule.rateAmendmentId ? { rateAmendmentId: schedule.rateAmendmentId } : {}),
         contractCore: routes ? { weeklyHours: schedule.contractCore?.weeklyHours ?? null, timezone: routes.routeSchedule.timezone, routes: structuredClone(routes.routeSchedule.routes) }
           : signedSchedule && !schedule.contractCore?.routes?.length
           ? { weeklyHours: signedSchedule.weeklyHours, timezone: signedSchedule.timezone, routes: signedSchedule.routes } : schedule.contractCore,

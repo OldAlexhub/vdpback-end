@@ -133,8 +133,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     async compassContractWeek(division, payee, on, directory) {
       const from = mondayOf(on), to = plusDays(from, 6);
       try {
-        const [revisions, master] = await Promise.all([source.loadMasterHistory(division.id), source.loadDivisionHourSettings(division.id)]);
-        return weeklyCompassHours({ revisions, master }, division, payee, from, to, directory.operatorAliases);
+        const load = () => Promise.all([source.loadMasterHistory(division.id), source.loadDivisionHourSettings(division.id)]);
+        const { result: [revisions, master], checkedAt } = sourceSync?.withSourceChecks
+          ? await sourceSync.withSourceChecks(load) : { result: await load(), checkedAt: new Date(clock()).toISOString() };
+        return { ...weeklyCompassHours({ revisions, master }, division, payee, from, to, directory.operatorAliases), checkedAt };
       } catch {
         return { from, to, hours: null, reason: 'Compass master history is temporarily unavailable.', days: [], masterRevisions: [] };
       }

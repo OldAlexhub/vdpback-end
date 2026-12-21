@@ -214,9 +214,9 @@ test('hours amendments invalidate reviews and stale saves while preserving relea
   const released = (await database.releaseStatements(division.id, [entry], actor, now))[0];
   const amendment = await database.saveContractHoursAmendment({ division, providerId: provider.id, actor, now,
     input: { weeklyHours: 242.5, effectiveFrom: '2026-11-23', reason: 'Run-cut change', expectedRevisionId: null } });
-  await assert.rejects(database.saveStatement(draft, actor, now), /Contracted hours changed/);
-  await assert.rejects(database.reviewStatement(division.id, { statementId: saved.id, contentHash: saved.contentHash }, actor, now), /Contracted hours changed/);
-  await assert.rejects(database.releaseStatements(division.id, [entry], actor, now), /Contracted hours changed/);
+  await assert.rejects(database.saveStatement(draft, actor, now), /Schedule A rates, route windows or contracted hours changed/);
+  await assert.rejects(database.reviewStatement(division.id, { statementId: saved.id, contentHash: saved.contentHash }, actor, now), /Schedule A rates, route windows or contracted hours changed/);
+  await assert.rejects(database.releaseStatements(division.id, [entry], actor, now), /Schedule A rates, route windows or contracted hours changed/);
   const stale = (await database.statementQueue(division.id, cycle.id))[0];
   assert.equal(stale.status, 'needs_refresh'); assert.equal(stale.review, null); assert.equal(stale.readiness.ready, false);
   assert.deepEqual(await database.getStatement(division.id, saved.id), saved);

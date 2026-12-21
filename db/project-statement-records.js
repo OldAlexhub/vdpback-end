@@ -11,6 +11,7 @@ const objectId = (field, id) => `"${field}":\\{[^}]*"id":${escaped(id)}[,}]`;
 const weeklySummary = week => ({ from: week.from, commitment: {
   amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null,
   ...(week.commitment?.routeAmendmentId ? { routeAmendmentId: week.commitment.routeAmendmentId } : {}),
+  ...(week.commitment?.rateAmendmentId ? { rateAmendmentId: week.commitment.rateAmendmentId } : {}),
   ...(week.commitment?.correction ? { correction: { id: week.commitment.correction.id } } : {}),
   ...(week.commitment?.compassComparison ? { compassComparison: { status: week.commitment.compassComparison.status } } : {}),
 } });

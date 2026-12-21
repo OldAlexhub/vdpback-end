@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContractRouteOptions, selectedContractRoutes } from '../domain/contract-route-options.js';
+import { openContractRouteCount, buildContractRouteOptions, selectedContractRoutes } from '../domain/contract-route-options.js';
 import { createWarehouseSource } from '../db/source-warehouse.js';
 
 const assignment = patch => ({ assignmentId: 'cut', route: '309', routeType: 'standard', routeActive: true,
@@ -16,6 +16,11 @@ test('Division Needs uses open weekdays, exact overrides and the division time z
   }), assignment({ assignmentId: 'off', status: 'off' }), assignment({ assignmentId: 'assigned', operatorId: 'operator' }),
   assignment({ assignmentId: 'inactive', routeActive: false }), assignment({ assignmentId: 'standby', routeType: 'standby' }),
   assignment({ assignmentId: 'night', route: '310', daysOfWeek: ['FRI'], startTime: '22:00', endTime: '06:00' })]));
+  assert.equal(openContractRouteCount(result),2, 'split weekdays count once per route');
+  assert.equal(openContractRouteCount(buildContractRouteOptions(raw([assignment({endTime:''})]))),0);
+  assert.equal(openContractRouteCount(buildContractRouteOptions(raw([]))),0);
+  assert.equal(openContractRouteCount(buildContractRouteOptions({division:raw([]).division})),null);
+  assert.equal(openContractRouteCount(null),null);
   assert.equal(result.timezone, 'America/Chicago');
   assert.deepEqual(result.routes.map(row => [row.route, row.days, row.weeklyHours]), [['309', ['MON'], 12], ['309', ['TUE'], 10], ['310', ['FRI'], 8]]);
   const selected = selectedContractRoutes(result, result.routes.map(row => row.id), fail);

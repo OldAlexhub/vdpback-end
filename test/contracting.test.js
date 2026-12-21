@@ -65,7 +65,7 @@ test('signing API requires the configured video once and persists completion acr
 
 test('private signing, ordered countersigning and profile population are division/payee scoped and immutable',async(t)=>{
   const {database,temp}=await setup(t);await database.seedStaff({username:'tester',password:'test-password'});
-  const directory={providers:[{id:id(4),name:'BIG STAR-13'},provider],operators:[{...owner,currentIndependent:true,providerId:id(4)}],payees:[owner,provider,{id:id(5),type:'operator',key:`operator:${id(5)}`,name:'New inactive operator',hasOperations:false}]};
+  const directory={providers:[{id:id(4),name:'BIG STAR-13'},provider],operators:[{...owner,roster:{linked:true,status:"APPROVED FOR SERVICE"},currentIndependent:true,providerId:id(4)}],payees:[owner,provider,{id:id(5),type:'operator',key:`operator:${id(5)}`,name:'New inactive operator',hasOperations:false}]};
   const routeReads=[];
   const server=createApp({database,sessionSecret:'contract-tests-secret-at-least-32-characters',divisionDirectory:{listDivisions:async()=>[division,{...division,id:id(9),code:'DIV_9'}]},warehouse:{directory:async()=>directory,contractRoutes:async(...args)=>{routeReads.push(args);return routeOptions;}},now:()=>now}).listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise((resolve)=>server.close(resolve)));
   const origin=`http://127.0.0.1:${server.address().port}`,base=`/api/staff/divisions/${division.id}/contracting`;
@@ -73,6 +73,19 @@ test('private signing, ordered countersigning and profile population are divisio
   const login=await fetch(origin+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'tester',password:'test-password',role:'staff'})});const cookie=login.headers.get('set-cookie').split(';')[0];
   const call=async(url,body,staff=true)=>{const result=await fetch(origin+url,{method:body?'POST':'GET',headers:{...(staff?{cookie}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:result.status,data:await result.json()};};
   const queue=(await call(base)).data;assert.equal(queue.payees.length,3);assert.equal(queue.payees[0].status.attention,true);assert.equal(queue.payees[2].status.attention,false);
+  const candidate={...directory.payees[2],roster:{linked:true,status:'LICENSING'}};
+  directory.operators.push(candidate);
+  const onboarding=base+'?view=onboarding';
+  assert.deepEqual((await call(onboarding)).data.payees,[]);
+  candidate.roster.status='APPROVED FOR SERVICE';
+  const refreshed=(await call(onboarding+'&refresh=true')).data;
+  assert.equal(refreshed.openRouteCount,1);
+  assert.deepEqual(refreshed.payees.map(row=>row.key),[candidate.key]);
+  assert.deepEqual(routeReads,[[division.id,false],[division.id,true]]);
+  directory.operators[0].roster.status='APPROVED FOR LEASING';
+  assert.equal((await call(base+'/prepare?payeeKey='+owner.key)).status,409);
+  assert.equal((await call(base+'/contracts',input())).status,409);
+  directory.operators[0].roster.status='APPROVED FOR SERVICE';
   const beforeUpload=(await database.getContractingState()).templates.length;
   for(const contentType of ['application/pdf','application/json','multipart/form-data']) {
     const rejected=await fetch(origin+base+'/templates',{method:'POST',headers:{cookie,'Content-Type':contentType},body:contentType==='application/json'?'{}':'%PDF-1.7 upload'});
@@ -270,7 +283,7 @@ test('contract preparation loads the bundled templates and Division Needs for an
   await database.seedStaff({ username: 'tester', password: 'test-password' });
   const routeReads = [];
   const server = createApp({ database, sessionSecret: 'contract-tests-secret-at-least-32-characters', now: () => now,
-    divisionDirectory: { listDivisions: async () => [division] }, warehouse: { directory: async () => ({ payees: [owner] }),
+    divisionDirectory: { listDivisions: async () => [division] }, warehouse: { directory: async () => ({ payees: [owner], operators: [{...owner,roster:{linked:true,status:'APPROVED FOR SERVICE'}}] }),
       contractRoutes: async (...args) => { routeReads.push(args); return routeOptions; } } }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -283,6 +296,7 @@ test('contract preparation loads the bundled templates and Division Needs for an
   assert.equal(first.status, 200);
   const prepared = await first.json();
   assert.deepEqual(prepared.contractRoutes, routeOptions);
+  assert.equal(prepared.openRouteCount,1);
   assert.ok(prepared.templates.some(row => row.financeId === 'div13-provider' && row.status === 'ready'));
   assert.ok(prepared.templates.some(row => row.financeId === 'service-tui-2027' && row.status === 'ready'));
   assert.equal(prepared.templates.length,2);

@@ -242,6 +242,19 @@ export function createSourceSync({ store, clock = Date.now, onChanged = () => {}
   }
   return {
     reader, wrap, run, track, version: () => epoch, isFresh: () => !!freshReads.getStore(), isSavedOnly: () => !!savedReads.getStore(),
+    // Use the timestamps of the exact reads, including unchanged refreshes.
+    // An unrelated successful sync cannot verify a contract assignment.
+    async withSourceChecks(action) {
+      const consumed = new Map(), parent = dependencies.getStore();
+      const result = await dependencies.run(consumed, action);
+      for (const [id, hash] of consumed) parent?.set(id, hash);
+      const checks = await Promise.all([...consumed].map(async ([id, hash]) => {
+        const feed = await store.getFeed(id);
+        return feed && feed.hash === hash && !feed.lastError ? feed.checkedAt : null;
+      }));
+      const checkedAt = checks.length && checks.every(time => Number.isFinite(Date.parse(time))) ? checks.sort()[0] : null;
+      return { result, checkedAt };
+    },
     async savedOnly(action) {
       if (savedReads.getStore()) return action();
       const scope = { failed: false };

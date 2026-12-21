@@ -150,7 +150,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       return read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': objectId(providerId) }, fields('kind orionId profiles.entityId profiles.division'), 30);
     },
     async loadMasterHistory(divisionId) {
-      return read('masterruncutrevisions', { division: objectId(divisionId) }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId routeType routeActive providerId operatorId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId providerOwnershipEstablished startTime endTime status')}`), 1500);
+      return read('masterruncutrevisions', { division: objectId(divisionId) }, fields(`sequence recordedAt effectiveAt baseline ownershipVersion ${nested('assignments', 'assignmentId routeId route routeType routeActive providerId operatorId providerOwnershipEstablished daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId providerOwnershipEstablished startTime endTime status')}`), 1500);
     },
     async loadRouteExceptions(divisionId) {
       const [division] = await read('divisions', { _id: objectId(divisionId) },

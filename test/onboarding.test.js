@@ -9,14 +9,15 @@ const state = () => ({ contracts: [], revisions: [] });
 const source = status => ({ roster: { linked: true, status } });
 
 test('linked onboarding profiles stage before trips without treating existing terms or archived records as new', () => {
-  for (const status of ['REGISTRATION','LICENSING','ONBOARDING','DOT SCREENING','APPROVED FOR CHO (CLIENT HOSTED)','IN-SERVICE']) assert.equal(onboardingState(state(),division,payee,source(status)).stage,'ready_to_prepare');
-  for (const status of ['ARCHIVED','TERMINATED','UNKNOWN','CONFLICT','OUT OF SERVICE']) assert.equal(onboardingState(state(),division,payee,source(status)).stage,'profile_setup');
+  for (const status of ['APPROVED FOR SERVICE',' Approved for Service ']) assert.equal(onboardingState(state(),division,payee,source(status)).stage,'ready_to_prepare');
+  for (const status of ['REGISTRATION','LICENSING','ONBOARDING','COMPLIANCE REVIEW','DOT SCREENING','APPROVED FOR CHO (CLIENT HOSTED)','APPROVED FOR LEASING','IN-SERVICE','ARCHIVED','TERMINATED','UNKNOWN','CONFLICT','OUT OF SERVICE']) assert.equal(onboardingState(state(),division,payee,source(status)).stage,'profile_setup');
   assert.equal(onboardingState(state(),division,payee,null).stage,'profile_setup');
-  assert.equal(onboardingState(state(),division,{...payee,hasOperations:true},source('IN-SERVICE')).stage,'profile_setup');
+  assert.equal(onboardingState(state(),division,{...payee,hasOperations:true},source('APPROVED FOR SERVICE')).stage,'profile_setup');
+  assert.equal(onboardingState(state(),division,payee,{roster:{linked:false,status:'APPROVED FOR SERVICE'}}).stage,'profile_setup');
   const entered=state();entered.revisions=[{divisionId:division.id,providerId:payee.id}];
-  assert.equal(onboardingState(entered,division,payee,source('ONBOARDING')).stage,'profile_setup');
+  assert.equal(onboardingState(entered,division,payee,source('APPROVED FOR SERVICE')).stage,'profile_setup');
   entered.revisions=[{divisionId:division.id,operatorId:payee.id}];
-  assert.equal(onboardingState(entered,division,payee,source('ONBOARDING')).stage,'ready_to_prepare','typed provider and operator identities stay separate');
+  assert.equal(onboardingState(entered,division,payee,source('APPROVED FOR SERVICE')).stage,'ready_to_prepare','typed provider and operator identities stay separate');
 });
 
 test('signing stages follow stored contracts even after operations begin', () => {
@@ -25,7 +26,7 @@ test('signing stages follow stored contracts even after operations begin', () =>
   contract.status='completed';contract.profileSync={status:'needs_review'};
   assert.equal(onboardingState(current,division,payee,null).stage,'needs_review');
   contract.profileSync.status='applied';assert.equal(onboardingState(current,division,payee,null).stage,'completed');
-  contract.status='voided';assert.equal(onboardingState(current,division,payee,source('ONBOARDING')).stage,'ready_to_prepare');
+  contract.status='voided';assert.equal(onboardingState(current,division,payee,source('APPROVED FOR SERVICE')).stage,'ready_to_prepare');
 });
 
 test('linked providers with no operators or trips remain available for digital onboarding only in their division', () => {

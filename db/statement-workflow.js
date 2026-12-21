@@ -36,7 +36,7 @@ const obsoleteIncentiveDraft = (data, statement) => statement.division.code === 
 const assertCurrent = (data, statement) => {
   assertNotFinalized(data, statement);
   if (obsoleteIncentiveDraft(data, statement)) fail('Schedule A incentive hours changed. Refresh this VDP and review the recalculated draft.', 409);
-  if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
+  if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Schedule A rates, route windows or contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
   if (!statementHoursAreCurrent(statement, data.statementHoursCorrections)) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
