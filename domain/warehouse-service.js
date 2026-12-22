@@ -150,6 +150,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const serviceFacts = prepared.data.facts.filter(hasReportedService);
       return { divisionId, period, historyPeriod, data: prepared.data, history: prepared.history,
         inputs: once(async () => await source.loadCalculationInputs?.(divisionId, period) || null),
+        orlando: once(async () => fuelPrices.orlando.load(period.from, period.to)),
         identities: once(async () => adjustmentIdentities(prepared.data, await source.loadAdjustmentLinks(prepared.data))),
         servicePayeeKeys: prepared.data.payees.filter(payee => serviceFacts.some(fact => payeeOwnsFact(payee, fact))).map(payee => `${payee.type}:${payee.id}`) };
     },
@@ -268,9 +269,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await loadFuelPrices({ benchmark, from: period.from, to: period.to }); } catch { return null; }
       }));
-      if (data.division.code === 'DIV_6' && fuelPrices?.orlando) {
-        if (sourceSync?.isFresh?.()) await fuelPrices.orlando.refresh();
-        prices.push(await fuelPrices.orlando.load(period.from,period.to));
+      if (data.division.code === 'DIV_6' && fuelPrices?.orlando && terms.some(({ schedule }) => fuelSettings(schedule).locationRequirement === 'Orlando')) {
+        prices.push(await (prepared?.orlando ? prepared.orlando() : fuelPrices.orlando.load(period.from, period.to)));
       }
       const args = [{ ...providerStatementData(data, providerId, financial, payee, leaseInput), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
       return compute ? compute('statement', args) : calculateStatement(...args);

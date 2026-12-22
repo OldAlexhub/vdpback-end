@@ -1,3 +1,4 @@
+import { scheduledInstant } from '../domain/tui-hours.js';
 import { plusDays } from '../domain/statement-inputs.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { createHash } from 'node:crypto';
@@ -20,25 +21,43 @@ export function parseOrlando(html, today) {
   });
 }
 
-// This fixed public report has no historical lookup. Collect only explicitly
-// dated observations and never use a later comparison to displace a direct quote.
-export function orlandoSource(database, fetchImpl = fetch, clock = () => new Date()) {
-  let pending, retryAt = 0;
-  async function refresh() {
-    if (pending) return pending;
-    if (+clock() < retryAt) return;
-    pending = (async () => {
-      const response = await fetchImpl(url,{ redirect:'error', signal:AbortSignal.timeout(12000) });
+// This worker owns the only network path. Run after AAA's morning publication
+// and catch up on startup, independently of reporting and statement generation.
+const morning = date => scheduledInstant(date, '04:00', 'America/New_York');
+export function startOrlandoCollector(database, { fetchImpl = fetch, clock = () => new Date(), logger = console } = {}) {
+  let stopped = false, timer, running;
+  async function collect() {
+    const now = clock(), today = currentCalendarDate(now);
+    const due = +now < morning(today) ? plusDays(today, -1) : today;
+    if (!(await database.readOrlandoFuel(due, due)).length && !stopped) {
+      const response = await fetchImpl(url, { redirect:'error', signal:AbortSignal.timeout(12000) });
       if (!response.ok) throw new Error('AAA unavailable.');
       const html = await response.text();
       if (html.length > 2000000) throw new Error('Unexpected AAA response.');
-      const rows = parseOrlando(html,currentCalendarDate(clock()));
-      await database.recordOrlandoFuel(rows);
-      retryAt = +clock() + 3600000;
-    })().catch(() => { retryAt = +clock() + 300000; }).finally(() => { pending = null; });
-    return pending;
+      const rows = parseOrlando(html, today);
+      const collectedAt = clock().toISOString();
+      await database.recordOrlandoFuel(rows.map(row => ({ ...row, collectedAt })));
+      if (!rows.some(row => row.date === due)) throw new Error('Today’s price is pending.');
+    }
+    return morning(plusDays(due, 1));
   }
-  return { refresh, async load(from,to) {
+  function tick() {
+    running = collect().catch(() => {
+      logger.warn('Orlando fuel collection is pending. Saved prices are retained. Retrying in one hour.');
+      return +clock() + 3600000;
+    }).then(next => {
+      if (stopped) return;
+      timer = setTimeout(tick, Math.max(1000, next - clock()));
+      timer.unref?.();
+    });
+  }
+  tick();
+  return { async close() { stopped = true; clearTimeout(timer); await running; } };
+}
+
+// Screens, previews and even a forced statement sync only see committed rows.
+export function orlandoSource(database) {
+  return { async load(from,to) {
     const observations = await database.readOrlandoFuel(from,to);
     return { seriesId: ORLANDO, source:'AAA', url, label:'AAA Orlando regular', method:'Service date', unit:'gallon', currency:'USD',
       status:observations.length ? 'available' : 'unavailable', observations };

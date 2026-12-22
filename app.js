@@ -290,12 +290,11 @@ export function createApp({ database, sessionSecret, sessionStore, production = 
       if (request.query.benchmark !== ORLANDO && !FUEL_BENCHMARKS.some((row) => row.id === request.query.benchmark)) throw new RevisionError('Choose a supported fuel benchmark.');
       const from = validateTermsDate(request.query.from), to = validateTermsDate(request.query.to);
       if (from > to || Date.parse(to) - Date.parse(from) > 370 * 86400000) throw new RevisionError('Choose up to one year of fuel prices.');
-      if (!(await divisionDirectory.listDivisions()).some((row) => row.id === request.params.divisionId.toLowerCase())) throw new RevisionError('This division is unavailable.', 404);
+      const div = (await divisionDirectory.listDivisions()).find(row => row.id === request.params.divisionId.toLowerCase());
+      if (!div) throw new RevisionError('This division is unavailable.', 404);
       if (!fuelPrices) return response.status(503).json({ message: 'Fuel prices are unavailable.' });
       if (request.query.benchmark === ORLANDO) {
-        const div = (await divisionDirectory.listDivisions()).find(row => row.id === request.params.divisionId.toLowerCase());
-        if (div?.code !== 'DIV_6' || !fuelPrices.orlando) throw new RevisionError('Orlando prices are unavailable.',404);
-        await fuelPrices.orlando.refresh();
+        if (div.code !== 'DIV_6' || !fuelPrices.orlando) throw new RevisionError('Orlando prices are unavailable.',404);
         return response.json(await fuelPrices.orlando.load(from,to));
       }
       response.json(await fuelPrices.load(request.query.benchmark, from, to));

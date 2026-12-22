@@ -137,8 +137,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
         const rows = new Map((current.orlandoFuel || []).map(row => [row.date,row]));
         let changed = false;
         for (const row of observations) {
-          const old = rows.get(row.date);
-          if (old && (old.published < row.published || old.published === row.published && old.price === row.price)) continue;
+          // A later report can fill gaps, never reprice a saved service date.
+          if (rows.has(row.date)) continue;
           rows.set(row.date,{ ...row, id:row.date });
           changed = true;
         }

@@ -10,7 +10,7 @@ import { createOrionFinanceSource } from './db/source-orion-finance.js';
 import { createOrionContractsSource } from './db/source-orion-contracts.js';
 import { createContractHoursService } from './domain/contract-hours.js';
 import { createWarehouseService } from './domain/warehouse-service.js';
-import { orlandoSource } from './db/orlando-fuel.js';
+import { orlandoSource, startOrlandoCollector } from './db/orlando-fuel.js';
 import { createFuelPriceSource } from './db/source-fuel-prices.js';
 import { loadIntroVideoConfig } from './contracting/intro-video.js';
 import { currentCalendarDate, FIRST_SCHEDULE_YEAR, LAST_SCHEDULE_YEAR } from './domain/pay-cycles.js';
@@ -57,8 +57,7 @@ async function start() {
   const performanceSource = createCompassPerformanceSource({ sourceSync });
   const warehouseSource = createWarehouseSource({ uri: process.env.MONGO_URL_READ_ONLY, databaseName: process.env.MONGO_READ_ONLY_DATABASE, sourceSync, sqlRoster, performanceSource });
   resources.push(divisionDirectory, warehouseSource);
-  const orlando = orlandoSource(database);
-  const fuelPrices = { ...createFuelPriceSource(), orlando };
+  const fuelPrices = { ...createFuelPriceSource(), orlando: orlandoSource(database) };
   const rawContracts = createOrionContractsSource({ env: process.env });
   const rawFinance = createOrionFinanceSource({ env: process.env });
   const orionContracts = sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'orion-contracts-v1'), rawContracts, ['loadProviderRegistrations', 'loadContractHours', 'loadContractHourHistory'], { lane: 'sql' }) : rawContracts;
@@ -80,7 +79,6 @@ async function start() {
   const app = createApp({ database, sessionSecret: process.env.SESSION_SECRET, sessionStore, ...runtime, divisionDirectory, warehouse, contractHours, fuelPrices, sourceSync, pivitRecollection, enabledDivisionCodes: WORKSPACE_DIVISION_CODES });
   reconcileReports = async () => {
     let failed = false;
-    if (WORKSPACE_DIVISION_CODES.includes('DIV_6')) await orlando.refresh();
     for (const division of await divisionDirectory.listDivisions()) {
       try {
         warehouse.refresh(division.id);
@@ -97,10 +95,7 @@ async function start() {
     const coreDivision = divisions.find(row => row.code === 'DIV_13');
     if (coreDivision) await database.initializeReviewedContractCore(coreDivision);
     const lynx = divisions.find(row => row.code === 'DIV_6');
-    if (lynx) {
-      await database.initializeReviewedContractCore(lynx);
-      void orlando.refresh();
-    }
+    if (lynx) await database.initializeReviewedContractCore(lynx);
     const division = divisions.find((row) => row.code === 'DIV_5');
     if (division) await database.initializeFuelBenchmark(division);
   };
@@ -108,6 +103,7 @@ async function start() {
   let stopAutomation = async () => {};
   const server = app.listen(port, host, () => {
     console.log(`Compass Finance API listening on ${host}:${port} (${database.mode}).`);
+    if (WORKSPACE_DIVISION_CODES.includes('DIV_6')) resources.push(startOrlandoCollector(database));
     const background = startBackgroundServices({ initialize: initializeDivisionDefaults, start: () => {
       sourceSync?.start();
       return startStatementAutomation({ automation: app.locals.statementAutomation, database });
