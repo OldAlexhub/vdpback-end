@@ -6,6 +6,8 @@ import { currentStatements, statementStream, statementPayee, statementReadiness 
 import { isIndependentGroup, statementRelatedOperator } from '../domain/payees.js';
 import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
+import { standbyCurrent } from '../domain/lynx-standby.js';
+import { currentTickets } from '../domain/returned-tickets.js';
 import { holidaysAreCurrent } from '../domain/statement-holidays.js';
 import { statementHoursAreCurrent } from '../domain/statement-hours-corrections.js';
 
@@ -37,6 +39,8 @@ const assertCurrent = (data, statement) => {
   assertNotFinalized(data, statement);
   if (obsoleteIncentiveDraft(data, statement)) fail('Schedule A incentive hours changed. Refresh this VDP and review the recalculated draft.', 409);
   if (!contractHoursAreCurrent(statement, data.calculationRevisions || [])) fail('Schedule A rates, route windows or contracted hours changed. Recalculate and review the current VDP.', 409);
+  if (!standbyCurrent(statement,data.standbyReviews)) fail('Standby eligibility changed. Recalculate this VDP.',409);
+  if (!currentTickets(statement, data.returnedTickets)) fail('Returned tickets changed. Recalculate the draft.',409);
   if (!holidaysAreCurrent(statement, data.statementHolidayCalculations)) fail('Holiday dates changed. Recalculate and review the current VDP.', 409);
   if (!statementHoursAreCurrent(statement, data.statementHoursCorrections)) fail('Contracted hours changed. Recalculate and review the current VDP.', 409);
   if (!currentStatements(data, statement.division.id, statement.cycle.id).some(row => row.id === statement.id)) fail('A newer calculation exists. Open and review the current VDP.', 409);
@@ -121,7 +125,8 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         const hoursChanged = !readyForPayment && (!contractHoursAreCurrent(statement, data.calculationRevisions || []) || !statementHoursAreCurrent(statement, data.statementHoursCorrections));
         const holidaysChanged = !readyForPayment && !holidaysAreCurrent(statement, data.statementHolidayCalculations);
         const incentiveChanged = obsoleteIncentiveDraft(data, statement);
-        const needsRefresh = hoursChanged || holidaysChanged || incentiveChanged;
+        const ticketsChanged = !readyForPayment && !currentTickets(statement, data.returnedTickets);
+        const needsRefresh = (!readyForPayment && !standbyCurrent(statement,data.standbyReviews)) || ticketsChanged || hoursChanged || holidaysChanged || incentiveChanged;
         const compassHoursReview = !readyForPayment && [statement, ...(statement.recipientSections || [])].some(section =>
           (section.weekly || []).some(week => week.commitment?.compassComparison?.status === 'different'));
         const stream = statementStream(statement), review = needsRefresh ? null : reviewFor(data, statement.id), release = releaseFor(data, stream), recall = release && recallFor(data, release.id);
@@ -132,7 +137,7 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
           ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
           ...(relatedOperator ? { relatedOperator } : {}),
-          readyForPayment, readiness, review, hoursChanged, holidaysChanged, ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
+          readyForPayment, readiness, review, hoursChanged, holidaysChanged, ...(ticketsChanged ? { ticketsChanged } : {}), ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,
           portalAvailable: payee.type === 'provider' && !isIndependentGroup(payee.name, statement.division.code) && activeAccount(data, statement),
           questionCount: (data.statementQuestions || []).filter(row => row.stream === stream && row.status !== 'resolved').length,
           status: needsRefresh ? 'needs_refresh' : !recall && release?.statementId === statement.id ? approvalFor(data, release.id) ? 'approved' : 'released' : review ? 'reviewed' : readiness.ready ? 'ready' : 'needs_data',

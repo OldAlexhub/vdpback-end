@@ -96,6 +96,11 @@ export function createCalculationRevision({ library, revisions, division, docume
     }
     const priorFuel = ((providerId || operatorId) && priorVersion?.id === 'original' ? effectiveRevision(revisionTimeline(document, kind, revisions, division.id), effectiveFrom) : priorVersion)?.terms.fuel;
     terms.fuel = source.fuel === undefined ? structuredClone(priorFuel || fuelSettings(document)) : validateFuel(source.fuel, engineFields({ ...document, rates: terms.rates }).rates, (message) => { throw new RevisionError(message); });
+    if (terms.fuel.mode === 'fixed' && documentId !== 'div6-fixed') throw new RevisionError('Fixed fuel requires the LYNX fixed fuel schedule.');
+    if (['div6-sbp','div6-standby'].includes(documentId)) {
+      if (terms.fuel.benchmark || terms.fuel.mode !== 'trip') throw new RevisionError('Use the Orlando per-trip benchmark for this schedule.');
+      terms.fuel.locationRequirement = 'Orlando';
+    }
     const priorTerms = ((providerId || operatorId) && priorVersion?.id === 'original' ? effectiveRevision(revisionTimeline(document, kind, revisions, division.id), effectiveFrom) : priorVersion)?.terms;
     const fields = engineFields({ ...document, ...terms });
     terms.contractCore = source.contractCore === undefined ? engineFields({ ...document, ...priorTerms }).contractCore

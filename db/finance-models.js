@@ -10,6 +10,7 @@ const arrays = {
   statementReviews: 'statement_reviews', statementReviewInvalidations: 'statement_review_invalidations',
   statementReleases: 'statement_releases', statementRecalls: 'statement_recalls', statementApprovals: 'statement_approvals',
   statementQuestions: 'statement_questions', statementAdjustments: 'statement_adjustments', statementTollEvidence: 'toll_evidence',
+  returnedTickets: 'returned_tickets', orlandoFuel: 'orlando_fuel', standbyReviews: 'standby_reviews',
   statementHolidayCalculations: 'holiday_calculations', statementHoursCorrections: 'statement_hours_corrections', payCycles: 'pay_cycles', fuelBenchmarkSetup: 'setup_flags',
 };
 const singletons = { settings: 'settings', calculationLibrary: 'calculation_library', payCyclePolicy: 'pay_cycle_policy' };

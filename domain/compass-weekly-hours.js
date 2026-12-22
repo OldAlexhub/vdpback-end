@@ -51,7 +51,7 @@ function mondayBreakRule(thresholds, monday) {
 
 // The dated assignment and lunch policy stay fixed for the whole service week.
 // Only each payee's own windows contribute, including scheduled unworked routes.
-export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(from, 6), operatorAliases = {}) {
+export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(from, 6), operatorAliases = {}, standbyOnly = false) {
   const published = payee.type === 'provider' && division.code === 'DIV_13';
   const base = { source: 'compass_master', policy: COMPASS_HOURS_POLICY, hours: null, historical: false,
     basis: 'Compass dated master route-window hours after scheduled lunch', from, to, days: [], masterRevisions: [] };
@@ -71,7 +71,7 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
   const revisionKey = id(revision._id) || String(revision.sequence), signature = sourceHash(encodeSourceValue(revision.assignments));
   if (candidates.some(row => row !== revision && +new Date(row.effectiveAt || row.recordedAt) === +new Date(revision.effectiveAt || revision.recordedAt)
     && row.sequence === revision.sequence && sourceHash(encodeSourceValue(row.assignments)) !== signature)) return pending(`Conflicting Compass master snapshots cover the Monday cutoff ${from}.`);
-  const breakRule = published ? null : mondayBreakRule(inputs.master?.thresholds, from);
+  const breakRule = published || standbyOnly ? null : mondayBreakRule(inputs.master?.thresholds, from);
   if (breakRule?.reason) return pending(breakRule.reason);
   const providerHours = published && publishedProviderHours(inputs.master?.providerHours, payee.id, cutoff);
   const days = [], evidence = new Map();
@@ -80,7 +80,7 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
       recordedAt: revision.recordedAt, assignmentHash: signature });
     const weekday = weekdays[new Date(date + 'T12:00:00Z').getUTCDay()], selected = new Map();
     for (const assignment of revision.assignments) {
-      if (!(assignment.daysOfWeek || []).includes(weekday) || assignment.routeActive === false || assignment.routeType === 'standby') continue;
+      if (!(assignment.daysOfWeek || []).includes(weekday) || assignment.routeActive === false || (assignment.routeType === 'standby') !== standbyOnly) continue;
       const overrides = (assignment.weekdayOverrides || []).filter(row => row.day === weekday);
       const override = overrides[0], value = (field, selected = override) => selected?.fields?.includes(field) || selected?.fields?.includes(field.replace(/Id$/, '')) ? selected[field] : assignment[field];
       const operator = selected => { const sourceId = id(value('operatorId', selected)); return operatorAliases[sourceId] || sourceId; };
@@ -90,6 +90,7 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
       if (overrides.length > 1) return pending(`Conflicting Compass weekday overrides cover ${date}.`);
       if (['off', 'inactive', 'removed', 'retired'].includes(value('status'))) continue;
       const providerId = id(value('providerId')), operatorId = operator(override);
+      if (standbyOnly && !operatorId) return pending('Standby assignment has no canonical operator.');
       if (value('providerOwnershipEstablished') !== true) return pending(`Compass has not confirmed the contracted provider ownership for ${date}.`);
       const times = (assignment.weekdayTimes || []).filter(row => row.day === weekday);
       if (times.length > 1) return pending(`Conflicting Compass route windows cover ${date}.`);
@@ -105,7 +106,8 @@ export function weeklyCompassHours(inputs, division, payee, from, to = plusDays(
         scheduledHours: round(scheduledHours) };
       // Independent operators have no individual provider total in Compass.
       // Use only their dated duties and the deductions on those exact routes.
-      if (!published) {
+      if (standbyOnly) row.hoursAfterLunch = row.scheduledHours;
+      else if (!published) {
         const rule = routeBreak(inputs.master?.division?.thresholds?.routeBreakChanges, row.routeId, from, breakRule);
         if (!rule) return pending('Compass has conflicting or invalid break settings for this route.');
         if (rule !== breakRule) row.breakRule = rule;

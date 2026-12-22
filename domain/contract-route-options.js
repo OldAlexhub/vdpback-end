@@ -14,7 +14,7 @@ export function buildContractRouteOptions(raw) {
   const { division, revision } = raw;
   let timezone = division.timezone || '';
   try { if (timezone) new Intl.DateTimeFormat('en-US', { timeZone: timezone }); } catch { timezone = ''; }
-  const result = { applicable: division.type !== 'uber', timezone, revisionId: id(revision) || null,
+  const result = { applicable: division.type !== 'uber' && division.code !== 'DIV_6', timezone, revisionId: id(revision) || null,
     recordedAt: revision?.recordedAt || null, routes: [] };
   if (!result.applicable) return result;
   const grouped = new Map();

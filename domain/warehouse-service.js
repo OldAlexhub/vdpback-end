@@ -179,7 +179,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       try { if (ids.length) registrations = await identitySource?.loadProviderRegistrations(ids); } catch { /* Keep the profile available; a failed source read cannot select a username. */ }
       return resolveProviderIdentity(data, providerId, links, registrations);
     },
-    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null, prepared = null, statementHoursCorrections = []) {
+    async statement(divisionId, providerId, period, historyPeriod = period, terms = [], operatorId = null, hoursAmendments = [], holidayCalculation = null, prepared = null, statementHoursCorrections = [], lynx = null) {
       if (prepared && (prepared.divisionId !== divisionId || prepared.period.from !== period.from || prepared.period.to !== period.to
         || prepared.historyPeriod.from !== historyPeriod.from || prepared.historyPeriod.to !== historyPeriod.to)) throw new Error('Statement cycle context does not match the selection.');
       const { data, history } = prepared || await snapshot(divisionId, period, historyPeriod);
@@ -251,8 +251,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       } catch { /* Keep service activity available; missing financial data is never zero. */ }
       let inputs = null;
       try { inputs = prepared ? await prepared.inputs() : await source.loadCalculationInputs?.(divisionId, period) || null; } catch { /* Explicit gaps preserve the usable activity and adjustments. */ }
+      if (lynx) inputs = { ...inputs, lynx };
       if (holidayCalculation) inputs = { ...inputs, holidayCalculation };
-      if (data.division.type !== 'uber' && payee.type === 'provider' && data.division.code !== 'DIV_13') {
+      if (data.division.type !== 'uber' && payee.type === 'provider' && data.division.code !== 'DIV_13'
+          && !(data.division.code === 'DIV_6' && terms.length && terms.every(t => t.schedule.id.startsWith('div6-')))) {
         let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
         try {
           if (!leaseInput.linksAvailable || !identitySource?.loadContractHourHistory) throw new Error();
@@ -266,6 +268,10 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const prices = await Promise.all(benchmarks.map(async (benchmark) => {
         try { return await loadFuelPrices({ benchmark, from: period.from, to: period.to }); } catch { return null; }
       }));
+      if (data.division.code === 'DIV_6' && fuelPrices?.orlando) {
+        if (sourceSync?.isFresh?.()) await fuelPrices.orlando.refresh();
+        prices.push(await fuelPrices.orlando.load(period.from,period.to));
+      }
       const args = [{ ...providerStatementData(data, providerId, financial, payee, leaseInput), leaseReferences, leaseReferencesAvailable }, data, inputs, terms, prices.filter(Boolean), leaseInput];
       return compute ? compute('statement', args) : calculateStatement(...args);
     },

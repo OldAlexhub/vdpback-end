@@ -86,10 +86,10 @@ test('provider engine switches and agreement versions resolve by date, including
 });
 
 test('a future additional engine does not remove automatic selection of the sole historical engine', () => {
-  const selectedDivision = { ...division, code: 'DIV_6' };
+  const selectedDivision = { ...division, code: 'DIV_8' };
   const created = createEngine({ library, division: selectedDivision, actor, now, input: { name: 'Future', model: 'trip', tuiMode: 'non_tui', effectiveFrom: '2026-12-10' } });
   const terms = statementTerms({ ...library, schedules: [...library.schedules, created] }, [], selectedDivision, cycle, '', providerA);
-  assert.equal(terms[0].schedule.id, 'div6-sbp');
+  assert.equal(terms[0].schedule.id, 'div8-provider');
   assert.equal(terms[0].through, '2026-12-09');
 });
 

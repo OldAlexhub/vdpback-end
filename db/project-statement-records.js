@@ -8,7 +8,9 @@ export const statementRecordId = id => createHash('sha256').update(`statements:i
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const objectId = (field, id) => `"${field}":\\{[^}]*"id":${escaped(id)}[,}]`;
 
-const weeklySummary = week => ({ from: week.from, commitment: {
+const weeklySummary = week => ({ from: week.from,
+  ...(week.standby?.some(r => r.key) ? { standby:week.standby.map(({key,reviewId}) => ({key,reviewId})) } : {}),
+  commitment: {
   amendment: week.commitment?.amendment ? { id: week.commitment.amendment.id } : null,
   ...(week.commitment?.routeAmendmentId ? { routeAmendmentId: week.commitment.routeAmendmentId } : {}),
   ...(week.commitment?.rateAmendmentId ? { rateAmendmentId: week.commitment.rateAmendmentId } : {}),
@@ -24,6 +26,7 @@ export function statementRecordMetadata(statement) {
   const relatedOperator = statementRelatedOperator(statement);
   const summaryJson = JSON.stringify({ id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, holidayCalculation: statement.holidayCalculation ? { id: statement.holidayCalculation.id } : null, hasStatementData: hasStatementData(statement),
     hasStatementService: hasStatementService(statement),
+    ...(statement.returnedTickets ? { returnedTickets: { id: statement.returnedTickets.id } } : {}),
     ...(statement.payeeTransition ? { payeeTransition: statement.payeeTransition } : {}),
     ...(relatedOperator ? { relatedOperator } : {}),
     ...(statement.recipientSections ? { recipientSections: statement.recipientSections.map(section => ({ division: section.division, cycle: section.cycle, payee: section.payee,

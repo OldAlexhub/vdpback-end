@@ -17,8 +17,12 @@ export function priceMills(value) {
   return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
 }
 export function validateFuel(source, rates, fail) {
-  if (!source || !['off', 'trip', 'mileage'].includes(source.mode)) fail('Choose a fuel reimbursement method.');
+  if (!source || !['off', 'fixed', 'trip', 'mileage'].includes(source.mode)) fail('Choose a fuel reimbursement method.');
   if (source.mode === 'off') return fuelSettings({});
+  if (source.mode === 'fixed') {
+    if (rates.filter(row => row.role === 'fuel' && row.unit === 'completed trip' && Number.isSafeInteger(row.amountCents)).length !== 1) fail('Enter the fixed fuel rate per completed trip.');
+    return { mode: 'fixed', benchmark: '', threshold: '', comparison: 'gte', mpg: {} };
+  }
   if (source.benchmark !== '' && !FUEL_BENCHMARKS.some((row) => row.id === source.benchmark)) fail('Choose a supported fuel-price benchmark.');
   if (priceMills(source.threshold) === null) fail('Enter a fuel threshold in dollars per gallon with up to three decimal places.');
   if (!['gt', 'gte'].includes(source.comparison)) fail('Choose how the fuel threshold is compared.');

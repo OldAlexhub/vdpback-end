@@ -1,5 +1,5 @@
 // Roll divisions back in here after review. Pausing never deletes their history.
-export const WORKSPACE_DIVISION_CODES = Object.freeze(['DIV_13']);
+export const WORKSPACE_DIVISION_CODES = Object.freeze(['DIV_13', 'DIV_6']);
 
 export function scopedDivisionDirectory(directory, codes) {
   const enabled = new Set(codes);
@@ -10,7 +10,7 @@ export function scopedDivisionDirectory(directory, codes) {
 
 // Only explicitly scoped feeds are reconciliation roots. Unscoped identity
 // reads are reached through the recorded dependencies of those roots, or by
-// current Division 13 calculations. Old unrelated feeds remain untouched.
+// current enabled division calculations. Old unrelated feeds remain untouched.
 export function divisionFeedFilter(divisions) {
   const ids = new Set(divisions.map(row => row.id)), codes = new Set(divisions.map(row => row.code));
   return query => {

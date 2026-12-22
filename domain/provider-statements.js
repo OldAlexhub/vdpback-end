@@ -154,12 +154,12 @@ export function statementTerms(library, revisions, division, cycle, scheduleId, 
   const segments = [];
   for (let date = cycle.startDate; date <= cycle.endDate; date = addDays(date, 1)) {
     const view = calculationEngineView(library, division, { revisions, on: date, providerId, operatorId });
-    const selectedId = view.activeEngineId || scheduleId || (view.schedules.length === 1 ? view.schedules[0].id : null);
+    const selectedId = view.activeEngineId || (division.code === 'DIV_6' ? null : scheduleId) || (division.code !== 'DIV_6' && view.schedules.length === 1 ? view.schedules[0].id : null);
     if (!selectedId) continue;
     const schedule = view.schedules.find((row) => row.id === selectedId);
     if (!schedule) continue; // A new engine must never apply before its start date.
     const agreement = view.agreements.find((row) => row.id === schedule.agreementId);
-    const original = (id) => [...library.schedules, ...library.agreements].find((row) => row.id === id).source;
+    const original = (id) => division.code === 'DIV_6' ? null : [...library.schedules, ...library.agreements].find((row) => row.id === id).source;
     const payee = { type: operatorId ? 'operator' : 'provider', id: operatorId || providerId };
     const reviewed = reviewedScheduleFor(division, payee, date, revisions);
     const revision = schedule.selectedRevision;

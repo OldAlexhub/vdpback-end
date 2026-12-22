@@ -20,6 +20,7 @@ export function hasStatementService(statement) {
 
 export function hasStatementData(statement) {
   if (typeof statement.hasStatementData === 'boolean') return statement.hasStatementData;
+  if (statement.returnedTickets && statement.weekly?.some(week => week.standby?.length)) return true;
   if (statement.activity?.serviceRecords > 0 || statement.summary?.completedTrips > 0
     || statement.calculation?.lines?.some(row => row.quantity > 0)
     || statement.calculation?.tui?.rows?.some(row => row.actualStartAt || row.actualEndAt)) return true;

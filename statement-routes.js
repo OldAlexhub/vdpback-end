@@ -12,6 +12,8 @@ import { statementReadiness, statementStream } from './domain/statement-readines
 import { registerProviderStatementRoutes } from './provider-statement-routes.js';
 import { contractHoursHistory } from './domain/contract-hours-amendments.js';
 import { combineTransitionStatements, transitionInCycle } from './domain/statement-transitions.js';
+import { weeklyCompassHours } from './domain/compass-weekly-hours.js';
+import { plusDays } from './domain/statement-inputs.js';
 import { activeStatementHours } from './domain/statement-hours-corrections.js';
 
 export function registerStatementRoutes(app, { requireStaff, database, divisionDirectory, warehouse, sourceSync, pivitRecollection, now }) {
@@ -54,10 +56,15 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const scheduleId = input.scheduleId || '';
     const terms = statementTerms(library, revisions, division, cycle, scheduleId, payeeType === 'provider' ? payee.id : null, payeeType === 'operator' ? payee.id : null);
     const corrections = division.code === 'DIV_13' ? context?.hoursCorrections || await database.getStatementHoursCorrections?.(division.id, cycle.id) : [];
+    const lynx = context?.lynx || (division.code === 'DIV_6' ? {
+      tickets: await database.getTickets(division.id, cycle.id),
+      standbyReviews: await database.getStandbyReviews?.(division.id, cycle.id) || [],
+    } : null);
     const data = await warehouse.statement(division.id, payeeType === 'provider' ? payee.id : null, { from: cycle.startDate, to: cycle.endDate }, history, terms, payeeType === 'operator' ? payee.id : null,
-      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null, activeStatementHours(corrections, division.id, cycle.id, payee));
+      payeeType === 'provider' ? contractHoursHistory(revisions, division.id, payee.id) : [], holidayCalculation, context?.prepared || null, activeStatementHours(corrections, division.id, cycle.id, payee),
+      lynx && { tickets:lynx.tickets, standbyReviews:lynx.standbyReviews });
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
-    if (data.sourceChecks?.orionContractHours === false) throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
+    if (data.sourceChecks?.orionContractHours === false && division.code !== 'DIV_6') throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     if (data.sourceChecks?.compassContractHours === false) throw new StatementError('Compass Provider Assignments or route history could not be verified. Please retry. The previous VDP is retained.', 503);
     const payeeTransition = division.code === 'DIV_13' ? statementPayeeTransition(directory, payee) : null;
     return { ...buildStatement({ division, cycle, data: { ...data, ...(payeeTransition ? { payeeTransition } : {}) }, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
@@ -87,7 +94,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
   async function generate(division, cycleId, actor = { id: 'statement-automation', displayName: 'Automatic VDP generation' }, force = false, selection = null, kind = 'source') {
     if (!(await cyclesFor(division, typeof cycleId === 'string' ? cycleId.slice(4, 8) : '')).some(row => row.id === cycleId)) throw new StatementError('Choose a completed cycle.');
     const key = runKey(division, cycleId), previous = runs.get(key);
-    const storedRecalculation = kind === 'holiday' || kind === 'hours';
+    const storedRecalculation = ['holiday','hours','tickets','standby'].includes(kind);
     if (previous?.running) {
       if (!force && !storedRecalculation) return previous;
       if (kind === 'holiday' && previous.kind === 'holiday' && previous.queued) return previous;
@@ -110,26 +117,38 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType);
         let context = null;
-        if (storedRecalculation) {
+        if (storedRecalculation || division.code === 'DIV_6') {
           run.phase = 'preparing';
-          context = await savedReads(async () => {
+          const prepare = async () => {
             const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
             const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
             await reconcileProviderHandovers(database, division, directory, now());
             const [library, revisions, holidayCalculation, hoursCorrections, adjustments] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId), database.getStatementAdjustments?.(division.id,cycleId)]);
-            return { cycle, history, prepared, directory, library, revisions, holidayCalculation, hoursCorrections, adjustments };
-          });
+            const lynx = division.code === 'DIV_6' ? {
+              tickets: await database.getTickets(division.id,cycleId),
+              standbyReviews: await database.getStandbyReviews(division.id,cycleId),
+              masterInputs: await prepared?.inputs?.(),
+            } : null;
+            return { cycle, history, prepared, directory, library, revisions, holidayCalculation, hoursCorrections, adjustments, lynx };
+          };
+          context = storedRecalculation ? await savedReads(prepare) : await prepare();
         }
         const directory = context?.directory || await warehouse.directory(division.id, history, history);
         if (!directory) throw new StatementError('The source division is unavailable.');
         const candidates = directoryPayees(directory, division).filter(row => {
           if (run.selection) return row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider');
+          if (context?.lynx?.masterInputs && !row.hasOperations) {
+            for (let date=context.cycle.startDate; date <= context.cycle.endDate; date=plusDays(date,7)) {
+              const master = weeklyCompassHours(context.lynx.masterInputs,division,row,date,plusDays(date,6),directory.operatorAliases,true);
+              if (master.days.some(day => day.routes.length)) return true;
+            }
+          }
           if (kind === 'holiday') return context.prepared ? context.prepared.servicePayeeKeys.includes(`${row.type}:${row.id}`) : row.hasOperations;
           return row.hasOperations;
         });
         const cycle = context?.cycle || (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
-        const payees = candidates.filter(row => row.type !== 'operator' || !candidates.some(other => other.type === 'provider'
+        const payees = candidates.filter(row => division.code !== 'DIV_13' || row.type !== 'operator' || !candidates.some(other => other.type === 'provider'
           && statementPayeeTransition(directory, row)?.providerId === other.id && transitionInCycle(statementPayeeTransition(directory, row), cycle)));
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);
@@ -212,6 +231,26 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     const run = await generate(division, cycleId, request.session.user, request.body.refresh === true, selection);
     response.status(202).json({ accepted: true, run: runStatus(run) });
   }));
+  const lynxCycle = async (division, cycleId) => {
+    const cycle = division.code === 'DIV_6' && typeof cycleId === 'string' &&
+      (await cyclesFor(division,cycleId.slice(4,8))).find(row => row.id === cycleId);
+    if (!cycle) throw new StatementError('Choose a completed Division 6 cycle.');
+    return cycle;
+  };
+  const ticketSummary = upload => ({ id:upload?.id || null, weeks:upload?.weeks.map(({week,rows}) => ({
+    week, count:rows.length, cashCents:rows.reduce((sum,row) => sum + row.cash,0),
+  })) || [] });
+  app.get(base + '/statement-tickets', requireStaff, handle(async (request,response,division) => {
+    const cycle = await lynxCycle(division,request.query.cycleId);
+    response.json(ticketSummary(await database.getTickets(division.id,cycle.id)));
+  }));
+  app.post(base + '/statement-tickets', requireStaff, handle(async (request,response,division) => {
+    if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit tickets from the staff portal.',403);
+    const cycle = await lynxCycle(division,request.body?.cycleId);
+    const saved = await database.saveTickets(division,cycle,request.body,request.session.user,now());
+    const run = await generate(division,cycle.id,request.session.user,false,null,'tickets');
+    response.status(202).json({ ...ticketSummary(saved), run:runStatus(run) });
+  }));
   app.get(base + '/statement-holidays', requireStaff, handle(async (request, response, division) => {
     const cycleId = request.query.cycleId;
     if (division.code !== 'DIV_13' || typeof cycleId !== 'string' || !(await cyclesFor(division, cycleId.slice(4, 8))).some(row => row.id === cycleId)) throw new StatementError('Choose a completed Division 13 pay cycle.');
@@ -230,6 +269,14 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (division.code !== 'DIV_13') throw new StatementError('Statement adjustments are unavailable for this division.',404);
     if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit adjustments from the staff portal.',403);
     response.status(201).json(await database.postStatementAdjustment(division.id,request.body,request.session.user,now()));
+  }));
+  app.post(base + '/statement-standby', requireStaff, handle(async (request,response,division) => {
+    if (division.code !== 'DIV_6' || !request.is('application/json') || untrustedCrossSite(request) ||
+        typeof request.body?.statementId !== 'string') throw new StatementError('Use a current Division 6 draft.',403);
+    const review = await database.saveStandby(division.id,request.body,request.session.user,now());
+    const draft = await database.getStatement(division.id,review.statementId);
+    const run = await generate(division,review.cycleId,request.session.user,false,savedSelection(draft),'standby');
+    response.status(202).json({ run:runStatus(run) });
   }));
   app.post(base + '/statement-hours-corrections', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json') || untrustedCrossSite(request)) throw new StatementError('Submit the hours correction from the staff portal.', 403);

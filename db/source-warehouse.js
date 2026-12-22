@@ -138,7 +138,7 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
     async loadContractRoutes(divisionId, refresh = false) {
       const load = async () => {
         const division = objectId(divisionId);
-        const divisions = await read('divisions', { _id: division }, fields('type timezone'), 1);
+        const divisions = await read('divisions', { _id: division }, fields('code type timezone'), 1);
         if (!divisions.length) return null;
         const revisions = divisions[0].type === 'uber' ? [] : await read('masterruncutrevisions', { division, ownershipVersion: 1 },
           fields(`sequence recordedAt ${nested('assignments', 'assignmentId route routeType routeActive providerId operatorId daysOfWeek startTime endTime status weekdayTimes.day weekdayTimes.startTime weekdayTimes.endTime')} ${nested('assignments.weekdayOverrides', 'day fields providerId operatorId startTime endTime status')}`), 1, { sequence: -1 });

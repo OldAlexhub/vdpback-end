@@ -1,0 +1,166 @@
+{
+  "divisionId": "6abd322f05785b75b1794309",
+  "schedules": [
+    {
+      "providerId": "6abd955fe4d20a843ea9f033",
+      "name": "A2B Complete, LLC",
+      "documentId": "div6-fixed",
+      "effectiveFrom": "2023-12-27",
+      "file": "A2BComplete_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "d91df531007cc8494e6d84f304a2fc312d2515ce2ee72c9d3e4b899330e244e2"
+    },
+    {
+      "providerId": "6abd9566e4d20a843ea9f059",
+      "name": "Accedo Transit, LLC",
+      "documentId": "div6-fixed",
+      "effectiveFrom": "2023-12-27",
+      "file": "AccedoTransit_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "c14d9e4ed151bc3c42ac24124bce7990f328da85d2ca4ebe27fdcb9fd1d1b061"
+    },
+    {
+      "providerId": "6abd955fe4d20a843ea9f030",
+      "name": "Almonte Logistics LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-03-20",
+      "file": "AlmonteLogisticsLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "a2512c8e74102df4944994d1cc3d2d679d83bfdedccd798f655d35fe8fb77515"
+    },
+    {
+      "providerId": "6abd9561e4d20a843ea9f03d",
+      "name": "Berkane Transit LLC",
+      "documentId": "div6-sbp",
+      "effectiveFrom": "2024-10-26",
+      "file": "BerkaneTransitLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "a140d4624e23b025b7adbd0dc1f3b22fe8714b37077627cfad1e612cfc94ed40"
+    },
+    {
+      "providerId": "6abd9562e4d20a843ea9f043",
+      "name": "Bookman Enterprise LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-06-18",
+      "file": "BookmanEnterpriseLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "29789296c12df754b00a34866c9056362df68dbc661f38a84c7d71879f74db63"
+    },
+    {
+      "providerId": "6abd9562e4d20a843ea9f041",
+      "name": "Brookz321Logistics, LLC",
+      "documentId": "div6-fixed",
+      "effectiveFrom": "2023-07-07",
+      "file": "Brookz321Logistics_LLC_ServiceAgreement-ScheduleA.jpg",
+      "sha256": "f2c515992a52135ad6521b4c5f5cd31251f0483bbc9011c5e96e68c3bcbac144"
+    },
+    {
+      "providerId": "6abd9562e4d20a843ea9f045",
+      "name": "Drive407, LLC",
+      "documentId": "div6-fixed",
+      "effectiveFrom": "2023-12-27",
+      "file": "Drive407_LLC_ServiceAgreement-ScheduleA.jpg",
+      "sha256": "f7163734aba85c09053d4e3190f1b1f8f869a25ebb31869c158ff370af5ffce8"
+    },
+    {
+      "providerId": "6abd9560e4d20a843ea9f037",
+      "name": "Dynasty Transport Group LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-05-28",
+      "file": "DynastyTransportGroupLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "96257835a1cf37ea72654d591d136e617b7b87a8c2bdea41359df551e980b7d1"
+    },
+    {
+      "providerId": "6abd9560e4d20a843ea9f035",
+      "name": "Golden Derli Transport",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-03-10",
+      "file": "GoldenDerliTransport_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "81688eccfb1c01a66a5eac14ca2d91910721b4f84b54c97728e9cebd80dd0e46"
+    },
+    {
+      "providerId": "6abd9564e4d20a843ea9f04e",
+      "name": "HLTransit LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-08-31",
+      "file": "HLTransitLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "7654e540dd405a01b6df964020e1495f6eb7a90b64c07d9db2b5f6b52eb61c50"
+    },
+    {
+      "providerId": "6abd9563e4d20a843ea9f04a",
+      "name": "Inman's Arbor Care, LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2025-04-29",
+      "file": "Inman'sArborCare_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "ae23fe3986a07edf08e5039e28a833203ea39b0b86d25c2fa926e86ecd7cc8ac"
+    },
+    {
+      "providerId": "6abd9561e4d20a843ea9f03b",
+      "name": "JBMT Logistics, LLC",
+      "rateReview": "Partner Rates lists $2.00. The signed Schedule A specifies conditional $1.25 fuel.",
+      "documentId": "div6-sbp",
+      "effectiveFrom": "2023-11-08",
+      "file": "JBMTLogistics_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "812082323f8a211d677bf3ad73a89e03da33fe90f3d7b70ac08db3ba127418f2"
+    },
+    {
+      "providerId": "6abd9564e4d20a843ea9f04c",
+      "name": "JJ&S Elite Logistics LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-06-28",
+      "file": "JJ&SEliteLogisticsLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "37161aa2f7b94fd3f53998bf7c1caa042f2203ab8faa64b3b280a80455e6884f"
+    },
+    {
+      "providerId": "6abd9565e4d20a843ea9f055",
+      "name": "Los Gochos, LLC",
+      "documentId": "div6-sbp",
+      "effectiveFrom": "2024-03-29",
+      "file": "LosGochos_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "9c7e5bbb8af24a2359140b0d64bb9838c5fdf7b1a5338ef1be008674967b5f84"
+    },
+    {
+      "providerId": "be5460c30bf625f49f99d285",
+      "name": "MASHTENTRANSPORT LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-11-09",
+      "file": "MASHTENTRANSPORTLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "bcd4f2c59c06e3b7ffab5a0e800e5556428f9b5d3ee0f73065f17af492e80824"
+    },
+    {
+      "providerId": "4f4cfa9b40cfec20771d5baa",
+      "name": "Mya's Transportation & Logistics, LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-12-01",
+      "file": "Mya'sTransportation&Logistics_LLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "5ee712646b459e0e6497da765ce6e86b2d6a160ebe9030a46802d6c2451cc5d7"
+    },
+    {
+      "providerId": "6abd9565e4d20a843ea9f053",
+      "name": "Palacios Almeida Transport LLC",
+      "documentId": "div6-sbp",
+      "effectiveFrom": "2024-08-27",
+      "file": "PalaciosAlmeidaTransportLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "50a6da5a88fc2bebc1693c11e8aac4beda727cb1f1b2397c87af5128db9c8834"
+    },
+    {
+      "providerId": "6ae628576e2e439e177e32d3",
+      "name": "Reynoso Properties LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-10-09",
+      "file": "ReynosoPropertiesLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "aba6156e9604b9c908c72cbd540c5727b3d04f7126e1f3f5d716baa81ea0e325"
+    },
+    {
+      "providerId": "6abd9565e4d20a843ea9f051",
+      "name": "Wally Services Enterprise LLC.",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-09-01",
+      "file": "WallyServicesEnterpriseLLC._ServiceAgreement-ScheduleA.pdf",
+      "sha256": "c105e49a9e5216f42323f1c56a61c4be4eef344c933a1b28441c23d87368f8d6"
+    },
+    {
+      "providerId": "6abd9566e4d20a843ea9f05b",
+      "name": "Wright Group Holding LLC",
+      "documentId": "div6-standby",
+      "effectiveFrom": "2026-03-03",
+      "file": "WrightGroupHoldingLLC_ServiceAgreement-ScheduleA.pdf",
+      "sha256": "695bd9d93c962bd44e910237e6f846f895cd778a7398a60d49475cbb25f5238d"
+    }
+  ]
+}

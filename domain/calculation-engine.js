@@ -1,3 +1,4 @@
+import { withLynxSchedules } from './division6.js';
 import { readFile } from 'node:fs/promises';
 import { effectiveRateAmendment } from './contract-hours-amendments.js';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +26,7 @@ export function retainReviewedUberStandards(library) {
     }
     return schedule;
   });
-  return changed ? { ...library, schedules } : library;
+  return withLynxSchedules(changed ? { ...library, schedules } : library);
 }
 export function initialCalculationLibrary() { return retainReviewedUberStandards(structuredClone(catalog)); }
 
@@ -67,9 +68,10 @@ export function calculationEngineView(library, division, { revisions = [], on = 
       latestRevisionId: stream.at(-1)?.id || null };
   };
   const schedules = library.schedules.filter((schedule) => schedule.divisionCodes.includes(division.code)).map((item) => withRevision(item, 'schedules')).filter(Boolean);
-  const agreements = library.agreements.filter((item) => !item.divisionCodes || item.divisionCodes.includes(division.code)).map((item) => withRevision(item, 'agreements')).filter(Boolean);
+  const agreements = library.agreements.filter(item => (division.code !== 'DIV_6' || item.tuiMode === 'non_tui' ||
+    schedules.some(s => s.tuiMode === 'tui')) && (!item.divisionCodes || item.divisionCodes.includes(division.code))).map((item) => withRevision(item, 'agreements')).filter(Boolean);
   const base = `/api/staff/divisions/${encodeURIComponent(division.id)}/calculation-engine/documents/`;
-  const document = (source, id) => source ? { filename: source.filename, pages: source.pages, startPage: source.startPage, url: base + encodeURIComponent(id) } : null;
+  const document = (source, id) => source && division.code !== 'DIV_6' ? { filename: source.filename, pages: source.pages, startPage: source.startPage, url: base + encodeURIComponent(id) } : null;
   return {
     divisionId: division.id,
     fuelBenchmarks: FUEL_BENCHMARKS.map(({ id, label }) => ({ id, label })),
@@ -98,6 +100,7 @@ export function calculationEngineView(library, division, { revisions = [], on = 
 export async function readCalculationDocument(library, division, documentId) {
   const view = calculationEngineView(library, division);
   if (![...view.schedules, ...view.agreements].some((item) => item.id === documentId)) return null;
+  if (division.code === 'DIV_6') return null;
   const stored = [...library.schedules, ...library.agreements].find((item) => item.id === documentId);
   const bundled = [...catalog.schedules, ...catalog.agreements].find((item) => item.id === documentId);
   if (!stored.source) return null;

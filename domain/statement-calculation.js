@@ -4,6 +4,8 @@ import { buildTuiRows, dailyRunCutAttendance, summarizeTui, tuiAttainment } from
 
 import { engineFields } from './engine-rules.js';
 import { tuiActive } from './tui-settings.js';
+import { applyStandby, lynxStandby } from './lynx-standby.js';
+import { ticketDeductions } from './returned-tickets.js';
 import { calculateFuel } from './fuel-calculation.js';
 import { payeeOwnsFact } from './payees.js';
 import { calculateLeases } from './lease-calculation.js';
@@ -61,7 +63,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const providerId = data.provider.id, uber = snapshot.division.type === 'uber';
   const payee = data.payee || { type: 'provider', id: providerId };
   const useCompassHours = !uber && snapshot.division.code === 'DIV_13';
-  const useOrionHours = !uber && payee.type === 'provider' && !useCompassHours;
+  const lynxTrip = snapshot.division.code === 'DIV_6' && terms.length > 0 && terms.every(t => t.schedule.id.startsWith('div6-'));
+  const useOrionHours = !lynxTrip && !uber && payee.type === 'provider' && !useCompassHours;
   const useSourceHours = useCompassHours || useOrionHours;
   const weeklyTargets = useSourceHours ? data.weekly.map(week => {
     const amendment = payee.type === 'provider' ? effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from) : null;
@@ -134,8 +137,11 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     const tui = summarizeTui(tuiRows.filter((row) => row.date >= week.from && row.date <= week.to));
     const weekTerms = terms.filter((segment) => segment.from <= week.to && segment.through >= week.from);
     const weekTui = facts.some(row => row.date >= week.from && row.date <= week.to) && weekTerms.some((segment) => tuiActive(segment.schedule));
-    const standby = useCompassHours ? standbyAssignments(snapshot, payee, facts, week) : [];
-    if (standby.length) gap('standby_guarantee', 'Standby compensation requires verification.',
+    const standby = useCompassHours ? standbyAssignments(snapshot, payee, facts, week)
+      : snapshot.division.code === 'DIV_6' ? lynxStandby(snapshot,inputs,payee,facts,week,weekTerms,gap) : [];
+    if (lynxTrip && standby.length && weekTerms.some(term => term.agreement?.scope !== payee.type || term.agreement.revisionId === 'original') && !gaps.has('contract_assignment'))
+      gap('contract_assignment','Standby requires dated service agreement terms.','Complete the recipient’s service agreement in Profile setup.');
+    if (useCompassHours && standby.length) gap('standby_guarantee', 'Standby compensation requires verification.',
       'Confirm scheduled availability, the division guarantee and any qualifying work accepted after the commitment.', standby.length,
       standby.map(row => record({ ...week, operatorId: row.operatorId }, { field: 'Standby guarantee',
         reason: row.hours === null ? 'Dated standby service hours are unavailable.'
@@ -298,6 +304,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (distanceTui && !standbyReview && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
     if (earnedIncentiveCents === null) for (const trip of tripDetails.slice(factTripStart)) { trip.incentiveCents = null; trip.tier = null; }
     lines.push({ date: fact.date, operatorId: fact.operatorId, scheduleId: schedule.id, revisionId: schedule.revisionId,
+      ...(lynxTrip && standbyReview ? { actualStartAt:fact.attendance?.actualStartAt || null } : {}),
       ...(schedule.rateAmendmentId ? { rateAmendmentId: schedule.rateAmendmentId } : {}),
       quantity, unit: unitLabel, rateCents: rate, amountCents, mileageCents, missingMiles,
       earnedIncentiveCents, attainedTier: attainedTier?.minPercent ?? null,
@@ -324,11 +331,20 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   if (earnings?.totals.some((row) => row.provisional)) gap('uber_earnings_provisional', 'Some reported Uber earnings come from provisional batches.', 'Refresh after the source reports are complete. These earnings remain reference amounts outside the subtotal.');
   if (earnings?.totals.some((row) => row.currency === 'Unreported')) gap('uber_currency', 'Uber earnings reports do not identify a currency.', 'Confirm the report currency. These amounts are shown separately and excluded from USD totals.');
   if (earnings?.unresolved) gap('uber_earnings_identity', 'Some Uber earnings have conflicting or incomplete transaction evidence.', 'Resolve excluded source earnings records.', earnings.unresolved);
-  const estimatedCoreCents = facts.length ? sumKnown(lines, 'amountCents') : 0;
+  if (snapshot.division.code === 'DIV_6') applyStandby(weekly,lines);
+  const estimatedCoreCents = facts.length || lines.length ? sumKnown(lines, 'amountCents') : 0;
   const fuel = calculateFuel({ facts, terms, prices: fuelPrices, adjustments: data.adjustments, financialAvailable: data.financial.status === 'available', gap });
   const earnedIncentiveCents = sumKnown(lines, 'earnedIncentiveCents');
   if (earnedIncentiveCents === null && lines.some(line => Number.isSafeInteger(line.earnedIncentiveCents))) gap('amount_overflow', 'The incentive total exceeds supported monetary precision.', 'Review the reported quantities and dated tier rates.');
-  const knownSubtotalCents = estimatedCoreCents !== null && Number.isSafeInteger(data.totals.creditsCents) && Number.isSafeInteger(data.totals.deductionsCents) ? estimatedCoreCents + (earnedIncentiveCents || 0) + (fuel.amountCents || 0) + data.totals.creditsCents - data.totals.deductionsCents - (lease.amountCents || 0) : null;
+  const returnedTickets = snapshot.division.code === 'DIV_6'
+    ? ticketDeductions(inputs?.lynx?.tickets, snapshot, { ...payee, name: payee.name || data.provider.name }, facts, gap) : null;
+  if (returnedTickets?.totals.cash && data.adjustments?.some(row => row.treatment === 'deduction' &&
+      /\b(cash|fares?|ticket collection)\b/i.test([row.type,row.description].join(' ')))) {
+    returnedTickets.overlap = true;
+    gap('returned_tickets_overlap','A reported deduction may already include collected fares.',
+      'Reconcile the existing deduction before applying the ticket amount.');
+  }
+  const knownSubtotalCents = estimatedCoreCents !== null && Number.isSafeInteger(data.totals.creditsCents) && Number.isSafeInteger(data.totals.deductionsCents) ? estimatedCoreCents + (earnedIncentiveCents || 0) + (fuel.amountCents || 0) + data.totals.creditsCents - data.totals.deductionsCents - (lease.amountCents || 0) - (returnedTickets?.overlap ? 0 : returnedTickets?.totals.cash || 0) : null;
   const summarize = (selected) => ({ estimatedCoreCents: sumKnown(selected, 'amountCents'), earnedIncentiveCents: sumKnown(selected, 'earnedIncentiveCents'),
     incentiveComplete: selected.length > 0 && selected.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
     maximumTopUpCents: sumKnown(selected, 'maximumTopUpCents'), missingMiles: selected.reduce((sum, row) => sum + row.missingMiles, 0) });
@@ -342,12 +358,12 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   });
   const grouped = new Map();
   for (const line of lines) {
-    const key = [line.date, line.operatorId, line.scheduleId, line.revisionId, line.unit, line.rateCents].join(':');
+    const key = [line.date, line.operatorId, line.scheduleId, line.revisionId, line.unit, line.rateCents, lynxTrip ? line.basis : ''].join(':');
     const current = grouped.get(key);
     if (!current) grouped.set(key, { ...line });
-    else { current.quantity += line.quantity; current.amountCents += line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
+    else { current.quantity += line.quantity; current.amountCents = current.amountCents === null || line.amountCents === null ? null : current.amountCents + line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
-  const result = { ...data, ...(includeAdditionalService && inputs?.holidayCalculation ? { holidayCalculation: inputs.holidayCalculation } : {}), activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
+  const result = { ...data, ...(returnedTickets ? { returnedTickets } : {}), ...(includeAdditionalService && inputs?.holidayCalculation ? { holidayCalculation: inputs.holidayCalculation } : {}), activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
     ...(useSourceHours ? { sourceChecks: useCompassHours ? { compassContractHours: !!inputs?.master && Array.isArray(inputs.revisions)
       && (payee.type !== 'provider' || !!inputs.master.providerHours && !weeklyTargets.some(row => row.providerHoursUnavailable)) }
       : { orionContractHours: weeklyTargets.every(row => row.source === 'contract_amendment' || (inputs?.orionCommitments?.available === true && !row.checkIncomplete)) } } : {}),

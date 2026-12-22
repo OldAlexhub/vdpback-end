@@ -1,3 +1,5 @@
+import { reviewStandby, standbyCurrent } from '../domain/lynx-standby.js';
+import { latestTickets, currentTickets, ticketRevision } from '../domain/returned-tickets.js';
 import { checkAdjustmentHistory, manualLines, postAdjustment } from '../domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -44,8 +46,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
     sourceSyncStore: storage.sourceSyncStore,
     ...invoiceStore(read, updateData),
     ...accountStore(() => read(['users']), mutator => updateData(mutator, ['users', 'accountEvents'])),
-    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scope, options),
-      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections'], scope),
+    ...statementWorkflow((scope, options) => read(['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationRevisions', 'returnedTickets', 'standbyReviews', 'statementHolidayCalculations', 'statementHoursCorrections'], scope, options),
+      (mutator, scope) => updateData(mutator, ['statements', 'statementHeads', 'statementReviews', 'statementReviewInvalidations', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementQuestions', 'calculationLibrary', 'calculationRevisions', 'returnedTickets', 'standbyReviews', 'statementHolidayCalculations', 'statementHoursCorrections'], scope),
       () => read(['statementReleases', 'statementRecalls', 'statementApprovals']), { enabledDivisionCodes }),
     async getSettings() { const data = await read(['settings']); return structuredClone(data.settings || null); },
     async initializeSettings(introVideo) {
@@ -125,6 +127,48 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
     async getStatement(divisionId, statementId) {
       const data = await read(['statements'], { ids: [statementId] });
       return structuredClone((data.statements || []).find((row) => row.id === statementId && row.division.id === divisionId) || null);
+    },
+    async readOrlandoFuel(from,to) {
+      const rows = (await read(['orlandoFuel'])).orlandoFuel || [];
+      return rows.filter(r => r.date >= from && r.date <= to).sort((a,b) => a.date.localeCompare(b.date));
+    },
+    async recordOrlandoFuel(observations) {
+      await updateData(current => {
+        const rows = new Map((current.orlandoFuel || []).map(row => [row.date,row]));
+        let changed = false;
+        for (const row of observations) {
+          const old = rows.get(row.date);
+          if (old && (old.published < row.published || old.published === row.published && old.price === row.price)) continue;
+          rows.set(row.date,{ ...row, id:row.date });
+          changed = true;
+        }
+        return changed ? { ...current, orlandoFuel:[...rows.values()] } : current;
+      },['orlandoFuel']);
+    },
+    async getStandbyReviews(divisionId,cycleId) {
+      return ((await read(['standbyReviews'])).standbyReviews || []).filter(r => r.divisionId === divisionId && r.cycleId === cycleId);
+    },
+    async saveStandby(divisionId,input,actor,now) {
+      let saved;
+      await updateData(current => {
+        assertNotFinalized(current,current.statements?.find(row => row.id === input.statementId));
+        saved = reviewStandby(current,divisionId,input,actor,now);
+        return { ...current, standbyReviews:[...(current.standbyReviews || []),saved] };
+      },['statements','statementHeads','statementReleases','statementRecalls','statementApprovals','standbyReviews'], { ids:[input.statementId] });
+      return saved;
+    },
+    async getTickets(divisionId, cycleId) {
+      return latestTickets((await read(['returnedTickets'])).returnedTickets, divisionId, cycleId);
+    },
+    async saveTickets(division, cycle, input, actor, now) {
+      let saved;
+      await updateData(current => {
+        const rows = current.returnedTickets || [];
+        const previous = latestTickets(rows, division.id, cycle.id);
+        saved = ticketRevision(previous, division, cycle, input, actor, now);
+        return saved === previous ? current : { ...current, returnedTickets: [...rows, saved] };
+      }, ['returnedTickets']);
+      return saved;
     },
     async getStatementHolidays(divisionId, cycleId) {
       const data = await read(['statementHolidayCalculations']);
@@ -226,6 +270,8 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
         checkAdjustmentHistory(statement, current.statementAdjustments);
         if (!contractHoursAreCurrent(statement, current.calculationRevisions || [])) throw new StatementError('Schedule A rates, route windows or contracted hours changed. Refresh the VDP before saving.', 409);
         if (!statementHoursAreCurrent(statement, current.statementHoursCorrections)) throw new StatementError('The draft’s hours correction changed. Refresh the VDP before saving.', 409);
+        if (!standbyCurrent(statement,current.standbyReviews)) throw new StatementError('Standby eligibility changed. Recalculate this VDP.',409);
+        if (!currentTickets(statement, current.returnedTickets)) throw new StatementError('Returned tickets changed. Recalculate this draft.',409);
         if (!holidaysAreCurrent(statement, current.statementHolidayCalculations)) throw new StatementError('Holiday dates changed. Recalculate the VDP before saving.', 409);
         const statements = current.statements || [];
         const stream = statements.filter((row) => row.division.id === statement.division.id && (row.payee?.type || 'provider') === (statement.payee?.type || 'provider') && (row.payee?.id || row.provider.id) === (statement.payee?.id || statement.provider.id) && row.cycle.id === statement.cycle.id);
@@ -258,7 +304,7 @@ export function createProjectDatabase(storage, { enabledDivisionCodes = null } =
             ...(evidence.length ? [{ id: key, records: evidence }] : [])] } : {}),
           ...(invalidations.length ? { statementReviewInvalidations: [...(current.statementReviewInvalidations || []), ...invalidations] } : {}),
           statementHeads: [...heads.filter(row => row.stream !== key && !removed.has(row.statementId)), { stream: key, statementId: saved.id }] };
-      }, ['statements', 'statementHeads', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'statementHolidayCalculations', 'statementHoursCorrections', 'statementAdjustments'], scopes.length === 1 ? scopes[0] : { any: scopes });
+      }, ['statements', 'statementHeads', 'statementReleases', 'statementRecalls', 'statementApprovals', 'statementReviews', 'statementReviewInvalidations', 'statementTollEvidence', 'calculationRevisions', 'returnedTickets', 'standbyReviews', 'statementHolidayCalculations', 'statementHoursCorrections', 'statementAdjustments'], scopes.length === 1 ? scopes[0] : { any: scopes });
       return structuredClone(saved);
     },
     async getCalculationRevisions() {

@@ -1,3 +1,4 @@
+import { lynxScheduleRevisions } from './division6.js';
 import { randomUUID } from 'node:crypto';
 import reviewed from './reviewed-div13-core.json' with { type: 'json' };
 import agreements from './reviewed-div13-agreements.json' with { type: 'json' };
@@ -9,6 +10,7 @@ import { reviewedScheduleRecipient } from './division13-contract-hours.js';
 // appends structured copies of already reviewed profile terms. It cannot relax
 // the ordinary API's date protections or mutate an existing revision/statement.
 export function reviewedCoreAdditions(library, revisions, division, now = new Date()) {
+  if (division.code === 'DIV_6') return lynxScheduleRevisions(library, revisions, division, now);
   if (division.code !== 'DIV_13' || now < new Date('2026-12-04T05:00:00Z')) return [];
   const additions = [];
   const schedule = library.schedules.find(row => row.id === 'div13-provider');

@@ -4,11 +4,19 @@ import { applyClauses, clauseBlocks, layoutClause } from './formClauses.js';
 import tuiAgreement from './forms/v1/service-tui-2027.json' with { type: 'json' };
 import schedule from './forms/v1/div13-provider.json' with { type: 'json' };
 
+import master from './forms/v1/div6-master.json' with { type: 'json' };
+import fixed from './forms/v1/div6-fixed.json' with { type: 'json' };
+import sbp from './forms/v1/div6-sbp.json' with { type: 'json' };
+import standby from './forms/v1/div6-standby.json' with { type: 'json' };
+
 // Forms contain literal language, typography, field definitions and dated table
 // cells. Keep old editions registered when publishing a new edition.
 export const fingerprint = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const current = [tuiAgreement, schedule];
-const editions = new Map(current.map(form => [fingerprint(form), form]));
+const lynx = [master, fixed, sbp, standby];
+export const lynxTemplate = row => lynx.some(({ meta }) => row.family === meta.family &&
+  row.financeId === meta.financeId && row.branch === meta.branch && row.tuiMode === 'non_tui');
+const editions = new Map([...current, ...lynx].map(form => [fingerprint(form), form]));
 
 export const division13Template = row => current.some(({meta}) =>
   meta.family === row.family && meta.financeId === row.financeId && meta.branch === row.branch && row.tuiMode === 'tui');
@@ -61,23 +69,23 @@ export function reviseWording(row, changes) {
     : {baseFormHash:undefined,textEdits:undefined,formHash:baseFormHash};
 }
 
-export function digitalTemplates(existing) {
+export function digitalTemplates(existing, code = 'DIV_13') {
   const added = [];
-  for (const form of current) {
+  for (const form of code === 'DIV_6' ? lynx : current) {
     const { meta } = form;
     const family = existing.filter(row => row.family === meta.family);
-    const previous = family.filter(row => !row.divisionCodes?.length || row.divisionCodes.includes('DIV_13'))
+    const previous = family.filter(row => !row.divisionCodes?.length || row.divisionCodes.includes(code))
       .sort((a,b) => b.version - a.version)[0];
     if (previous?.formHash) {
       digitalPages(previous);
       continue;
     }
     // Only carry reviewed field positions across identical source editions.
-    if (previous && (previous.sha256 !== meta.sha256 || !division13Template(previous)))
+    if (code === 'DIV_13' && previous && (previous.sha256 !== meta.sha256 || !division13Template(previous)))
       throw new RevisionError('Review the existing agreement before converting its fields.', 409);
-    added.push({ ...structuredClone(meta), divisionCodes: ['DIV_13'], id: randomUUID(),
+    added.push({ ...structuredClone(meta), divisionCodes: [code], id: randomUUID(),
       formHash: fingerprint(form), version: 1 + Math.max(0, ...family.map(row => row.version)),
-      ...(previous && { fields: structuredClone(previous.fields), status: previous.status,
+      ...(previous && code === 'DIV_13' && { fields: structuredClone(previous.fields), status: previous.status,
         warnings: previous.warnings || [], previousTemplateId: previous.id }) });
   }
   return added;

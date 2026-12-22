@@ -41,7 +41,7 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
       const existing = await database.getContractingState(); const added = await bundledTemplates(div,existing.templates);
       if (added.length) await database.updateContracting((state) => {
         // Recheck for concurrent reviews and seeding inside the project transaction.
-        if (div.code === 'DIV_13') state.templates.push(...digitalTemplates(state.templates));
+        if (['DIV_13','DIV_6'].includes(div.code)) state.templates.push(...digitalTemplates(state.templates, div.code));
         else state.templates.push(...added.filter((row) => !state.templates.some((old) => old.family === row.family)));
       });
     })().finally(()=>pending.delete(div.code)));

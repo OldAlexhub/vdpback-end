@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
 import { buildPdf, contractTerms } from './signedPdf.js';
-import { digitalPages, digitalTemplates, division13Template, fingerprint, reviseWording } from './digitalForms.js';
+import { digitalPages, digitalTemplates, division13Template, lynxTemplate, fingerprint, reviseWording } from './digitalForms.js';
 import { formFields, renderForm, validateImage } from './formLayout.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
 import { createCalculationRevision, RevisionError, validateTermsDate } from '../domain/calculation-revisions.js';
@@ -18,6 +18,7 @@ const text = (value, label, max = 160, required = true) => { if (typeof value !=
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 export const availableTemplate = (row, division) =>
   (!row.divisionCodes?.length || row.divisionCodes.includes(division.code)) &&
+  (division.code !== 'DIV_6' || (row.formHash && lynxTemplate(row))) &&
   (division.code !== 'DIV_13' || !row.family.startsWith('bundled-') || (row.formHash && division13Template(row)));
 export const templateView = ({ file, text: ignoredText, textEdits, publication, ...row }) => row;
 export const latestTemplates = (rows, division = null) => {
@@ -27,7 +28,7 @@ export const latestTemplates = (rows, division = null) => {
 export const scope = (payee) => ({ providerId: payee.type === 'provider' ? payee.id : null, operatorId: payee.type === 'operator' ? payee.id : null });
 
 export async function bundledTemplates(division, existing) {
-  if (division.code === 'DIV_13') return digitalTemplates(existing);
+  if (['DIV_13','DIV_6'].includes(division.code)) return digitalTemplates(existing, division.code);
   const rows = [...catalog.agreements.map((row) => ({ ...row, branch: 'serviceagreement' })), ...catalog.schedules.filter((row) => row.divisionCodes.includes(division.code)).map((row) => ({ ...row, branch: 'schedulea' }))];
   const added = [];
   for (const row of rows) {
@@ -145,6 +146,15 @@ export function createContract(state, division, payee, input, actor, now, introV
     if (template.branch === 'schedulea' && selected.amounts !== undefined) {
       if (!Array.isArray(selected.amounts) || selected.amounts.length !== doc.finance.terms.rates.length) fail('Fill the rates for this Schedule A style.');
       doc.finance.terms.rates.forEach((rate,i) => { rate.amount = selected.amounts[i]; });
+    }
+    if (division.code === 'DIV_6' && template.branch === 'schedulea') {
+      const terms = doc.finance.terms;
+      const fixed = template.financeId === 'div6-fixed';
+      if (terms.rates.length !== 2 || Number(terms.rates.find(row => row.role === 'core')?.amount) !== 22 ||
+          Number(terms.rates.find(row => row.role === 'fuel')?.amount) !== (fixed ? 2 : 1.25) ||
+          (fixed ? terms.fuel?.mode !== 'fixed' : terms.fuel?.mode !== 'trip' || Number(terms.fuel.threshold) !== 3.25 || terms.fuel.comparison !== 'gte')) {
+        fail('The entered rates or fuel rule differ from the selected LYNX signing form.');
+      }
     }
     const answers = { ...(selected.values || {}) };
     const structuredCore = template.branch === 'schedulea' && (contractRoutes?.applicable || selected.terms?.contractCore);
