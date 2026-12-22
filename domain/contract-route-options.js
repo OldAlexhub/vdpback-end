@@ -16,7 +16,9 @@ export function buildContractRouteOptions(raw) {
   try { if (timezone) new Intl.DateTimeFormat('en-US', { timeZone: timezone }); } catch { timezone = ''; }
   const result = { applicable: division.type !== 'uber' && division.code !== 'DIV_6', timezone, revisionId: id(revision) || null,
     recordedAt: revision?.recordedAt || null, routes: [] };
-  if (!result.applicable) return result;
+  // LYNX needs the open route count even though its per-trip signing forms
+  // do not require a contracted-hours selection.
+  if (division.type === 'uber') return { ...result, revisionId: null };
   const grouped = new Map();
   for (const assignment of revision?.assignments || []) {
     if (assignment.routeActive === false || assignment.routeType === 'standby' || assignment.status === 'off'
@@ -45,7 +47,7 @@ export function buildContractRouteOptions(raw) {
 
 // One route may have several selectable schedules across its open weekdays.
 export function openContractRouteCount(options) {
-  if (!options?.applicable || !options.revisionId || !options.timezone || !Array.isArray(options.routes)) return null;
+  if (!options?.revisionId || !options.timezone || !Array.isArray(options.routes)) return null;
   return new Set(options.routes.filter(row => row.weeklyMinutes > 0).map(row => row.route)).size;
 }
 

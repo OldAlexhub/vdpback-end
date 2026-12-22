@@ -23,6 +23,16 @@ test('reported hours and incomplete actual clocks count as service, planned targ
   }
 });
 
+test('typed Division 6 drafts need service or assigned standby and retain historical untyped entries', async () => {
+  const make = (id,service=0) => ({...draft(id,service,'DIV_6'),payee:{id,type:'provider',name:id},returnedTickets:{id:null}});
+  const assigned = {...make('standby'),weekly:[{from:'2026-11-16',standby:[{key:'shift',reviewId:null}]}]};
+  const records = [make('inactive'),make('operating',1),assigned,draft('untyped',0,'DIV_6')];
+  for (const statements of [records,records.map(s=>JSON.parse(statementRecordMetadata(s).summaryJson))]) {
+    const database = createProjectDatabase({mode:'fixture',read:async()=>({statements})});
+    assert.deepEqual((await database.statementQueue(division.id,cycle.id)).map(r=>r.id).sort(),['operating','standby','untyped']);
+  }
+});
+
 test('Division 13 hides financial-only provider and operator drafts, but preserves releases and other divisions', async () => {
   const empty = draft('idle'), reviewed = draft('reviewed'), working = draft('working', 1);
   const operator = { ...draft('operator'), payee: { type: 'operator', id: 'operator', name: 'Operator' } };

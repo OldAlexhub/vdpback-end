@@ -132,8 +132,8 @@ export function calculateLeases({ data, snapshot, input, gap }) {
   const providerIds = snapshot.providers && new Set(snapshot.providers.map(row => row.id));
   const providerLinks = linkedIds(input?.providerLinks, owners, id(division), false, providerIds);
   const operatorLinks = linkedIds(input?.operatorLinks, [payee.id], id(division), true, snapshot.operators && new Set(snapshot.operators.map((row) => row.id)));
-  const handover = division.code === 'DIV_13' && payee.type === 'operator' && snapshot.providerHandovers?.find(row =>
-    row.operatorId === payee.id && owners.includes(row.ownershipEvidence?.sourceProviderId));
+  const handover = payee.type === 'operator' && snapshot.providerHandovers?.find(row =>
+    row.ownershipEvidence?.independentFrom && row.operatorId === payee.id && owners.includes(row.ownershipEvidence?.sourceProviderId));
   const companyLinks = handover && linkedIds(input?.handoverProviderLinks, [handover.providerId], id(division), false, providerIds);
   const providerHistory = new Map(providerLinks.sources.map((sourceId) => [sourceId, history((input?.providers || []).filter((row) => key(row.providerId) === sourceId), 'provider')]));
   const agreements = new Map();
@@ -146,6 +146,10 @@ export function calculateLeases({ data, snapshot, input, gap }) {
   const operatorHistory = new Map(operatorLinks.sources.map((sourceId) => [sourceId, history((input?.operators || []).filter((row) => key(row.id) === sourceId), 'operator')]));
   const reportedLease = data.adjustments.some((row) => row.treatment === 'deduction' && /\b(lease|leasing|rental)\b/i.test(`${row.type || ''} ${row.description || ''}`));
   for (const week of data.weekly) {
+    if (week.handoverDate) {
+      pending(week, 'lease_partial_week', 'Ownership changed during this week. Verify the dated lease before applying a weekly charge.');
+      continue;
+    }
     if (!input?.available) { pending(week, 'lease_source', 'The Orion lease feed or its identity links could not be loaded.'); continue; }
     if (reportedLease) { pending(week, 'lease_reported_deduction', 'A lease deduction is already present in reported adjustments; an additional lease charge is excluded to avoid charging twice.'); continue; }
     const datedFacts = payee.type === 'operator' ? snapshot.facts.filter(fact => fact.operatorId === payee.id

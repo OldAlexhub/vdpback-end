@@ -80,6 +80,7 @@ test('private signing, ordered countersigning and profile population are divisio
   candidate.roster.status='APPROVED FOR SERVICE';
   const refreshed=(await call(onboarding+'&refresh=true')).data;
   assert.equal(refreshed.openRouteCount,1);
+  assert.deepEqual(refreshed.profileCounts,{total:3,operating:directory.payees.filter(row=>row.hasOperations).length});
   assert.deepEqual(refreshed.payees.map(row=>row.key),[candidate.key]);
   assert.deepEqual(routeReads,[[division.id,false],[division.id,true]]);
   directory.operators[0].roster.status='APPROVED FOR LEASING';

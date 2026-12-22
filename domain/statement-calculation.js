@@ -121,6 +121,12 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     gaps.set(code, { code, message, action, ...(code === 'compass_hours_discrepancy' ? { severity: 'warning' } : {}), count: (previous?.count || 0) + count,
       records: [...new Map([...(previous?.records || []), ...details].map(row => [JSON.stringify(row), row])).values()] });
   };
+  const conflicts = facts.filter(fact => snapshot.providerHandovers?.some(link =>
+    link.providerId === fact.providerId && link.operatorId === fact.operatorId && fact.date < link.effectiveFrom
+    && link.ownershipEvidence?.publishedExceptions?.some(row => row.date === fact.date && row.dutyId === fact.dutyId)));
+  if (conflicts.length) gap('handover_ownership', 'Published company duties precede the confirmed master change.',
+    'Verify the listed Compass duties. The published ownership is retained.', conflicts.length,
+    conflicts.map(fact => record(fact, { reason:'Company duty before the master handover. Published ownership retained.' })));
   if (!terms.length && facts.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
   else for (const term of activeTerms) {
     const missing = [term.schedule.scope !== payee.type ? 'Schedule A rates' : null,

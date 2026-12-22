@@ -5,6 +5,10 @@ import { createProjectDatabase } from '../db/project-database.js';
 import { hashPassword } from '../auth/passwords.js';
 import assert from 'node:assert/strict';
 import { zipSync, strToU8 } from 'fflate';
+import { payeeDirectory, statementPayeeTransition } from '../domain/payees.js';
+import { combineTransitionStatements } from '../domain/statement-transitions.js';
+import { statementRecordMetadata } from '../db/project-statement-records.js';
+import reviews from '../domain/reviewed-div6-handovers.json' with {type:'json'};
 import { orlandoSource, startOrlandoCollector, parseOrlando } from '../db/orlando-fuel.js';
 import { initialCalculationLibrary, calculationEngineView } from '../domain/calculation-engine.js';
 import { lynxScheduleRevisions } from '../domain/division6.js';
@@ -187,6 +191,70 @@ test('an assigned standby without trips remains visible and earns one unit per s
   assert.ok(confirmed.calculation.lines.every(line => line.quantity === 10 && line.amountCents === 22000));
   assert.equal(confirmed.calculation.estimatedCoreCents,220000);
   assert.equal(confirmed.returnedTickets.totals.cash,null);
+});
+
+test('a confirmed Big Star 6 handover keeps both terms, service dates and cash deductions in one draft', async () => {
+  const assigned = {...payee, name:'New Company'};
+  const individual = {id:'operator',name:'Independent',providerId:assigned.id};
+  const data = payeeDirectory({...snapshot,operators:[individual],providers:[{id:'group',name:'BIG STAR-6'},assigned],
+    facts:[{...facts[0],providerId:'group'},facts[1]]});
+  const owner = data.payees.find(row => row.type === 'operator');
+  const link = statementPayeeTransition(data,owner);
+  assert.equal(link.effectiveFrom,'2026-11-23');
+  const tickets = {id:'revision',weeks:[{week:cycle.startDate,rows:facts.map((f,i)=>({
+    partner:i?'NEW COMPANY':'INDEPENDENT',driver:'INDEPENDENT',date:f.date,trips:2,fare:400,tickets:0,passes:0,noPay:0,cash:400,reported:400,difference:0}))}]};
+  function part(recipient,rate) {
+    const own = structuredClone(terms);
+    for(const t of own) {
+      t.schedule.scope=recipient.type;
+      t.schedule.revisionId=recipient.id;
+      t.schedule.rates.find(row=>row.role==='core').amountCents=rate;
+    }
+    const report = calculateStatement(providerStatementData(data,recipient.id,{status:'available',operators:[]},recipient),
+      data,{lynx:{tickets}},own,[]);
+    return {...report,division,cycle,terms:own,selection:{providerId:recipient.id,payeeType:recipient.type,cycleId:cycle.id}};
+  }
+  const before=part(owner,2000), after=part(assigned,2200);
+  const joined=combineTransitionStatements(before,after,link);
+  assert.equal(joined.calculation.knownSubtotalCents,7600);
+  assert.equal(joined.summary.completedTrips,4);
+  assert.equal(joined.selection.providerId,assigned.id);
+  assert.deepEqual(joined.recipientSections.map(s=>s.returnedTickets.totals.cash),[400,400]);
+  assert.deepEqual(joined.weekly.map(w=>w.from),[cycle.startDate,'2026-11-23']);
+  assert.equal(JSON.parse(statementRecordMetadata(joined).summaryJson).returnedTickets.id,tickets.id);
+  assert.throws(()=>combineTransitionStatements({...before,returnedTickets:{id:'old'}},after,link),/tickets changed/);
+  assert.throws(()=>combineTransitionStatements(before,{...after,daily:before.daily},link),/dates conflict/);
+  let state={returnedTickets:[{...tickets,divisionId:division.id,cycleId:cycle.id}]};
+  const db=createProjectDatabase({read:async()=>structuredClone(state),update:async mutate=>{state=await mutate(structuredClone(state));}});
+  await db.saveStatement({...before,contentHash:'before'},actor,now);
+  await db.saveStatement(joined,actor,now);
+  assert.equal(state.statements.length,1);
+  assert.equal((await db.statementQueue(division.id,cycle.id))[0].payeeTransition.operatorId,individual.id);
+});
+
+test('reviewed LYNX conflicts retain exact published company duties and reject stale boundaries',()=>{
+  const review=reviews[0], {operatorId,providerId,sourceProviderId,routeId,runCutId}=review;
+  const duty=(date,dutyId,owner)=>({id:dutyId,date,dutyId,operatorId,providerId:owner,routeId,runCutId,completedTrips:1});
+  const raw={...snapshot,providers:[{id:sourceProviderId,name:'Big Star 6'},{id:providerId,name:'Company'}],
+    operators:[{id:operatorId,providerId,name:'Owner'}],
+    facts:[...review.publishedExceptions.map(r=>duty(r.date,r.dutyId,providerId)),
+      duty(review.lastIndependentDate,review.lastIndependentDutyId,sourceProviderId),
+      duty(review.firstProviderDate,review.firstProviderDutyId,providerId)]};
+  const data=payeeDirectory(raw);
+  assert.equal(data.providerHandovers[0].effectiveFrom,review.effectiveFrom);
+  const period={from:'2026-11-02',to:'2026-11-15'};
+  const scoped={...data,period,facts:data.facts.filter(f=>f.date<=period.to)};
+  const company=data.payees.find(row=>row.id===providerId);
+  const report=calculateStatement(providerStatementData(scoped,providerId,{status:'available',operators:[]},company),scoped,{},[],[]);
+  assert.equal(report.summary.completedTrips,3);
+  assert.deepEqual(report.calculation.gaps.find(g=>g.code==='handover_ownership').records.map(r=>r.dutyId),review.publishedExceptions.map(r=>r.dutyId));
+  assert.ok(scoped.facts.every(f=>f.providerId===providerId));
+  const changed=structuredClone(raw);
+  changed.facts[0].assignmentOverridden=true;
+  assert.deepEqual(payeeDirectory(changed).providerHandovers,[]);
+  changed.facts[0].assignmentOverridden=false;
+  changed.facts.at(-1).dutyId='changed';
+  assert.deepEqual(payeeDirectory(changed).providerHandovers,[]);
 });
 
 test('staff ticket upload recalculates the current draft and rejects a stale replacement', async t => {

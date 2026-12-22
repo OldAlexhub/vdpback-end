@@ -3,9 +3,15 @@
 export const hasReportedService = fact => fact.completedTrips > 0 || fact.revenueHours > 0 || fact.serviceHours > 0 || fact.uber?.totalSupplyHours > 0
   || fact.completedTrips == null && !!fact.hasTripData || !!fact.attendance?.actualStartAt || !!fact.attendance?.actualEndAt;
 
+// Legacy untyped records cannot establish which side of a LYNX handover
+// owned the service. Keep them available under the historical queue rule.
+export const requiresService = statement => statement.division.code === 'DIV_13'
+  || statement.division.code === 'DIV_6' && ['provider','operator'].includes(statement.payee?.type);
+
 // Queue eligibility is separate from financial data: Division 13 does not show
 // an unreleased lease/adjustment-only draft. Keep incomplete reported service.
 export function hasStatementService(statement) {
+  if (statement.division?.code === 'DIV_6' && statement.weekly?.some(week => week.standby?.length)) return true;
   if (typeof statement.hasStatementService === 'boolean') return statement.hasStatementService;
   if (statement.activity && Number.isInteger(statement.activity.serviceRecords)) return statement.activity.serviceRecords > 0;
   if (hasReportedService(statement.summary || {}) || statement.calculation?.lines?.some(row => row.quantity > 0)

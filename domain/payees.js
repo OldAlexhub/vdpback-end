@@ -1,3 +1,5 @@
+import publishedReviews from './reviewed-div6-handovers.json' with { type:'json' };
+
 // These warehouse providers are grouping records, not consolidated payees.
 // Match the division number as a token: Big Star 1 must not match Division 13.
 export function isIndependentGroup(name, divisionCode) {
@@ -5,6 +7,8 @@ export function isIndependentGroup(name, divisionCode) {
   const match = String(name || '').trim().match(/^big\s*star[\s_-]*(?:(?:division|div)[\s_-]*)?0*(\d+)(?=$|[\s_-]|u\b)/i);
   return !!division && !!match && Number(match[1]) === Number(division);
 }
+// Shared onboarding and VDP identity policy. Calculation methods stay division-specific.
+export const supportsHandover = division => ['DIV_6','DIV_13'].includes(division?.code);
 export const hasOperations = (fact) => !!fact.hasTripData || fact.completedTrips > 0 || fact.revenueHours > 0 || fact.serviceHours > 0 || fact.uber?.totalSupplyHours > 0;
 export const payeeKey = (payee) => `${payee.type}:${payee.id}`;
 export function payeeOwnsFact(payee, fact) {
@@ -16,20 +20,36 @@ export function providerHandovers(snapshot) {
   const handovers = [];
   for (const provider of snapshot.providers.filter(row => !groups.has(row.id))) {
     const activity = snapshot.facts.filter(fact => fact.providerId === provider.id);
-    const first = activity.filter(hasOperations).map(fact => fact.date).sort()[0];
+    let first = activity.filter(hasOperations).map(fact => fact.date).sort()[0];
     if (!first || activity.some(fact => !fact.operatorId || fact.date < first)) continue;
     const operators = new Set([...activity.map(fact => fact.operatorId),
       ...snapshot.operators.filter(row => row.providerId === provider.id).map(row => row.id)]);
     if (operators.size !== 1) continue;
     const operatorId = [...operators][0], operator = snapshot.operators.find(row => row.id === operatorId);
     if (!operator || operator.providerId !== provider.id) continue;
+    // A reviewed master change can establish the boundary despite specific
+    // earlier published company duties. Those duties retain their owners.
+    const review = publishedReviews.find(row => row.divisionId === String(snapshot.division.id || snapshot.division._id)
+      && row.operatorId === operatorId && row.providerId === provider.id && groups.has(row.sourceProviderId));
+    if (review) {
+      const exact = fact => fact.operatorId === operatorId && fact.routeId === review.routeId
+        && fact.runCutId === review.runCutId && !fact.assignmentOverridden && hasOperations(fact);
+      const boundary = (date, duty, owner) => snapshot.facts.some(fact => exact(fact) && fact.date === date
+        && fact.dutyId === duty && fact.providerId === owner);
+      if (!boundary(review.lastIndependentDate, review.lastIndependentDutyId, review.sourceProviderId)
+        || !boundary(review.firstProviderDate, review.firstProviderDutyId, provider.id)
+        || activity.some(fact => fact.date < review.effectiveFrom && hasOperations(fact)
+          && (!exact(fact) || !review.publishedExceptions.some(row => row.date === fact.date && row.dutyId === fact.dutyId)))) continue;
+      first = review.effectiveFrom;
+    }
     const prior = snapshot.facts.filter(fact => fact.operatorId === operatorId && fact.date < first && hasOperations(fact));
     const last = prior.map(fact => fact.date).sort().at(-1);
     if (!last || prior.filter(fact => fact.date === last).some(fact => !groups.has(fact.providerId))) continue;
     // A same-day/overlapping group assignment does not establish a clean
     // change date. A later move elsewhere also must not infer this handover.
     if (snapshot.facts.some(fact => fact.operatorId === operatorId && fact.date >= first && fact.providerId !== provider.id && hasOperations(fact))) continue;
-    const ownershipEvidence = snapshot.reviewedHandovers?.find(row => row.providerId === provider.id && row.operatorId === operatorId
+    if (review && last !== review.lastIndependentDate) continue;
+    const ownershipEvidence = review ? { ...review, source:'reviewed_master_change_keep_published' } : snapshot.reviewedHandovers?.find(row => row.providerId === provider.id && row.operatorId === operatorId
       && row.effectiveFrom === first && row.lastIndependentDate === last);
     handovers.push({ providerId: provider.id, operatorId, operatorName: operator.name, effectiveFrom: first,
       ...(ownershipEvidence ? { ownershipEvidence } : {}),

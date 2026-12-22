@@ -1,0 +1,21 @@
+[
+  {
+    "divisionId": "6abd322f05785b75b1794309",
+    "operatorId": "6adf3f4de6c3b2e3bef458be",
+    "sourceProviderId": "6abd9566e4d20a843ea9f057",
+    "providerId": "be5460c30bf625f49f99d285",
+    "runCutId": "6ac3b7b20bdebd151a935beb",
+    "routeId": "6ac3b7b10bdebd151a935bea",
+    "lastIndependentDate": "2026-11-25",
+    "lastIndependentDutyId": "6afdbd8a20d88d252500b74c",
+    "effectiveFrom": "2026-11-30",
+    "masterRevisionId": "6b0d89db25006921b894b090",
+    "firstProviderDate": "2026-12-01",
+    "firstProviderDutyId": "6aff875d01ad2f2cae25260d",
+    "publishedExceptions": [
+      { "date": "2026-11-02", "dutyId": "6adf6cdd69fe97771885b491" },
+      { "date": "2026-11-05", "dutyId": "6ae33ac94a42122a663072b5" },
+      { "date": "2026-11-09", "dutyId": "6ae890756e2e439e178949ac" }
+    ]
+  }
+]

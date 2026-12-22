@@ -1,4 +1,5 @@
 import { buildStatement, StatementError, addDays } from './provider-statements.js';
+import { supportsHandover } from './payees.js';
 import { hasStatementService } from './statement-activity.js';
 import { statementTripDetails } from './statement-trip-details.js';
 
@@ -10,12 +11,23 @@ export function transitionInCycle(transition, cycle) {
 }
 
 export function combineTransitionStatements(independent, provider, transition) {
-  if (!transitionInCycle(transition, provider.cycle) || provider.division.code !== 'DIV_13'
+  if (!transitionInCycle(transition, provider.cycle) || !supportsHandover(provider.division) || provider.division.code !== independent.division.code
     || independent.division.id !== provider.division.id || independent.cycle.id !== provider.cycle.id
     || independent.payee?.type !== 'operator' || independent.payee.id !== transition.operatorId
     || provider.payee?.type !== 'provider' || provider.payee.id !== transition.providerId) throw new StatementError('The warehouse transition does not match these statement recipients.', 409);
   if (!hasStatementService(independent) || !hasStatementService(provider)) return null;
   const parts = [independent, provider];
+  const lynx = provider.division.code === 'DIV_6';
+  if (lynx) {
+    if ((independent.returnedTickets?.id || null) !== (provider.returnedTickets?.id || null))
+      throw new StatementError('Returned tickets changed between recipients. Recalculate this cycle.', 409);
+    for (const part of parts) {
+      const outside = date => part === independent ? date >= transition.effectiveFrom : date < transition.effectiveFrom;
+      if ([...(part.daily || []), ...(part.calculation?.lines || []), ...(part.returnedTickets?.rows || [])].some(row => outside(row.date)) ||
+          part.weekly.some(week => week.standby?.some(item => item.days.some(outside))))
+        throw new StatementError('The service or standby dates conflict with the confirmed handover. Verify the assigned duties.',409);
+    }
+  }
   const money = values => values.every(Number.isSafeInteger) && Number.isSafeInteger(values.reduce((sum, value) => sum + value, 0)) ? values.reduce((sum, value) => sum + value, 0) : null;
   const entries = parts.flatMap(row => row.adjustments || []);
   const trips = parts.flatMap(row => row.calculation?.tripDetails || []);
@@ -41,6 +53,8 @@ export function combineTransitionStatements(independent, provider, transition) {
   const totalKeys = [...new Set(parts.flatMap(row => Object.keys(row.totals)))];
   return { ...buildStatement({ division: provider.division, cycle: provider.cycle, terms: provider.terms,
     data: { provider: provider.provider, payee: provider.payee, payeeTransition: transition, recipientSections,
+      ...(lynx ? { returnedTickets:{ id:provider.returnedTickets?.id || null },
+        summary:{ completedTrips:money(parts.map(row => row.summary?.completedTrips)) } } : {}),
       holidayCalculation: provider.holidayCalculation || independent.holidayCalculation || null,
       activity: { serviceRecords: parts.reduce((sum, row) => sum + (row.activity?.serviceRecords || 0), 0) },
       weekly: recipientSections.flatMap(row => row.weekly.map(week => ({ ...week, payee: row.payee }))),

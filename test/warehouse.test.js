@@ -68,7 +68,7 @@ test('Division 6 forced statement reads share only saved Orlando prices for the 
   let reads = 0;
   const warehouse = createWarehouseService({
     source: {loadSnapshot:async()=>raw,loadAdjustmentLinks:async()=>[],loadCalculationInputs:async()=>({})},
-    sourceSync: {reader:(_name,load)=>load,isFresh:()=>true},
+    sourceSync: {reader:(_name,load)=>load,isFresh:()=>true,track:()=>{}},
     fuelPrices: {orlando:{load:async(from,to)=>{
       reads++;
       assert.deepEqual({from,to},period);

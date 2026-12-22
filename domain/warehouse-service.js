@@ -150,7 +150,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       const serviceFacts = prepared.data.facts.filter(hasReportedService);
       return { divisionId, period, historyPeriod, data: prepared.data, history: prepared.history,
         inputs: once(async () => await source.loadCalculationInputs?.(divisionId, period) || null),
-        orlando: once(async () => fuelPrices.orlando.load(period.from, period.to)),
+        ...(prepared.data.division.code === 'DIV_6' && fuelPrices?.orlando
+          ? { orlando: once(async () => fuelPrices.orlando.load(period.from, period.to)) } : {}),
         identities: once(async () => adjustmentIdentities(prepared.data, await source.loadAdjustmentLinks(prepared.data))),
         servicePayeeKeys: prepared.data.payees.filter(payee => serviceFacts.some(fact => payeeOwnsFact(payee, fact))).map(payee => `${payee.type}:${payee.id}`) };
     },
@@ -198,8 +199,8 @@ export function createWarehouseService({ source, financeSource, identitySource, 
         leaseInput.providerLinks = (await Promise.all(owners.map((owner) => source.loadProviderLinks(owner)))).flat();
         leaseInput.linksAvailable = true;
       } catch { /* A missing identity must not block unrelated adjustments. */ }
-      const reviewedHandover = operatorId && data.division.code === 'DIV_13' && history.providerHandovers?.find(row =>
-        row.operatorId === operatorId && row.ownershipEvidence && period.from < row.effectiveFrom);
+      const reviewedHandover = operatorId && history.providerHandovers?.find(row =>
+        row.operatorId === operatorId && row.ownershipEvidence?.independentFrom && period.from < row.effectiveFrom);
       if (reviewedHandover) {
         try { leaseInput.handoverProviderLinks = await source.loadProviderLinks(reviewedHandover.providerId); }
         catch { /* The independent lease still uses its verified owner where available. */ }

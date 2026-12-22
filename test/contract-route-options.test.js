@@ -30,6 +30,17 @@ test('Division Needs uses open weekdays, exact overrides and the division time z
   assert.throws(() => selectedContractRoutes(closed, [result.routes[0].id], fail), error => error.status === 409);
 });
 
+test('LYNX counts open routes independently of the contracted-hours picker', () => {
+  const data = raw([assignment({}), assignment({assignmentId:'assigned',route:'310',operatorId:'operator'}),
+    assignment({assignmentId:'standby',route:'STBY-1',routeType:'standby'})]);
+  data.division.code = 'DIV_6';
+  const options = buildContractRouteOptions(data);
+  assert.equal(options.applicable,false);
+  assert.equal(openContractRouteCount(options),1);
+  data.revision.assignments = [];
+  assert.equal(openContractRouteCount(buildContractRouteOptions(data)),0);
+});
+
 test('overrides can open selected weekdays; duplicate, overlapping, invalid and foreign selections stay excluded', () => {
   const result = buildContractRouteOptions(raw([assignment({ providerId: 'existing', operatorId: 'operator', status: 'active',
     weekdayOverrides: [{ day: 'TUE', fields: ['provider', 'operator', 'status', 'startTime'], providerId: null, operatorId: null, status: 'unassigned', startTime: '08:00' }] }),

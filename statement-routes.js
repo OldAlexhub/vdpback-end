@@ -5,7 +5,7 @@ import { currentCalendarDate } from './domain/pay-cycles.js';
 import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
 import { calculationEngineView } from './domain/calculation-engine.js';
 import { StatementError, buildStatement, statementTerms } from './domain/provider-statements.js';
-import { directoryPayees, isIndependentGroup, statementPayeeTransition } from './domain/payees.js';
+import { directoryPayees, isIndependentGroup, statementPayeeTransition, supportsHandover } from './domain/payees.js';
 import { contractStatus } from './domain/profile-contracts.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
@@ -66,7 +66,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (!data) throw new StatementError('This provider is not available in this division.', 404);
     if (data.sourceChecks?.orionContractHours === false && division.code !== 'DIV_6') throw new StatementError('Orion contracted-hours history could not be fully checked. Please retry; the previous VDP is retained.', 503);
     if (data.sourceChecks?.compassContractHours === false) throw new StatementError('Compass Provider Assignments or route history could not be verified. Please retry. The previous VDP is retained.', 503);
-    const payeeTransition = division.code === 'DIV_13' ? statementPayeeTransition(directory, payee) : null;
+    const payeeTransition = supportsHandover(division) ? statementPayeeTransition(directory, payee) : null;
     return { ...buildStatement({ division, cycle, data: { ...data, ...(payeeTransition ? { payeeTransition } : {}) }, terms }), selection: { providerId: payee.id, payeeType, cycleId: cycle.id, scheduleId } };
   }
   async function preview(input, division, context = null) {
@@ -138,17 +138,20 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (!directory) throw new StatementError('The source division is unavailable.');
         const candidates = directoryPayees(directory, division).filter(row => {
           if (run.selection) return row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider');
-          if (context?.lynx?.masterInputs && !row.hasOperations) {
+          if (context?.lynx && context.prepared?.servicePayeeKeys) {
+            if (context.prepared.servicePayeeKeys.includes(row.type + ':' + row.id)) return true;
+            if (!context.lynx.masterInputs) return false;
             for (let date=context.cycle.startDate; date <= context.cycle.endDate; date=plusDays(date,7)) {
               const master = weeklyCompassHours(context.lynx.masterInputs,division,row,date,plusDays(date,6),directory.operatorAliases,true);
               if (master.days.some(day => day.routes.length)) return true;
             }
+            return false;
           }
           if (kind === 'holiday') return context.prepared ? context.prepared.servicePayeeKeys.includes(`${row.type}:${row.id}`) : row.hasOperations;
           return row.hasOperations;
         });
         const cycle = context?.cycle || (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
-        const payees = candidates.filter(row => division.code !== 'DIV_13' || row.type !== 'operator' || !candidates.some(other => other.type === 'provider'
+        const payees = candidates.filter(row => !supportsHandover(division) || row.type !== 'operator' || !candidates.some(other => other.type === 'provider'
           && statementPayeeTransition(directory, row)?.providerId === other.id && transitionInCycle(statementPayeeTransition(directory, row), cycle)));
         if (run.selection && !payees.length) throw new StatementError('This VDP recipient is no longer available in the division.');
         const before = await database.statementQueue(division.id, cycleId);

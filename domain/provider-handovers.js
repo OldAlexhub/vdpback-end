@@ -18,6 +18,7 @@ export function providerHandoverRevisions({ library, revisions, division, handov
     if (![providerId, operatorId].every(value => typeof value === 'string' && /^[a-f\d]{24}$/.test(value))
       || typeof effectiveFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) || effectiveFrom > today
       || !Number.isFinite(Date.parse(effectiveFrom)) || new Date(effectiveFrom).toISOString().slice(0, 10) !== effectiveFrom) continue;
+    if (handover.ownershipEvidence?.publishedExceptions?.length) continue;
     const companyTerms = revisions.filter(row => row.kind !== 'contract_hours' && row.divisionId === division.id && sameScope(row, providerId));
     const companySchedule = activeProviderEngine(revisions, division.id, providerId, effectiveFrom);
     const approvedProof = handover.ownershipEvidence?.providerScheduleHash;

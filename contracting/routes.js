@@ -56,7 +56,9 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
     ]);
     await reconcileProviderHandovers(database, div, rows, now());
     const state = await database.getContractingState();
-    res.json({ today:currentCalendarDate(now()), openRouteCount, payees:directoryPayees(rows,div).map((row) => {
+    const payees = directoryPayees(rows, div);
+    const profileCounts = onboarding ? { total:payees.length, operating:payees.filter(row => row.hasOperations).length } : undefined;
+    res.json({ today:currentCalendarDate(now()), openRouteCount, profileCounts, payees:payees.map((row) => {
       const source = profile(rows, row);
       return {...row,phone:source?.mobile || '',signerName:row.type === 'provider' ? source?.manager || '' : row.name,onboarding:onboardingState(state,div,row,source),status:contractStatus(state.library,state.revisions,div,row,currentCalendarDate(now()))};
     }).filter(row => !onboarding || row.onboarding.stage === 'ready_to_prepare'), contracts:state.contracts.filter((row)=>row.division.id===div.id).map((row)=>({ id:row.id,number:row.number,payee:row.payee,contractor:row.contractor,status:row.status,effectiveDate:row.effectiveDate,updatedAt:row.updatedAt,profileSync:row.profileSync })) });
