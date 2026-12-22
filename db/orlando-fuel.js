@@ -52,7 +52,10 @@ export function startOrlandoCollector(database, { fetchImpl = fetch, clock = () 
     });
   }
   tick();
-  return { async close() { stopped = true; clearTimeout(timer); await running; } };
+  return {
+    get ready() { return running; },
+    async close() { stopped = true; clearTimeout(timer); await running; },
+  };
 }
 
 // Screens, previews and even a forced statement sync only see committed rows.

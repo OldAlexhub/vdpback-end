@@ -62,6 +62,29 @@ test('a prepared statement cycle shares large inputs once and produces identical
   await assert.rejects(warehouse.statement(ids.other, ids.provider, period, period, [], null, [], holiday, prepared), /does not match/);
 });
 
+test('Division 6 forced statement reads share only saved Orlando prices for the prepared cycle', async () => {
+  const raw = rawFixture();
+  raw.division = { ...raw.division, type:'standard', code:'DIV_6', timezone:'America/New_York' };
+  let reads = 0;
+  const warehouse = createWarehouseService({
+    source: {loadSnapshot:async()=>raw,loadAdjustmentLinks:async()=>[],loadCalculationInputs:async()=>({})},
+    sourceSync: {reader:(_name,load)=>load,isFresh:()=>true},
+    fuelPrices: {orlando:{load:async(from,to)=>{
+      reads++;
+      assert.deepEqual({from,to},period);
+      return {seriesId:'AAA_ORLANDO_REGULAR',status:'available',observations:[{date:from,price:'3.2510'}]};
+    }}}
+  });
+  const prepared = await warehouse.prepareStatementCycle(ids.division,period);
+  const schedule = {id:'div6-sbp',rates:[{role:'core',unit:'trip',amountCents:2200},{role:'fuel',unit:'completed trip',amountCents:125}]};
+  const terms = [{from:period.from,through:period.to,schedule}];
+  for (let i=0;i<2;i++) {
+    const report = await warehouse.statement(ids.division,ids.provider,period,period,terms,null,[],null,prepared);
+    assert.equal(report.calculation.fuel.rows[0].price,'3.2510');
+  }
+  assert.equal(reads,1);
+});
+
 test('standard provider statements load exact Orion history separately from financial outages; independent and Uber statements do not', async () => {
   const raw = rawFixture(); raw.division = { ...raw.division, type: 'standard', code: 'DIV_6', timezone: 'America/Chicago' };
   const history = orionHistory(40, 'DIV_6', '2026-11-29', ids.provider, ids.division);
