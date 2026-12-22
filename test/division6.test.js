@@ -7,11 +7,14 @@ import assert from 'node:assert/strict';
 import { zipSync, strToU8 } from 'fflate';
 import { payeeDirectory, statementPayeeTransition } from '../domain/payees.js';
 import { combineTransitionStatements } from '../domain/statement-transitions.js';
+import { financeDocuments, financeValue } from '../db/finance-models.js';
+import { statementPerformance } from '../domain/statement-activity.js';
 import { statementRecordMetadata } from '../db/project-statement-records.js';
 import reviews from '../domain/reviewed-div6-handovers.json' with {type:'json'};
 import { orlandoSource, startOrlandoCollector, parseOrlando } from '../db/orlando-fuel.js';
 import { initialCalculationLibrary, calculationEngineView } from '../domain/calculation-engine.js';
 import { lynxScheduleRevisions } from '../domain/division6.js';
+import { providerFinancialReport } from '../domain/provider-financials.js';
 import { providerStatementData, statementTerms } from '../domain/provider-statements.js';
 import { calculateStatement } from '../domain/statement-calculation.js';
 import { calculateFuel } from '../domain/fuel-calculation.js';
@@ -166,6 +169,13 @@ test('Monday master standby is priced at one trip unit per scheduled hour only a
   assert.equal(standbyCurrent(draft,rows),false);
   const ready=calculate(rows);
   assert.equal(ready.calculation.estimatedCoreCents,114400);
+  const estimate = providerFinancialReport({...ready,terms},null,payee.id,cycle.endDate);
+  assert.equal(estimate.incomeCents,114400);
+  assert.equal(estimate.completedTrips,4);
+  assert.equal(estimate.ticketsPending,false);
+  assert.equal(estimate.rows.filter(r=>r.kind==='tickets').reduce((n,r)=>n+r.amountCents,0),800);
+  assert.equal(estimate.rows.filter(r=>r.unit==='standby hour').length,5);
+  assert.equal(providerFinancialReport({...draft,terms},null,payee.id,cycle.endDate).standbyPending,true);
   const finalDay = a.days.at(-1);
   const extra = [{operatorId:a.operatorId,date:finalDay,actualStartAt:finalDay+'T22:30:00Z',amountCents:2200}];
   applyStandby([ready.weekly[0]],extra);
@@ -218,6 +228,10 @@ test('a confirmed Big Star 6 handover keeps both terms, service dates and cash d
   const joined=combineTransitionStatements(before,after,link);
   assert.equal(joined.calculation.knownSubtotalCents,7600);
   assert.equal(joined.summary.completedTrips,4);
+  const metrics = statementPerformance(joined).performance;
+  assert.equal(metrics.completedTrips,4);
+  assert.deepEqual(metrics.recipients,['operator:'+individual.id,'provider:'+assigned.id]);
+  assert.deepEqual(JSON.parse(statementRecordMetadata(joined).summaryJson).performance,metrics);
   assert.equal(joined.selection.providerId,assigned.id);
   assert.deepEqual(joined.recipientSections.map(s=>s.returnedTickets.totals.cash),[400,400]);
   assert.deepEqual(joined.weekly.map(w=>w.from),[cycle.startDate,'2026-11-23']);
@@ -257,14 +271,93 @@ test('reviewed LYNX conflicts retain exact published company duties and reject s
   assert.deepEqual(payeeDirectory(changed).providerHandovers,[]);
 });
 
+test('LYNX queue reads previous native summaries and weights OTP by eligible trips across recipients',()=>{
+  const sections = [{payee,summary:{completedTrips:3,otpPct:1,otpEligible:3,otpOnTime:3,revenueHours:1}},
+    {payee:{id:'op',type:'operator'},summary:{completedTrips:1,otpPct:0,otpEligible:1,otpOnTime:0,missingTripRecords:1,revenueHours:2}}];
+  const body = {id:'draft',division,cycle,payee,recipientSections:sections,summary:{completedTrips:4}};
+  const row = financeDocuments('statements',[body])[0];
+  const expected = {completedTrips:4,partialTrips:true,revenueHours:3,partialHours:false,
+    otpPct:0.75,partialOtp:false,recipients:['provider:'+payee.id,'operator:op']};
+  assert.deepEqual(financeValue(row,true).performance, expected);
+  delete row.__finance.summary.performance;
+  assert.deepEqual(statementPerformance(financeValue(row,true)).performance, expected);
+  assert.equal(statementPerformance({division,summary:{completedTrips:null}}).performance.completedTrips,null);
+});
+
+test('LYNX missing terms preserve trips with unknown earnings and no cross-provider rate',()=>{
+  const unpriced=calculateStatement(providerStatementData(snapshot,payee.id,{status:'available',operators:[]},payee),
+    snapshot,{},[],[]);
+  const report=providerFinancialReport({...unpriced,terms:[]},null,payee.id,cycle.endDate);
+  assert.equal(report.incomeCents,null);
+  assert.equal(report.completedTrips,4);
+  const rows=report.rows.filter(row=>row.kind==='summary');
+  assert.deepEqual(rows.map(row=>row.quantity),[2,2]);
+  assert.ok(rows.every(row=>row.amountCents===null && row.rateCents===null));
+});
+
+test('LYNX provider login sees dated trip estimates before release and cannot select a different provider', async t => {
+  const passwordHash = await hashPassword('provider-fixture-password');
+  let state = {version:1,users:[{id:'provider-6',username:'60001',displayName:'Company',role:'provider',active:true,
+    links:[{providerId:payee.id,divisionId:division.id}],passwordHash}],
+    calculationLibrary:library,calculationRevisions:revisions,statements:[]};
+  const database = createProjectDatabase({mode:'fixture',read:async()=>structuredClone(state),
+    update:async mutate=>{state=await mutate(structuredClone(state));}});
+  let checks=0;
+  const warehouse = {
+    directory:async()=>({...snapshot,providers:[payee],vehicles:[]}),
+    checkProviderActivity:async()=>{checks++;return {checkedAt:now.toISOString()};},
+    statement:async (divisionId,providerId,period,history,assigned,...rest)=>{
+      assert.equal(divisionId,division.id);
+      assert.equal(providerId,payee.id);
+      return calculateStatement(providerStatementData(snapshot,payee.id,{status:'available',operators:[]},payee),
+        snapshot,{lynx:rest.at(-1)},assigned,[]);
+    }
+  };
+  const app = createApp({database,warehouse,sourceSync:{version:()=>1,fresh:f=>f()},sessionSecret:'division-six-test-secret-at-least-32',
+    divisionDirectory:{listDivisions:async()=>[{...division,serviceType:'standard'}]},now:()=>now});
+  const server = app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const origin = 'http://127.0.0.1:'+server.address().port+'/api';
+  const login = await fetch(origin+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:'60001',password:'provider-fixture-password',role:'provider'})});
+  assert.equal(login.status,200);
+  const headers = {cookie:login.headers.get('set-cookie').split(';')[0]};
+  const get = query => fetch(origin+'/provider/financials'+query,{headers});
+  assert.equal((await get('?profile='+division.id+':unlinked')).status,404);
+  const path = '?cycle='+cycle.id;
+  const first = await get(path);
+  assert.equal(first.status,200);
+  const report=await first.json();
+  assert.equal(report.completedTrips,4);
+  assert.equal(report.incomeCents,8800);
+  assert.equal(report.ticketsPending,true);
+  assert.equal(report.subtotalCents,null);
+  assert.equal(report.rows.every(row=>!row.finalized),true);
+  assert.ok(!JSON.stringify(report).includes('revisionId'));
+  const poll = path+'&version='+report.version;
+  assert.equal((await (await get(poll)).json()).unchanged,true);
+  state.returnedTickets=[upload];
+  const updated = await (await get(poll)).json();
+  assert.equal(updated.ticketsPending,false);
+  assert.equal(updated.incomeCents,8800);
+  assert.equal(updated.rows.filter(row=>row.kind==='tickets').length,2);
+  assert.equal((await get('')).status,200);
+  assert.equal(checks,1);
+  assert.equal(state.statements.length,0);
+});
+
 test('staff ticket upload recalculates the current draft and rejects a stale replacement', async t => {
   const passwordHash = await hashPassword('fixture-password');
   let state = {version:1,users:[{...actor,displayName:'Staff',role:'staff',owner:true,passwordHash}],
     calculationLibrary:library,calculationRevisions:revisions,statements:[]};
   const database = createProjectDatabase({mode:'fixture',read:async()=>structuredClone(state),
     update:async mutate=>{state=await mutate(structuredClone(state));}});
+  let finishMaster;
+  const master = new Promise(resolve => {finishMaster=resolve;});
   const warehouse = {
     directory:async()=>({...snapshot,providers:[{...payee,hasOperations:true}],vehicles:[]}),
+    prepareStatementCycle:async()=>({data:await warehouse.directory(),servicePayeeKeys:['provider:'+payee.id],inputs:()=>master}),
     statement:async (...args)=>calculateStatement(providerStatementData(snapshot,payee.id,
       {status:'available',operators:[]},payee),snapshot,{lynx:args.at(-1)},args[4],[])
   };
@@ -291,6 +384,13 @@ test('staff ticket upload recalculates the current draft and rejects a stale rep
   const response = await post();
   assert.equal(response.status,202);
   let {run} = await response.json();
+  const preview = await (await fetch(base+'/statement-queue?cycleId='+cycle.id,{headers})).json();
+  assert.equal(preview.run.phase,'assignments');
+  assert.deepEqual(preview.rows,[]);
+  assert.equal(preview.pending.length,1);
+  assert.equal(preview.pending[0].performance.completedTrips,4);
+  assert.equal(preview.pending[0].id,undefined);
+  finishMaster(null);
   for(let i=0;run.running && i<30;i++){
     const result = await fetch(base+'/statement-queue?cycleId='+cycle.id,{headers});
     run=(await result.json()).run;
@@ -298,6 +398,9 @@ test('staff ticket upload recalculates the current draft and rejects a stale rep
   assert.equal(run.running,false);
   assert.deepEqual(run.errors,[]);
   assert.equal(run.changed,1);
+  const saved = await (await fetch(base+'/statement-queue?cycleId='+cycle.id,{headers})).json();
+  assert.equal(saved.pending,undefined);
+  assert.deepEqual(saved.rows[0].performance,preview.pending[0].performance);
   assert.equal(state.statements[0].returnedTickets.totals.cash,800);
   assert.ok(!JSON.stringify(state).includes(files[0]));
   assert.equal((await post()).status,409);

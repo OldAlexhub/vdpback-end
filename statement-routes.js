@@ -2,10 +2,11 @@ import { applyStatementAdjustments } from './domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
 import { untrustedCrossSite } from './auth/request-origin.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
-import { historyStartDate, reportingPeriod } from './domain/warehouse-performance.js';
+import { statementPerformance } from './domain/statement-activity.js';
+import { historyStartDate, reportingPeriod, summarizePerformance } from './domain/warehouse-performance.js';
 import { calculationEngineView } from './domain/calculation-engine.js';
 import { StatementError, buildStatement, statementTerms } from './domain/provider-statements.js';
-import { directoryPayees, isIndependentGroup, statementPayeeTransition, supportsHandover } from './domain/payees.js';
+import { directoryPayees, isIndependentGroup, payeeKey, payeeOwnsFact, statementPayeeTransition, supportsHandover } from './domain/payees.js';
 import { contractStatus } from './domain/profile-contracts.js';
 import { reconcileProviderHandovers } from './domain/provider-handovers.js';
 import { statementReadiness, statementStream } from './domain/statement-readiness.js';
@@ -123,6 +124,16 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
             const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
             const prepared = await warehouse.prepareStatementCycle?.(division.id, { from: cycle.startDate, to: cycle.endDate }, history);
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
+            // Publish only cycle-scoped service, before waiting on master cuts,
+            // leases or adjustments. No statement IDs or accounting actions.
+            if (division.code === 'DIV_6' && prepared?.servicePayeeKeys && !run.selection) {
+              const keys = new Set(prepared.servicePayeeKeys);
+              run.activity = directoryPayees(directory, division).filter(row => keys.has(payeeKey(row))).map(row => {
+                const summary = summarizePerformance(directory.facts.filter(fact => payeeOwnsFact(row, fact)), []);
+                return { payee: { type: row.type, id: row.id, name: row.name }, ...statementPerformance({ division, summary }) };
+              });
+              run.phase = 'assignments';
+            }
             await reconcileProviderHandovers(database, division, directory, now());
             const [library, revisions, holidayCalculation, hoursCorrections, adjustments] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId), database.getStatementAdjustments?.(division.id,cycleId)]);
             const lynx = division.code === 'DIV_6' ? {
@@ -191,7 +202,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
       run.phase = 'warehouse';
       try { await (force ? freshReads(calculate) : calculate()); }
       catch { run.errors.push({ message: 'Sync could not finish. Previously calculated VDPs are retained.' }); }
-      finally { run.running = false; run.completedAt = now().toISOString(); }
+      finally { if (!run.errors.length) delete run.activity; run.running = false; run.completedAt = now().toISOString(); }
     })();
     if (runs.size > 100) for (const [oldKey, old] of runs) if (!old.running && oldKey !== key) { runs.delete(oldKey); break; }
     return run;
@@ -294,8 +305,13 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (typeof cycleId !== 'string' || !/^VDP-\d{4}-\d{2}-\d{2}$/.test(cycleId)) throw new StatementError('Choose a pay cycle.');
     await database.autoApproveStatements(now());
     // A run that finishes during this read must get one more poll for its final rows.
-    const run = runStatus(runs.get(runKey(division, cycleId)));
-    response.json({ rows: await database.statementQueue(division.id, cycleId), run });
+    const current = runs.get(runKey(division, cycleId));
+    const run = runStatus(current), activity = current?.activity;
+    const rows = await database.statementQueue(division.id, cycleId);
+    // A combined handover VDP replaces both typed service previews.
+    const saved = new Set(rows.flatMap(row => row.performance?.recipients || [payeeKey(row.payee)]));
+    const pending = activity?.filter(row => !saved.has(payeeKey(row.payee)));
+    response.json({ rows, run, ...(pending?.length ? { pending } : {}) });
   }, false));
   app.post(base + '/statement-reviews', requireStaff, handle(async (request, response, division) => {
     if (!request.is('application/json')) throw new StatementError('Send the reviewed VDP as JSON.');

@@ -180,16 +180,17 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       const divisions = await read('divisions', { _id: division }, fields('name code type timezone active pickupWindowMinutes sparePickupOtpPopulation lateToFirstGraceMinutes lateDeployGraceMinutes'), 1);
       if (!divisions.length) return null;
       const dateRange = { $gte: period.from, $lte: period.to };
-      const compassPerformance = performanceSource && divisions[0].type !== 'uber' ? await performanceSource.load(divisionId, period) : null;
+      const performance = performanceSource && divisions[0].type !== 'uber' ? performanceSource.load(divisionId, period) : null;
       const end = new Date(period.to); end.setUTCDate(end.getUTCDate() + 1);
-      const [operators, vehicles, entries, uberDays, issues, routes, rosterStates] = await Promise.all([
+      const [operators, vehicles, entries, uberDays, issues, routes, rosterStates, compassPerformance] = await Promise.all([
         roster('operators', { division }, operatorFields), roster('vehicles', { division }, vehicleFields),
-        compassPerformance ? read('networkkpientries', { division, date: dateRange }, contractOperationsFields)
-          : read('networkkpientries', { division, date: dateRange }, entryFields).then(rows => compactPivitOtp(rows, divisions[0])),
+        Promise.resolve(performance).then(published => published ? read('networkkpientries', { division, date: dateRange }, contractOperationsFields)
+          : read('networkkpientries', { division, date: dateRange }, entryFields).then(rows => compactPivitOtp(rows, divisions[0]))),
         read('uberdriverdays', { division, serviceDate: dateRange }, fields(`division location serviceDate driverUuid operator provider complete metrics.completedTrips ${nested('metrics', UBER_FIELDS.join(' '))} evidence.tripRecords evidence.vehicles.vehicleUuid evidence.vehicles.licensePlate updatedAt`)),
         read('dailyissuelogs', { division, date: { $gte: new Date(period.from), $lt: end } }, fields('division date operator route runCutDay disruptionType')),
         read('routes', { division }, fields('code')),
         read('rosterstates', { division, kind: { $in: ['provider', 'operator'] }, reconciliation: 'linked' }, fields('kind entityId division status sourceStatus reconciliation primarySourceId lastSyncedAt')),
+        performance,
       ]);
       const assignments = entries.flatMap((entry) => [entry.deployment, ...(entry.deployment?.assignments || []), entry.assignmentOverride, ...(entry.components || []).flatMap((part) => [part.assignmentOverride, part.assignment, { operator: part.matchedOperator, provider: part.matchedProvider, vehicle: part.matchedVehicle }])]).filter(Boolean);
       for (const row of compassPerformance || []) assignments.push({ operator: row.operatorId, provider: row.providerId, vehicle: row.vehicleId }, ...(row.vehicleIds || []).map(vehicle => ({ vehicle })));

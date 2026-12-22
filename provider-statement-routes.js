@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { StatementError } from './domain/provider-statements.js';
 import { reportingPeriod } from './domain/warehouse-performance.js';
+import { WORKSPACE_DIVISION_CODES } from './domain/workspace-scope.js';
 import { isIndependentGroup } from './domain/payees.js';
 import { generatePayCycles } from './domain/pay-cycles.js';
 import { statementTripDetails } from './domain/statement-trip-details.js';
@@ -67,7 +68,7 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     const header = { profiles, profile: selected.key, refreshedAt: link.refreshedAt,
       division: { name: division.name, code: division.code, serviceType: division.serviceType, timezone: division.timezone } };
     async function checkActivity(period) {
-      if (division.code !== 'DIV_13' || !warehouse.checkProviderActivity) return;
+      if (!WORKSPACE_DIVISION_CODES.includes(division.code) || !warehouse.checkProviderActivity) return;
       const cycle = generatePayCycles(Number(history.to.slice(0, 4))).find(row => row.startDate <= history.to && history.to <= row.endDate);
       if (!cycle || period.to < cycle.startDate) return;
       header.activity = await warehouse.checkProviderActivity(division.id, history, cycle);
@@ -148,7 +149,7 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
   }));
   app.get('/api/provider/financials', reporting(async (req, res, context) => {
     const { divisionId, providerId, division, history, version, header, links } = context;
-    if (division.code !== 'DIV_13') throw new StatementError('Financials are unavailable for this division.', 404);
+    if (!['DIV_13', 'DIV_6'].includes(division.code)) throw new StatementError('Financials are unavailable for this division.', 404);
     const cycles = [];
     for (let year = Number(history.from.slice(0, 4)); year <= Number(history.to.slice(0, 4)); year++) {
       cycles.push(...generatePayCycles(year).filter(row => row.startDate.startsWith(String(year))
@@ -160,8 +161,17 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
     if (!cycle) throw new StatementError('Choose an available financial cycle.');
     await context.checkActivity({ to: cycle.endDate });
     const inputs = await database.providerFinanceInputs(divisionId, providerId, cycle.id);
+    let lynxVersion;
+    if (division.code === 'DIV_6') {
+      const [tickets, standbyReviews, fuel] = await Promise.all([
+        database.getTickets(divisionId, cycle.id), database.getStandbyReviews(divisionId, cycle.id),
+        database.readOrlandoFuel(cycle.startDate, cycle.endDate),
+      ]);
+      inputs.lynx = { tickets, standbyReviews };
+      lynxVersion = [tickets?.id, standbyReviews.map(row => row.id), fuel.map(row => [row.date, row.price])];
+    }
     const token = version(['financials', cycle.id, inputs.releaseId, inputs.revisions.map(row => row.id),
-      inputs.holiday?.id, inputs.corrections.map(row => row.id), inputs.manualAdjustments]);
+      inputs.holiday?.id, inputs.corrections.map(row => row.id), inputs.manualAdjustments, lynxVersion]);
     if (sourceSync?.version && req.query.version === token) return res.json({ unchanged: true, version: token, activity: header.activity });
     const current = await calculateProviderFinancials({ warehouse, division, providerId, cycle, history, inputs });
     const pushed = inputs.releaseId ? await database.releasedStatement(inputs.releaseId, links) : null;

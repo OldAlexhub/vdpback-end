@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { hasStatementData, hasStatementService } from '../domain/statement-activity.js';
+import { hasStatementData, hasStatementService, statementPerformance } from '../domain/statement-activity.js';
 import { statementRelatedOperator } from '../domain/payees.js';
 
-export const STATEMENT_SUMMARY_VERSION = 9;
+export const STATEMENT_SUMMARY_VERSION = 10;
 
 export const statementRecordId = id => createHash('sha256').update(`statements:id:${id}`).digest('hex');
 const escaped = value => JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -25,7 +25,7 @@ export function statementRecordMetadata(statement) {
   const { id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, calculation } = statement;
   const relatedOperator = statementRelatedOperator(statement);
   const summaryJson = JSON.stringify({ id, version, status, createdAt, updatedAt, contentHash, division, provider, payee, cycle, holidayCalculation: statement.holidayCalculation ? { id: statement.holidayCalculation.id } : null, hasStatementData: hasStatementData(statement),
-    hasStatementService: hasStatementService(statement),
+    hasStatementService: hasStatementService(statement), ...statementPerformance(statement),
     ...(statement.returnedTickets ? { returnedTickets: { id: statement.returnedTickets.id } } : {}),
     ...(statement.payeeTransition ? { payeeTransition: statement.payeeTransition } : {}),
     ...(relatedOperator ? { relatedOperator } : {}),

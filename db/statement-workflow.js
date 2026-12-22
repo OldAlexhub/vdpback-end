@@ -4,7 +4,7 @@ import { retainReviewedUberStandards } from '../domain/calculation-engine.js';
 import { currentCalendarDate } from '../domain/pay-cycles.js';
 import { currentStatements, statementStream, statementPayee, statementReadiness } from '../domain/statement-readiness.js';
 import { isIndependentGroup, statementRelatedOperator } from '../domain/payees.js';
-import { hasStatementData, hasStatementService, requiresService } from '../domain/statement-activity.js';
+import { hasStatementData, hasStatementService, requiresService, statementPerformance } from '../domain/statement-activity.js';
 import { contractHoursAreCurrent } from '../domain/contract-hours-amendments.js';
 import { standbyCurrent } from '../domain/lynx-standby.js';
 import { currentTickets } from '../domain/returned-tickets.js';
@@ -134,7 +134,7 @@ export function statementWorkflow(read, update, readApprovalState = read, { enab
         const relatedOperator = statement.relatedOperator || statementRelatedOperator(statement);
         if (needsRefresh) readiness.ready = false;
         if (readyForPayment && review) readiness.amountCents = review.amountCents;
-        return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle,
+        return { id: statement.id, version: statement.version, contentHash: statement.contentHash, payee, cycle: statement.cycle, ...statementPerformance(statement),
           ...(statement.payeeTransition ? { payeeTransition: structuredClone(statement.payeeTransition) } : {}),
           ...(relatedOperator ? { relatedOperator } : {}),
           readyForPayment, readiness, review, hoursChanged, holidaysChanged, ...(ticketsChanged ? { ticketsChanged } : {}), ...(incentiveChanged ? { incentiveChanged } : {}), compassHoursReview, release: release ? { ...release, approval: approvalFor(data, release.id), recall, current: !recall && release.statementId === statement.id } : null,

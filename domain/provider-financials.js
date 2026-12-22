@@ -82,6 +82,7 @@ function weeklyProgress(week, section, providerId) {
 function lines(report, providerId, through) {
   const section = providerSection(report, providerId);
   const { calculation, terms, operators = [] } = section;
+  const lynx = !!section.returnedTickets;
   const names = new Map(operators.map(row => [row.id, row.name]));
   const assigned = date => assignedSchedule(terms, providerId, date);
   const rows = [], detailed = new Map();
@@ -116,7 +117,7 @@ function lines(report, providerId, through) {
   // trips once from their combined daily amount, never once per duty.
   const groups = new Map();
   for (const line of calculation.lines || []) {
-    const id = key(line.date, line.operatorId, line.unit);
+    const id = key(line.date, line.operatorId, line.unit, lynx && line.basis);
     const total = groups.get(id);
     if (!total) groups.set(id, { ...line });
     else {
@@ -133,10 +134,30 @@ function lines(report, providerId, through) {
     const core = schedule && cents(line.amountCents) !== null ? cents(line.amountCents - (seen?.core || 0)) : null;
     const incentive = schedule && cents(line.earnedIncentiveCents) !== null
       ? cents(line.earnedIncentiveCents - (seen?.incentive || 0)) : null;
-    add(key('summary', line.date, line.operatorId, line.unit), schedule?.revisionId, {
+    add(key('summary', line.date, line.operatorId, line.unit, lynx && line.basis), schedule?.revisionId, {
       kind: 'summary', date: line.date, operator: names.get(line.operatorId) || null, quantity, unit: line.unit,
+      ...(lynx ? { basis: line.basis, rateCents: schedule ? cents(line.rateCents) : null } : {}),
       coreCents: core, incentiveCents: incentive, amountCents: core === null ? null : cents(core + (incentive ?? 0)),
     }, null, line.operatorId);
+  }
+  if (lynx) {
+    // Keep unpriced service visible, without substituting another provider's terms.
+    const dailyUnits = new Map();
+    for (const line of groups.values()) {
+      if (line.unit === 'trip') dailyUnits.set(line.date, (dailyUnits.get(line.date) || 0) + line.quantity);
+    }
+    for (const day of section.daily || []) {
+      const quantity = day.summary?.completedTrips - (dailyUnits.get(day.date) || 0);
+      if (quantity > 0) add(null, null, { kind: 'summary', date: day.date, quantity, unit: 'trip',
+        basis: 'Schedule A pending', coreCents: null, amountCents: null, rateCents: null });
+    }
+    const tickets = section.returnedTickets;
+    if (!tickets.overlap) for (const row of tickets.rows || []) {
+      add(key('cash', row.date, row.operatorId), [tickets.id, row.trips], {
+        kind: 'tickets', date: row.date, operator: names.get(row.operatorId) || null,
+        label: 'Cash collected', treatment: 'deduction', amountCents: cents(row.cash),
+      });
+    }
   }
   for (const entry of section.adjustments || []) {
     add(entry.id ? key('adjustment', entry.id) : null, [entry.operatorId, entry.vehicleId, entry.periodStart, entry.periodEnd], {
@@ -152,7 +173,7 @@ function lines(report, providerId, through) {
   }
   for (const fuel of calculation.fuel?.rows || []) {
     if (!assigned(fuel.date) || fuel.dates?.some(date => date > through)) continue;
-    add(key('fuel', fuel.week, fuel.operatorId, fuel.vehicleClass, fuel.revisionId), fuel.dates, {
+    add(key('fuel', fuel.week, fuel.operatorId, fuel.vehicleClass, fuel.revisionId, lynx && [fuel.date, fuel.vehicleId]), fuel.dates, {
       kind: 'fuel', date: fuel.date, operator: names.get(fuel.operatorId) || null,
       label: 'Fuel reimbursement', treatment: 'credit', amountCents: cents(fuel.amountCents),
     });
@@ -184,10 +205,12 @@ export function providerFinancialReport(current, released, providerId, through) 
   const adjustments = rows.filter(row => row.treatment === 'credit' || row.treatment === 'deduction');
   const known = service.filter(row => Number.isSafeInteger(row.amountCents));
   const incomeCents = known.length ? sum(known.map(row => row.amountCents)) : null;
-  const adjustmentsCents = section.financial?.status === 'available'
+  const tickets = section.returnedTickets;
+  const ticketsPending = !!tickets && (!tickets.complete || !!tickets.overlap);
+  const adjustmentsCents = !ticketsPending && section.financial?.status === 'available'
     ? sum(adjustments.map(row => row.treatment === 'deduction' && row.amountCents !== null ? -row.amountCents : row.amountCents)) : null;
   const partial = section.calculation.gaps?.some(gap => gap.severity !== 'warning')
-    || service.some(row => row.kind === 'summary' || row.coreCents === null || row.incentiveCents === null || row.miles == null);
+    || service.some(row => row.coreCents === null || (!tickets && (row.kind === 'summary' || row.incentiveCents === null || row.miles == null)));
   const byOperator = new Map();
   for (const { operatorId, row } of working) {
     if (!['trip', 'summary'].includes(row.kind) || !Number.isSafeInteger(row.amountCents)) continue;
@@ -197,8 +220,10 @@ export function providerFinancialReport(current, released, providerId, through) 
   }
   return { rows, previous, partial: !!partial, completedTrips: section.summary?.completedTrips ?? null,
     byOperator: [...byOperator.values()].sort((a, b) => b.incomeCents - a.incomeCents),
-    incomeCents, adjustmentsCents, subtotalCents: sum([incomeCents, adjustmentsCents]),
-    weekly: (section.weekly || []).filter(row => row.from <= through
+    incomeCents, adjustmentsCents, subtotalCents: tickets && service.some(row => row.amountCents == null) ? null : sum([incomeCents, adjustmentsCents]),
+    ...(tickets ? { ticketsPending, fuelPending: rows.some(row => row.kind === 'fuel' && row.amountCents == null),
+      standbyPending: section.weekly?.some(week => week.from <= through && week.standby?.some(row => row.status === 'pending')) || false } : {}),
+    weekly: tickets ? [] : (section.weekly || []).filter(row => row.from <= through
       && assignedSchedule(section.terms, providerId, row.from, row.to < through ? row.to : through))
       .map(row => weeklyProgress(row, section, providerId)) };
 }
@@ -217,7 +242,7 @@ export async function calculateProviderFinancials({ warehouse, division, provide
   const { terms, hoursAmendments, holidayCalculation, statementHoursCorrections } = providerStatementOptions(division, providerId, cycle, inputs);
   const range = { from: cycle.startDate, to: cycle.endDate };
   const report = await warehouse.statement(division.id, providerId, range, history, terms, null,
-    hoursAmendments, holidayCalculation, null, statementHoursCorrections);
+    hoursAmendments, holidayCalculation, null, statementHoursCorrections, inputs.lynx || null);
   if (!report || report.sourceChecks?.compassContractHours === false) throw new StatementError('Financial inputs could not be verified. Please try again.', 503);
   return { ...report, terms, adjustments: [...(report.adjustments || []), ...(inputs.manualAdjustments || [])] };
 }

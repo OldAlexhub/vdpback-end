@@ -1,3 +1,34 @@
+// Only these published metrics are needed to list saved and in-progress VDPs.
+// Older native records can project them without loading the full statement.
+const fields = ['completedTrips', 'missingTripRecords', 'revenueHours', 'missingHourRecords',
+  'otpPct', 'otpOnTime', 'otpEligible', 'otpMissingRecords', 'otpEstimated', 'otpCoverage.complete'];
+export const performanceProjection = Object.fromEntries(fields.flatMap(field => [
+  ['summary.' + field, 1], ['recipientSections.summary.' + field, 1],
+]));
+
+export function statementPerformance(statement) {
+  if (statement.division?.code !== 'DIV_6') return {};
+  if (statement.performance) return { performance: statement.performance };
+  const sections = statement.recipientSections?.length ? statement.recipientSections : [statement];
+  const parts = sections.map(section => section.summary || {});
+  const sum = field => {
+    const values = parts.map(part => part[field]).filter(Number.isFinite);
+    return values.length ? values.reduce((a,b) => a+b, 0) : null;
+  };
+  const eligible = sum('otpEligible'), onTime = sum('otpOnTime');
+  return { performance: {
+    completedTrips: sum('completedTrips') ?? statement.summary?.completedTrips ?? null,
+    partialTrips: parts.some(s => s.completedTrips == null || s.missingTripRecords > 0),
+    revenueHours: sum('revenueHours'),
+    partialHours: parts.some(s => s.revenueHours == null || s.missingHourRecords > 0),
+    otpPct: parts.length === 1 ? parts[0].otpPct ?? null
+      : eligible > 0 && onTime != null && parts.every(s => !s.otpEligible || s.otpOnTime != null) ? onTime / eligible : null,
+    partialOtp: parts.some(s => s.otpCoverage?.complete === false || s.otpMissingRecords > 0 || s.otpEstimated || s.otpPct == null),
+    ...(sections.length > 1 && sections.every(s => s.payee?.type && s.payee.id)
+      ? { recipients: sections.map(s => s.payee.type + ':' + s.payee.id) } : {}),
+  } };
+}
+
 // A roster entry or planned duty is not evidence of performed service. One
 // actual clock is evidence of a reported duty whose other clock may need fixing.
 export const hasReportedService = fact => fact.completedTrips > 0 || fact.revenueHours > 0 || fact.serviceHours > 0 || fact.uber?.totalSupplyHours > 0

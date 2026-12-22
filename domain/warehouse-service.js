@@ -99,19 +99,20 @@ export function createWarehouseService({ source, financeSource, identitySource, 
     return { data: { ...history, period, facts, events, providers, operators,
       unassignedRecords: facts.filter((fact) => !operators.some((operator) => operator.id === fact.operatorId)).length }, entry, history };
   }
-  // One shared, on-demand check for the enabled division. No timers, vendor
+  // One shared, on-demand check per enabled division. No timers, vendor
   // recollection, statement saves or full background reconciliation here.
-  let activityCheck;
+  const activityChecks = new Map();
   const service = {
     async checkProviderActivity(divisionId, history, cycle) {
       if (!sourceSync?.fresh || !source.loadPublishedActivity) return null;
       const key = [divisionId, history.from, history.to, cycle.id].join(':');
+      const activityCheck = activityChecks.get(divisionId);
       if (activityCheck?.key === key && (activityCheck.running || clock() - activityCheck.started < 60000)) {
         return activityCheck.promise;
       }
       const last = activityCheck?.key === key ? activityCheck.signature : null;
       const check = { key, started: clock(), running: true, signature: last };
-      activityCheck = check;
+      activityChecks.set(divisionId, check);
       const from = cycle.startDate;
       check.promise = sourceSync.fresh(async () => {
         const activity = await source.loadPublishedActivity(divisionId, { from, to: history.to });
