@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
 import { buildPdf, contractTerms } from './signedPdf.js';
-import { digitalPages, digitalTemplates, division13Template, lynxTemplate, fingerprint, reviseWording } from './digitalForms.js';
+import { STANDARD_SERVICE_CODES, WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';
+import { digitalPages, digitalTemplates, standardTemplate, division13Template, lynxTemplate, fingerprint, reviseWording } from './digitalForms.js';
 import { formFields, renderForm, validateImage } from './formLayout.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
 import { createCalculationRevision, RevisionError, validateTermsDate } from '../domain/calculation-revisions.js';
@@ -18,6 +19,7 @@ const text = (value, label, max = 160, required = true) => { if (typeof value !=
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 export const availableTemplate = (row, division) =>
   (!row.divisionCodes?.length || row.divisionCodes.includes(division.code)) &&
+  (!STANDARD_SERVICE_CODES.includes(division.code) || !row.family.startsWith('bundled-') || (row.formHash && standardTemplate(row,division.code))) &&
   (division.code !== 'DIV_6' || (row.formHash && lynxTemplate(row))) &&
   (division.code !== 'DIV_13' || !row.family.startsWith('bundled-') || (row.formHash && division13Template(row)));
 export const templateView = ({ file, text: ignoredText, textEdits, publication, ...row }) => row;
@@ -28,7 +30,7 @@ export const latestTemplates = (rows, division = null) => {
 export const scope = (payee) => ({ providerId: payee.type === 'provider' ? payee.id : null, operatorId: payee.type === 'operator' ? payee.id : null });
 
 export async function bundledTemplates(division, existing) {
-  if (['DIV_13','DIV_6'].includes(division.code)) return digitalTemplates(existing, division.code);
+  if (WORKSPACE_DIVISION_CODES.includes(division.code)) return digitalTemplates(existing, division.code);
   const rows = [...catalog.agreements.map((row) => ({ ...row, branch: 'serviceagreement' })), ...catalog.schedules.filter((row) => row.divisionCodes.includes(division.code)).map((row) => ({ ...row, branch: 'schedulea' }))];
   const added = [];
   for (const row of rows) {
@@ -157,11 +159,32 @@ export function createContract(state, division, payee, input, actor, now, introV
       }
     }
     const answers = { ...(selected.values || {}) };
+    if (STANDARD_SERVICE_CODES.includes(division.code) && template.branch === 'schedulea') {
+      const blank = catalog.schedules.find(row => row.id === template.financeId);
+      const rates = doc.finance.terms.rates;
+      if (blank && (!Array.isArray(rates) || rates.length !== blank.rates.length || blank.rates.some((rate, i) =>
+        rate.amountCents !== null && Number(rates[i]?.amount) !== rate.amountCents / 100))) {
+        fail('The rates differ from the printed Schedule A. Review the selected form and rates.');
+      }
+      if (template.financeId === 'div7-extended') {
+        const keys = ['rates.core_rate_guarantee','rates.top_up_incentive','rates.incentive_hourly_rate','rates.bonus_rate'];
+        for (const field of doc.fields) {
+          const index = keys.indexOf(field.key);
+          if (index >= 0) answers[field.id] = rates[index].amount;
+        }
+      }
+    }
     const structuredCore = template.branch === 'schedulea' && (contractRoutes?.applicable || selected.terms?.contractCore);
     if (structuredCore) {
       const core = doc.finance.terms.contractCore;
       for (const field of doc.fields.filter(row=>row.fillBy==='staff')) {
-        if (field.key === 'contract_hours_per_week') answers[field.id] = core.weeklyHours;
+        if (field.key === 'contract_hours_per_week' || field.key === 'ada_hours_per_week' || field.key === 'golink_hours_per_week') {
+          // The DART form prints both programs. Only the selected service's
+          // route cut supplies hours. The other program has its own assignment.
+          const other = (division.code === 'DIV_3GL' && field.key === 'ada_hours_per_week')
+            || (division.code === 'DIV_3' && field.key === 'golink_hours_per_week');
+          if (!other) answers[field.id] = core.weeklyHours;
+        }
         const match = field.key.match(/^incentives\.(\d+)\.(number|days|start|end)$/);
         if (match) {
           const route = core.routes?.[Number(match[1])-1];

@@ -1,3 +1,4 @@
+import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { randomUUID } from 'node:crypto';
 import { activeProviderEngine, effectiveRevision, revisionTimeline, sameScope } from './calculation-revisions.js';
 import { agreementForSchedule } from './calculation-engine.js';
@@ -6,6 +7,8 @@ import { currentCalendarDate } from './pay-cycles.js';
 // Candidates come from the full warehouse history, never a client-supplied
 // owner or the selected reporting range. Only project-owned terms are copied.
 export function providerHandoverRevisions({ library, revisions, division, handovers = [], now }) {
+  // The IO and provider forms can have different guarantees and eligibility.
+  if (STANDARD_SERVICE_CODES.includes(division.code)) return [];
   const additions = [], today = currentCalendarDate(now);
   const byProvider = new Map();
   for (const handover of handovers) {

@@ -1,3 +1,4 @@
+import { usesServiceQueue } from '../domain/workspace-scope.js';
 import { createHash } from 'node:crypto';
 import { calculateObjectSize } from 'bson';
 import { statementRecordMetadata } from './project-statement-records.js';
@@ -54,7 +55,7 @@ export function financeValue(row, summary = false) {
   if (!row?.__finance) throw new Error('Finance storage metadata is missing.');
   if (summary && row.__finance.summary) {
     const result = structuredClone(row.__finance.summary);
-    if (result.division?.code === 'DIV_6' && !result.performance) {
+    if (usesServiceQueue(result.division?.code) && !result.performance) {
       result.summary = row.summary;
       for (const [index, section] of (result.recipientSections || []).entries()) {
         section.summary = row.recipientSections?.[index]?.summary;

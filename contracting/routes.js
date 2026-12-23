@@ -8,6 +8,7 @@ import { validateTermsDate } from '../domain/calculation-revisions.js';
 import { reconcileProviderHandovers } from '../domain/provider-handovers.js';
 import { approvedForService, onboardingState } from './onboarding.js';
 import { openContractRouteCount } from '../domain/contract-route-options.js';
+import { WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';
 import { digitalPages, digitalTemplates, templateClauses } from './digitalForms.js';
 import { documentForm, templatePdf, editTemplateWording, availableTemplate, bundledTemplates, createContract, documentPdf, fail, findContract, findToken, latestTemplates, publicView, requestError, reviewTemplate, signDocument, staffView, templateView, checkVersion, log } from './workflow.js';
 
@@ -41,7 +42,7 @@ export function registerContractingRoutes(app, { requireStaff, database, divisio
       const existing = await database.getContractingState(); const added = await bundledTemplates(div,existing.templates);
       if (added.length) await database.updateContracting((state) => {
         // Recheck for concurrent reviews and seeding inside the project transaction.
-        if (['DIV_13','DIV_6'].includes(div.code)) state.templates.push(...digitalTemplates(state.templates, div.code));
+        if (WORKSPACE_DIVISION_CODES.includes(div.code)) state.templates.push(...digitalTemplates(state.templates, div.code));
         else state.templates.push(...added.filter((row) => !state.templates.some((old) => old.family === row.family)));
       });
     })().finally(()=>pending.delete(div.code)));

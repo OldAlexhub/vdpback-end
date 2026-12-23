@@ -8,7 +8,7 @@ import { WORKSPACE_DIVISION_CODES, divisionFeedFilter } from '../domain/workspac
 
 const id = n => String(n).padStart(24, '0');
 const active = { id: id(13), code: 'DIV_13', name: 'Austin', serviceType: 'standard' };
-const paused = { id: id(7), code: 'DIV_7', name: 'Michigan', serviceType: 'standard' };
+const paused = { id: id(32), code: 'DIV_3U', name: 'DART Uber', serviceType: 'uber' };
 
 test('workspace feed roots require an enabled exact canonical division', () => {
   const includes = divisionFeedFilter([active]);
@@ -75,7 +75,7 @@ test('automatic approval preserves paused releases and resumes only when their d
   assert.deepEqual(state.statements, originals);
   await createProjectDatabase(storage, { enabledDivisionCodes: WORKSPACE_DIVISION_CODES }).autoApproveStatements(new Date('2026-12-15T17:00:00Z'));
   assert.equal(updates.length, 1, 'only paused pending releases must not open another statement-body write');
-  await createProjectDatabase(storage, { enabledDivisionCodes: ['DIV_13', 'DIV_6', 'DIV_7'] }).autoApproveStatements(new Date('2026-12-15T17:00:00Z'));
+  await createProjectDatabase(storage, { enabledDivisionCodes: [...WORKSPACE_DIVISION_CODES, paused.code] }).autoApproveStatements(new Date('2026-12-15T17:00:00Z'));
   assert.equal(state.statementApprovals.length, 2);
   assert.deepEqual(state.statements, originals);
 });

@@ -36,8 +36,8 @@ test('a new engine has no document dependency, calculates with renamed rate labe
   assert.equal(created.source, null);
   assert.equal(created.rates[0].amountCents, null);
   assert.equal(engine(view([], null, '2026-12-02', customLibrary), created.id), undefined);
-  const filled = make([], payload(), created.id, customLibrary);
-  assert.equal(engine(view([filled], null, '2026-12-03', customLibrary), created.id).selectedRevision.id, filled.id);
+  const filled = make([], payload(providerA), created.id, customLibrary);
+  assert.equal(engine(view([filled], providerA, '2026-12-03', customLibrary), created.id).selectedRevision.id, filled.id);
   const terms = statementTerms(customLibrary, [filled], division, cycle, created.id, providerA);
   const result = calculated(terms);
   assert.equal(result.calculation.estimatedCoreCents, 24000);
@@ -85,12 +85,11 @@ test('provider engine switches and agreement versions resolve by date, including
   assert.deepEqual(pinned, before);
 });
 
-test('a future additional engine does not remove automatic selection of the sole historical engine', () => {
+test('a sole historical template cannot assign Division 8 rates to a recipient', () => {
   const selectedDivision = { ...division, code: 'DIV_8' };
   const created = createEngine({ library, division: selectedDivision, actor, now, input: { name: 'Future', model: 'trip', tuiMode: 'non_tui', effectiveFrom: '2026-12-10' } });
   const terms = statementTerms({ ...library, schedules: [...library.schedules, created] }, [], selectedDivision, cycle, '', providerA);
-  assert.equal(terms[0].schedule.id, 'div8-provider');
-  assert.equal(terms[0].through, '2026-12-09');
+  assert.deepEqual(terms, []);
 });
 
 test('rate purposes, units, mileage boundaries and division hours methods are validated', () => {

@@ -1,10 +1,14 @@
-// Roll divisions back in here after review. Pausing never deletes their history.
-export const WORKSPACE_DIVISION_CODES = Object.freeze(['DIV_13', 'DIV_6']);
+// The service code is significant. DART and Portland have separate Uber feeds.
+export const STANDARD_SERVICE_CODES = Object.freeze([
+  'DIV_3', 'DIV_3GL', 'DIV_5', 'DIV_7', 'DIV_8', 'DIV_10', 'DIV_11',
+]);
+export const WORKSPACE_DIVISION_CODES = Object.freeze([...STANDARD_SERVICE_CODES, 'DIV_6', 'DIV_13']);
+export const usesServiceQueue = code => code === 'DIV_6' || STANDARD_SERVICE_CODES.includes(code);
 
 export function scopedDivisionDirectory(directory, codes) {
   const enabled = new Set(codes);
   return { ...directory, async listDivisions() {
-    return (await directory.listDivisions()).filter(division => enabled.has(division.code));
+    return (await directory.listDivisions()).filter(division => enabled.has(division.code) && division.serviceType !== 'uber');
   } };
 }
 

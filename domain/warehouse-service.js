@@ -4,6 +4,8 @@ import { prepareSunpassTolls } from './sunpass-tolls.js';
 import { prepareFastrakTolls } from './fastrak-tolls.js';
 import { providerStatementData, financialRecordsForOperator } from './provider-statements.js';
 import { calculateStatement } from './statement-calculation.js';
+import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
+import { tuiActive } from './tui-settings.js';
 import { fuelSettings } from './fuel-rules.js';
 import { payeeDirectory, payeeOwnsFact } from './payees.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
@@ -257,6 +259,7 @@ export function createWarehouseService({ source, financeSource, identitySource, 
       if (lynx) inputs = { ...inputs, lynx };
       if (holidayCalculation) inputs = { ...inputs, holidayCalculation };
       if (data.division.type !== 'uber' && payee.type === 'provider' && data.division.code !== 'DIV_13'
+          && (!STANDARD_SERVICE_CODES.includes(data.division.code) || terms.some(term => tuiActive(term.schedule)))
           && !(data.division.code === 'DIV_6' && terms.length && terms.every(t => t.schedule.id.startsWith('div6-')))) {
         let orionCommitments = { available: false, links: leaseInput.providerLinks || [], canonicalProviderIds: data.providers.map(row => row.id), snapshots: [], eligibilities: [] };
         try {

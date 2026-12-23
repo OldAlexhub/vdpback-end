@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { once } from 'node:events';
 import { initialCalculationLibrary, calculationEngineView, agreementForSchedule, readCalculationDocument } from '../domain/calculation-engine.js';
+import { WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';
 import { openProjectDatabase } from '../db/project-database.js';
 import { createApp } from '../app.js';
 
@@ -57,9 +58,9 @@ test('calculation library persists once in project storage alongside accounts an
   assert.equal((await stat(filename)).mtimeMs, before.mtimeMs);
 });
 
-test('all bundled PDFs match reviewed hashes; documents cannot cross division scope or escape the allowlist', async () => {
+test('enabled calculation references render and cannot cross division scope or escape the allowlist', async () => {
   const library = initialCalculationLibrary();
-  for (const schedule of library.schedules.filter(row => row.source && !row.divisionCodes.includes('DIV_6'))) {
+  for (const schedule of library.schedules.filter(row => row.source && row.divisionCodes.some(code => WORKSPACE_DIVISION_CODES.includes(code) && code !== 'DIV_6'))) {
     const bytes = await readCalculationDocument(library, { ...division, code: schedule.divisionCodes[0] }, schedule.id);
     assert.equal(bytes.subarray(0, 4).toString(), '%PDF');
   }

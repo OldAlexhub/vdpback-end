@@ -22,7 +22,7 @@ import { startupStep, startBackgroundServices } from './startup.js';
 import { createPivitRecollection } from './domain/pivit-recollection.js';
 import { reportingPeriod } from './domain/warehouse-performance.js';
 import { createCompassPerformanceSource } from './db/source-compass-performance.js';
-import { WORKSPACE_DIVISION_CODES, divisionFeedFilter } from './domain/workspace-scope.js';
+import { WORKSPACE_DIVISION_CODES, divisionFeedFilter, scopedDivisionDirectory } from './domain/workspace-scope.js';
 
 dotenv.config({ path: fileURLToPath(new URL('.env', import.meta.url)), quiet: true });
 const resources = [];
@@ -51,7 +51,8 @@ async function start() {
     databaseName: process.env.MONGO_READ_ONLY_DATABASE,
     divisionCodes: WORKSPACE_DIVISION_CODES,
   });
-  const divisionDirectory = sourceSync ? sourceSync.wrap(`mongo-divisions-v2:${WORKSPACE_DIVISION_CODES.join(',')}`, sourceDirectory, ['listDivisions']) : sourceDirectory;
+  const enabledDirectory = sourceSync ? sourceSync.wrap(`mongo-divisions-v2:${WORKSPACE_DIVISION_CODES.join(',')}`, sourceDirectory, ['listDivisions']) : sourceDirectory;
+  const divisionDirectory = scopedDivisionDirectory(enabledDirectory, WORKSPACE_DIVISION_CODES);
   const rawSqlRoster = sqlConfigured(process.env) ? createSqlWarehouseSource({ env: process.env }) : null;
   const sqlRoster = rawSqlRoster && (sourceSync ? sourceSync.wrap(sqlSourceNamespace(process.env, 'sql-rosters-v1'), rawSqlRoster, ['loadRoster'], { lane: 'sql' }) : rawSqlRoster);
   const performanceSource = createCompassPerformanceSource({ sourceSync });

@@ -149,7 +149,7 @@ export function registerProviderStatementRoutes(app, { database, divisionDirecto
   }));
   app.get('/api/provider/financials', reporting(async (req, res, context) => {
     const { divisionId, providerId, division, history, version, header, links } = context;
-    if (!['DIV_13', 'DIV_6'].includes(division.code)) throw new StatementError('Financials are unavailable for this division.', 404);
+    if (!WORKSPACE_DIVISION_CODES.includes(division.code)) throw new StatementError('Financials are unavailable for this division.', 404);
     const cycles = [];
     for (let year = Number(history.from.slice(0, 4)); year <= Number(history.to.slice(0, 4)); year++) {
       cycles.push(...generatePayCycles(year).filter(row => row.startDate.startsWith(String(year))

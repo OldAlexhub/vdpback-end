@@ -1,3 +1,4 @@
+import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { createHash } from 'node:crypto';
 import { summarizePerformance } from './warehouse-performance.js';
 import { calculationEngineView } from './calculation-engine.js';
@@ -157,10 +158,13 @@ export function providerStatementData(data, providerId, financial = { status: 'u
 // Provider settings take precedence; a saved assignment is not proof of a signed contract.
 export function statementTerms(library, revisions, division, cycle, scheduleId, providerId = null, operatorId = null) {
   if (scheduleId && !library.schedules.some((row) => row.id === scheduleId && row.divisionCodes.includes(division.code))) throw new StatementError('Choose an engine from this division.');
+  // A blank Schedule A (including a sole variant) is only a reference.
+  // A typed recipient needs a dated assignment to use it for service.
+  const assignedOnly = division.code === 'DIV_6' || ((providerId || operatorId) && STANDARD_SERVICE_CODES.includes(division.code));
   const segments = [];
   for (let date = cycle.startDate; date <= cycle.endDate; date = addDays(date, 1)) {
     const view = calculationEngineView(library, division, { revisions, on: date, providerId, operatorId });
-    const selectedId = view.activeEngineId || (division.code === 'DIV_6' ? null : scheduleId) || (division.code !== 'DIV_6' && view.schedules.length === 1 ? view.schedules[0].id : null);
+    const selectedId = view.activeEngineId || (!assignedOnly && (scheduleId || (view.schedules.length === 1 && view.schedules[0].id)));
     if (!selectedId) continue;
     const schedule = view.schedules.find((row) => row.id === selectedId);
     if (!schedule) continue; // A new engine must never apply before its start date.

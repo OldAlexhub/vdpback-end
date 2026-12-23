@@ -1,3 +1,4 @@
+import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { withLynxSchedules } from './division6.js';
 import { readFile } from 'node:fs/promises';
 import { effectiveRateAmendment } from './contract-hours-amendments.js';
@@ -91,20 +92,31 @@ export function calculationEngineView(library, division, { revisions = [], on = 
       documentYear: agreement.documentYear, status: agreement.status, source: document(agreement.source, agreement.id),
       scheduleIds: schedules.filter((schedule) => agreementForSchedule(schedule, agreements).id === agreement.id).map((schedule) => schedule.id),
     })),
+    ...(STANDARD_SERVICE_CODES.includes(division.code) ? { references: [
+      { id: 'fuel-policy', name: 'Fuel passthrough policy', source: document({ filename: 'MASTER Fuel Passthrough Policy.pdf', pages: 1, startPage: 1 }, 'fuel-policy') },
+    ] } : {}),
     paymentsEnabled: false,
   };
 }
 
 // Resolve only the reviewed, bundled documents. No request-derived file paths.
-// Hash and serve the same bytes so a changed PDF cannot silently back old rates.
+// Validate the stored catalog identity before rendering the digital edition.
 export async function readCalculationDocument(library, division, documentId) {
   const view = calculationEngineView(library, division);
-  if (![...view.schedules, ...view.agreements].some((item) => item.id === documentId)) return null;
+  if (![...view.schedules, ...view.agreements, ...(view.references || [])].some((item) => item.id === documentId)) return null;
   if (division.code === 'DIV_6') return null;
   const stored = [...library.schedules, ...library.agreements].find((item) => item.id === documentId);
   const bundled = [...catalog.schedules, ...catalog.agreements].find((item) => item.id === documentId);
-  if (!stored.source) return null;
-  if (!bundled || stored.source.file !== bundled.source.file || stored.source.sha256 !== bundled.source.sha256) throw new Error('The source document needs review.');
+  if (documentId !== 'fuel-policy' && !stored.source) return null;
+  if (documentId !== 'fuel-policy' && (!bundled || stored.source.file !== bundled.source.file || stored.source.sha256 !== bundled.source.sha256)) throw new Error('The source document needs review.');
+  if (STANDARD_SERVICE_CODES.includes(division.code) || division.code === 'DIV_13') {
+    const { referenceForm } = await import('../contracting/digitalForms.js');
+    const template = referenceForm(division.code, documentId);
+    if (template) {
+      const { renderForm } = await import('../contracting/formLayout.js');
+      return Buffer.from(await (await renderForm(template)).save());
+    }
+  }
   const content = await readFile(fileURLToPath(new URL(`../../Documents/${bundled.source.file}`, import.meta.url)));
   if (createHash('sha256').update(content).digest('hex') !== stored.source.sha256) throw new Error('The source document has changed.');
   return content;

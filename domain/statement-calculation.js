@@ -1,3 +1,4 @@
+import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { createMileageReader } from './trip-mileage.js';
 import { known, observedHours, weeklyCommitment, uberEarnings } from './statement-inputs.js';
 import { buildTuiRows, dailyRunCutAttendance, summarizeTui, tuiAttainment } from './tui-hours.js';
@@ -64,7 +65,8 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   const payee = data.payee || { type: 'provider', id: providerId };
   const useCompassHours = !uber && snapshot.division.code === 'DIV_13';
   const lynxTrip = snapshot.division.code === 'DIV_6' && terms.length > 0 && terms.every(t => t.schedule.id.startsWith('div6-'));
-  const useOrionHours = !lynxTrip && !uber && payee.type === 'provider' && !useCompassHours;
+  const standard = STANDARD_SERVICE_CODES.includes(snapshot.division.code);
+  const useOrionHours = (!standard || terms.some(term => tuiActive(term.schedule))) && !lynxTrip && !uber && payee.type === 'provider' && !useCompassHours;
   const useSourceHours = useCompassHours || useOrionHours;
   const weeklyTargets = useSourceHours ? data.weekly.map(week => {
     const amendment = payee.type === 'provider' ? effectiveHoursAmendment(inputs?.hoursAmendments || [], String(snapshot.division._id || snapshot.division.id), payee.id, week.from) : null;
@@ -127,7 +129,10 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
   if (conflicts.length) gap('handover_ownership', 'Published company duties precede the confirmed master change.',
     'Verify the listed Compass duties. The published ownership is retained.', conflicts.length,
     conflicts.map(fact => record(fact, { reason:'Company duty before the master handover. Published ownership retained.' })));
-  if (!terms.length && facts.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
+  if (!terms.length && facts.length && standard) {
+    gap('schedule_selection', 'Schedule A pending for this recipient.', 'Enter dated terms in Contracting > Profile setup. Reported service remains unpriced.',
+      1, [record({ from: snapshot.period.from, to: snapshot.period.to }, { field: 'Schedule A', reason: 'No dated assignment for this service.' })]);
+  } else if (!terms.length && facts.length) gap('schedule_selection', 'No engine is available for this provider and cycle.', 'Choose an applicable engine or configure dated provider settings. A sole division engine is selected automatically.');
   else for (const term of activeTerms) {
     const missing = [term.schedule.scope !== payee.type ? 'Schedule A rates' : null,
       term.agreement?.scope !== payee.type || term.agreement?.revisionId === 'original' ? 'service agreement terms' : null].filter(Boolean);
@@ -219,7 +224,11 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     /^(contract_core|orion_contract_hours|compass_contract_hours|holiday_target|tui_period_scope|tui_attendance|contract_hours|historical_commitment|schedule_)/.test(issue.code)
     && issue.records.some(row => row.date <= week.to && (row.through || row.date) >= week.from))).map(week => week.from));
   const lines = [], tripDetails = [], seenMileage = new Set();
+  const unpriced = new Set();
   for (const fact of facts) {
+    // Track service separately from money. Missing terms, classification or
+    // quantities must not remove a duty from the provider's financial view.
+    if (standard) unpriced.add(fact);
     const factTripStart = tripDetails.length;
     const schedule = terms.find((row) => row.from <= fact.date && row.through >= fact.date)?.schedule;
     const fields = schedule ? engineFields(schedule) : null;
@@ -309,6 +318,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       || !Number.isFinite(week?.attainment) && tuiGapWeeks.has(week?.from));
     if (distanceTui && !standbyReview && earnedIncentiveCents === null && !duplicateTuiGap) gap('tui_earned_inputs', 'Earned TUI needs complete weekly service times, contracted windows and applicable mileage tier rates.', 'Resolve the listed service times, weekly target or tier-rate items, then refresh.', 1, [record(fact, { reason: !Number.isFinite(week?.attainment) ? `TUI service hours or the contracted target is unresolved for the week beginning ${week?.from || fact.date}.` : 'Applicable TUI mileage fares are incomplete for this duty.' })]);
     if (earnedIncentiveCents === null) for (const trip of tripDetails.slice(factTripStart)) { trip.incentiveCents = null; trip.tier = null; }
+    if (standard && (quantity > 0 || !(fact.completedTrips > 0 || fact.revenueHours > 0 || fact.serviceHours > 0))) unpriced.delete(fact);
     lines.push({ date: fact.date, operatorId: fact.operatorId, scheduleId: schedule.id, revisionId: schedule.revisionId,
       ...(lynxTrip && standbyReview ? { actualStartAt:fact.attendance?.actualStartAt || null } : {}),
       ...(schedule.rateAmendmentId ? { rateAmendmentId: schedule.rateAmendmentId } : {}),
@@ -369,6 +379,14 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
     if (!current) grouped.set(key, { ...line });
     else { current.quantity += line.quantity; current.amountCents = current.amountCents === null || line.amountCents === null ? null : current.amountCents + line.amountCents; current.mileageCents += line.mileageCents; current.missingMiles += line.missingMiles; for (const field of ['maximumTopUpCents', 'fuelPotentialCents', 'earnedIncentiveCents']) current[field] = current[field] !== null && line[field] !== null ? current[field] + line[field] : null; }
   }
+  const unpricedDays = new Map();
+  for (const fact of unpriced) {
+    const key = JSON.stringify([fact.date, fact.operatorId]);
+    const day = unpricedDays.get(key) || { date: fact.date, operatorId: fact.operatorId, trips: null, hours: null };
+    if (known(fact.completedTrips)) day.trips = (day.trips ?? 0) + fact.completedTrips;
+    if (known(fact.revenueHours)) day.hours = (day.hours ?? 0) + fact.revenueHours;
+    unpricedDays.set(key, day);
+  }
   const result = { ...data, ...(returnedTickets ? { returnedTickets } : {}), ...(includeAdditionalService && inputs?.holidayCalculation ? { holidayCalculation: inputs.holidayCalculation } : {}), activity: { serviceRecords: facts.length }, leaseFrequency: 'weekly', totals: { ...data.totals, leaseCents: lease.amountCents },
     ...(useSourceHours ? { sourceChecks: useCompassHours ? { compassContractHours: !!inputs?.master && Array.isArray(inputs.revisions)
       && (payee.type !== 'provider' || !!inputs.master.providerHours && !weeklyTargets.some(row => row.providerHoursUnavailable)) }
@@ -379,6 +397,7 @@ export function calculateStatement(data, snapshot, inputs, terms, fuelPrices = [
       incentiveComplete: lines.length > 0 && lines.length === facts.length && lines.every(line => Number.isSafeInteger(line.earnedIncentiveCents)),
       knownSubtotalCents: Number.isSafeInteger(knownSubtotalCents) ? knownSubtotalCents : null,
       maximumTopUpCents: sumKnown(lines, 'maximumTopUpCents'), fuelPotentialCents: sumKnown(lines, 'fuelPotentialCents'), fuel, earnings,
+      ...(standard ? { unpricedService: [...unpricedDays.values()] } : {}),
       lines: [...grouped.values()], gaps: [...gaps.values()],
       tui: tuiApplicable ? { ...summarizeTui(tuiRows), rows: tuiRows.map(({ intervals, loggedIntervals, outsideIntervals, breakIntervals, ...row }) => ({ ...row, operatorName: snapshot.operators.find((operator) => operator.id === row.operatorId)?.name || 'Unmatched operator' })) } : null,
       basis: 'Draft calculation from reported activity, selected dated rates and supported Orion lease deductions. Estimates exclude unverified incentives, unresolved lease charges, expense treatment and other identified gaps.' },

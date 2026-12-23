@@ -83,6 +83,7 @@ function lines(report, providerId, through) {
   const section = providerSection(report, providerId);
   const { calculation, terms, operators = [] } = section;
   const lynx = !!section.returnedTickets;
+  const standard = Array.isArray(calculation.unpricedService);
   const names = new Map(operators.map(row => [row.id, row.name]));
   const assigned = date => assignedSchedule(terms, providerId, date);
   const rows = [], detailed = new Map();
@@ -128,7 +129,7 @@ function lines(report, providerId, through) {
   }
   for (const line of groups.values()) {
     const schedule = assigned(line.date);
-    const seen = detailed.get(key(line.date, line.operatorId));
+    const seen = line.unit === 'trip' && detailed.get(key(line.date, line.operatorId));
     const quantity = line.quantity - (seen?.count || 0);
     if (!(quantity > 0)) continue;
     const core = schedule && cents(line.amountCents) !== null ? cents(line.amountCents - (seen?.core || 0)) : null;
@@ -136,9 +137,16 @@ function lines(report, providerId, through) {
       ? cents(line.earnedIncentiveCents - (seen?.incentive || 0)) : null;
     add(key('summary', line.date, line.operatorId, line.unit, lynx && line.basis), schedule?.revisionId, {
       kind: 'summary', date: line.date, operator: names.get(line.operatorId) || null, quantity, unit: line.unit,
-      ...(lynx ? { basis: line.basis, rateCents: schedule ? cents(line.rateCents) : null } : {}),
+      ...(lynx || standard ? { basis: line.basis, rateCents: schedule ? cents(line.rateCents) : null } : {}),
       coreCents: core, incentiveCents: incentive, amountCents: core === null ? null : cents(core + (incentive ?? 0)),
     }, null, line.operatorId);
+  }
+  for (const day of calculation.unpricedService || []) {
+    add(null, null, { kind: 'summary', date: day.date, operator: names.get(day.operatorId) || null,
+      basis: assigned(day.date) ? 'Pricing pending' : 'Schedule A pending',
+      quantity: day.trips > 0 ? day.trips : day.hours, unit: day.trips > 0 ? 'trip' : 'hour',
+      trips: day.trips, hours: day.hours, coreCents: null, incentiveCents: null, amountCents: null, rateCents: null,
+    }, null, day.operatorId);
   }
   if (lynx) {
     // Keep unpriced service visible, without substituting another provider's terms.
@@ -206,11 +214,12 @@ export function providerFinancialReport(current, released, providerId, through) 
   const known = service.filter(row => Number.isSafeInteger(row.amountCents));
   const incomeCents = known.length ? sum(known.map(row => row.amountCents)) : null;
   const tickets = section.returnedTickets;
+  const standard = Array.isArray(section.calculation.unpricedService);
   const ticketsPending = !!tickets && (!tickets.complete || !!tickets.overlap);
   const adjustmentsCents = !ticketsPending && section.financial?.status === 'available'
     ? sum(adjustments.map(row => row.treatment === 'deduction' && row.amountCents !== null ? -row.amountCents : row.amountCents)) : null;
   const partial = section.calculation.gaps?.some(gap => gap.severity !== 'warning')
-    || service.some(row => row.coreCents === null || (!tickets && (row.kind === 'summary' || row.incentiveCents === null || row.miles == null)));
+    || service.some(row => row.coreCents === null || (!standard && !tickets && (row.kind === 'summary' || row.incentiveCents === null || row.miles == null)));
   const byOperator = new Map();
   for (const { operatorId, row } of working) {
     if (!['trip', 'summary'].includes(row.kind) || !Number.isSafeInteger(row.amountCents)) continue;
@@ -218,9 +227,9 @@ export function providerFinancialReport(current, released, providerId, through) 
     group.incomeCents = sum([group.incomeCents, row.amountCents]);
     byOperator.set(operatorId, group);
   }
-  return { rows, previous, partial: !!partial, completedTrips: section.summary?.completedTrips ?? null,
+  return { ...(standard ? { serviceSummary: true } : {}), rows, previous, partial: !!partial, completedTrips: section.summary?.completedTrips ?? null,
     byOperator: [...byOperator.values()].sort((a, b) => b.incomeCents - a.incomeCents),
-    incomeCents, adjustmentsCents, subtotalCents: tickets && service.some(row => row.amountCents == null) ? null : sum([incomeCents, adjustmentsCents]),
+    incomeCents, adjustmentsCents, subtotalCents: (tickets || standard) && service.some(row => row.amountCents == null) ? null : sum([incomeCents, adjustmentsCents]),
     ...(tickets ? { ticketsPending, fuelPending: rows.some(row => row.kind === 'fuel' && row.amountCents == null),
       standbyPending: section.weekly?.some(week => week.from <= through && week.standby?.some(row => row.status === 'pending')) || false } : {}),
     weekly: tickets ? [] : (section.weekly || []).filter(row => row.from <= through

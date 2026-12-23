@@ -1,6 +1,6 @@
 # Compass Finance API
 
-Division 13 bookkeeping, performance, Contracting, VDP and invoice APIs. Source access is read-only; the dedicated project database owns accounts, current drafts, fixed accounting records and caches. Finance never moves funds.
+The standard divisions share bookkeeping, performance, Contracting and VDP APIs. Only Division 13 supports invoicing. Source access is read-only. The dedicated project database owns accounts, current drafts, fixed accounting records and caches. Finance never moves funds.
 
 ## Run and verify
 
@@ -15,7 +15,7 @@ Startup logs each required project, account, calendar, settings and session step
 | Area | Modules |
 | --- | --- |
 | Runtime and HTTP | `server.js`, `startup.js`, `runtime-config.js`, `app.js`, `*-routes.js` |
-| Enabled divisions | `domain/workspace-scope.js` (only `DIV_13`) |
+| Enabled divisions | `domain/workspace-scope.js` (non-Uber service in 3, 5, 6, 7, 8, 10, 11 and 13) |
 | Project domain operations | `db/project-database.js`, `db/statement-workflow.js`, `db/invoice-store.js` |
 | Native Mongo storage | `db/finance-models.js`, `db/mongo-finance-models.js` |
 | Connection protection | `db/project-mongo-config.js` (shared source/project separation checks) |
@@ -34,7 +34,7 @@ All project writes use `MONGO_URL_PROJECT_DATABASE`. `MONGO_URL_READ_ONLY` with 
 
 New native storage uses named collections, indexed scope metadata, one current draft per typed payee/division/cycle and transactional replacement of current consumed cache bodies. Released/approved statements, invoices, contract revisions and audits remain fixed. Unchanged results are reused; failed refreshes retain completed results. See [FINANCE_MODELS.md](FINANCE_MODELS.md) for the model inventory, Monday target policy and guarded migration.
 
-`domain/source-sync.js` schedules reconciliation at 18:00 and 00:00 America/New_York. Its minute timer checks the schedule; it does not reread sources every minute. Division 13 feed roots and their shared dependencies govern manual/scheduled reconciliation. Login, screen reads and normal polling reuse stored results. SQL work has its own bounded lane and CPU-heavy calculation uses a worker.
+`domain/source-sync.js` schedules reconciliation at 18:00 and 00:00 America/New_York. Its minute timer checks the schedule; it does not reread sources every minute. Enabled division feed roots and their shared dependencies govern manual/scheduled reconciliation. Login, screen reads and normal polling reuse stored results. SQL work has its own bounded lane and CPU-heavy calculation uses a worker.
 
 Division 13 financials and staff and provider VDPs read the dated weekly total from Compass Provider Assignments at Monday midnight in the division timezone. Compass already accounts for breaks. The total stays fixed through Sunday. Profile amendments update the signed hours for comparison from their effective Monday. An authorized draft correction applies to one recipient and week. Holiday recalculation uses the saved route weights, preserving worked hours. The manual Pivit sync bridge remains separate.
 
@@ -47,6 +47,8 @@ Do not delete these compatibility modules, local `data/`, reviewed `Documents/` 
 ## Workflow references
 
 The shared calendar (`domain/pay-cycles.js`) supplies biweekly Monday-to-Sunday statement periods and external remittance references. Tests pin the 29 published 2026 rows and continued schedule; no calendar UI or funds execution is needed.
+
+The SignNow editions in the digital forms library include DART provider and owner-operator schedules, both CCCTA / One Seat variants, DDOT provider and extended schedules, COTA, TriMet day and night schedules, and MARTA IO, provider and fleet schedules. The master fuel policy is a reference. The supplied schedules do not activate payee rates. Unassigned service stays visible and unpriced. Missing service classifications, unresolved incentive eligibility and missing dated terms remain review items.
 
 Contracting retains initial setup for existing providers, dated revisions and hours amendments, template reviews, signing links and audited signatures. Account/permission changes invalidate old sessions. Division guards apply to direct staff/provider/signing routes, not just navigation. Provider performance does not require statement delivery.
 

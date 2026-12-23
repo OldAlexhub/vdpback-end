@@ -1,3 +1,4 @@
+import { usesServiceQueue, STANDARD_SERVICE_CODES } from './domain/workspace-scope.js';
 import { applyStatementAdjustments } from './domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
 import { untrustedCrossSite } from './auth/request-origin.js';
@@ -118,7 +119,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (force) warehouse.refresh?.(division.id);
         const history = reportingPeriod({}, now(), division.serviceType);
         let context = null;
-        if (storedRecalculation || division.code === 'DIV_6') {
+        if (storedRecalculation || usesServiceQueue(division.code)) {
           run.phase = 'preparing';
           const prepare = async () => {
             const cycle = (await cyclesFor(division, cycleId.slice(4, 8))).find(row => row.id === cycleId);
@@ -126,13 +127,13 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
             const directory = prepared?.data || await warehouse.directory(division.id, history, history);
             // Publish only cycle-scoped service, before waiting on master cuts,
             // leases or adjustments. No statement IDs or accounting actions.
-            if (division.code === 'DIV_6' && prepared?.servicePayeeKeys && !run.selection) {
+            if (usesServiceQueue(division.code) && prepared?.servicePayeeKeys && !run.selection) {
               const keys = new Set(prepared.servicePayeeKeys);
               run.activity = directoryPayees(directory, division).filter(row => keys.has(payeeKey(row))).map(row => {
                 const summary = summarizePerformance(directory.facts.filter(fact => payeeOwnsFact(row, fact)), []);
                 return { payee: { type: row.type, id: row.id, name: row.name }, ...statementPerformance({ division, summary }) };
               });
-              run.phase = 'assignments';
+              if (division.code === 'DIV_6') run.phase = 'assignments';
             }
             await reconcileProviderHandovers(database, division, directory, now());
             const [library, revisions, holidayCalculation, hoursCorrections, adjustments] = await Promise.all([database.getCalculationLibrary(), database.getCalculationRevisions(), database.getStatementHolidays(division.id, cycleId), database.getStatementHoursCorrections?.(division.id, cycleId), database.getStatementAdjustments?.(division.id,cycleId)]);
@@ -149,6 +150,7 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
         if (!directory) throw new StatementError('The source division is unavailable.');
         const candidates = directoryPayees(directory, division).filter(row => {
           if (run.selection) return row.id === run.selection.providerId && row.type === (run.selection.payeeType || 'provider');
+          if (STANDARD_SERVICE_CODES.includes(division.code) && context?.prepared?.servicePayeeKeys) return context.prepared.servicePayeeKeys.includes(payeeKey(row));
           if (context?.lynx && context.prepared?.servicePayeeKeys) {
             if (context.prepared.servicePayeeKeys.includes(row.type + ':' + row.id)) return true;
             if (!context.lynx.masterInputs) return false;

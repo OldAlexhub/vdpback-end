@@ -1,3 +1,5 @@
+import { usesServiceQueue } from './workspace-scope.js';
+
 // Only these published metrics are needed to list saved and in-progress VDPs.
 // Older native records can project them without loading the full statement.
 const fields = ['completedTrips', 'missingTripRecords', 'revenueHours', 'missingHourRecords',
@@ -7,7 +9,7 @@ export const performanceProjection = Object.fromEntries(fields.flatMap(field => 
 ]));
 
 export function statementPerformance(statement) {
-  if (statement.division?.code !== 'DIV_6') return {};
+  if (!usesServiceQueue(statement.division?.code)) return {};
   if (statement.performance) return { performance: statement.performance };
   const sections = statement.recipientSections?.length ? statement.recipientSections : [statement];
   const parts = sections.map(section => section.summary || {});
@@ -37,7 +39,7 @@ export const hasReportedService = fact => fact.completedTrips > 0 || fact.revenu
 // Legacy untyped records cannot establish which side of a LYNX handover
 // owned the service. Keep them available under the historical queue rule.
 export const requiresService = statement => statement.division.code === 'DIV_13'
-  || statement.division.code === 'DIV_6' && ['provider','operator'].includes(statement.payee?.type);
+  || usesServiceQueue(statement.division.code) && ['provider','operator'].includes(statement.payee?.type);
 
 // Queue eligibility is separate from financial data: Division 13 does not show
 // an unreleased lease/adjustment-only draft. Keep incomplete reported service.

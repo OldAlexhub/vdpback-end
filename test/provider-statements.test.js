@@ -193,7 +193,7 @@ test('statement API enforces authentication, division, shared cycles and unchang
   const previewUrl = base + '/statements/preview?' + new URLSearchParams(input);
   const preview = await (await get(previewUrl)).json();
   assert.equal(preview.totals.creditsCents, 1000);
-  assert.equal(requestedTerms[0].schedule.id, 'div3-provider');
+  assert.deepEqual(requestedTerms, [], 'a reference cannot assign rates to a recipient');
   const automatic = await get(`/api/staff/divisions/${other.id}/statements/preview?` + new URLSearchParams({ providerId, cycleId: cycle.id }));
   assert.equal(automatic.status, 200);
   assert.equal(requestedTerms[0].schedule.id, 'div14-uber');
