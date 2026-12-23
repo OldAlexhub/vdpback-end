@@ -56,12 +56,6 @@
     "sha256": "c8628cd50ca7ecb49d3748e9143d6a404ca4cbb70ac19a8502626ef1b1a35184"
   },
   {
-    "financeId": "div8-provider",
-    "file": "div8-provider.pdf",
-    "filename": "DIV8 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
-    "sha256": "7c704c895760e80f206a5366d6d3a1af527a8d2727bfc9862217b78c8eeee8e0"
-  },
-  {
     "financeId": "div10-day",
     "file": "div10-day.pdf",
     "filename": "DIV10 DayService_Schedule A TUI Rates 2026.xlsx.pdf",
@@ -72,24 +66,6 @@
     "file": "div10-night.pdf",
     "filename": "DIV10 NightService_Schedule A TUI Rates 2026.xlsx.pdf",
     "sha256": "1dc593e12ccd34268cb5b6a05a98c58a1f0d081098446eb511da8fb4f31a0ab4"
-  },
-  {
-    "financeId": "div11-io",
-    "file": "div11-io.pdf",
-    "filename": "DIV11 IO Schedule A TUI Rates 2025.xlsx.pdf",
-    "sha256": "b4f327afe726505b9843f26015a0172610dddae3fd681ee8639259bbb48577ec"
-  },
-  {
-    "financeId": "div11-provider",
-    "file": "div11-provider.pdf",
-    "filename": "DIV11 PROVIDER Schedule A TUI Rates 2025.xlsx.pdf",
-    "sha256": "d8aafa1c3cab13fd846dd3e7853ab993971637a786090f4145904eefb23edae4"
-  },
-  {
-    "financeId": "div11-fleet",
-    "file": "div11-fleet.pdf",
-    "filename": "DIV11 PROVIDER W_Fleet Schedule A TUI Rates 2025.pdf",
-    "sha256": "db175080f9292dbebf03d01e0318be2155f3cf79c5ed0f36d15daac32ceab552"
   },
   {
     "financeId": "div13-provider",

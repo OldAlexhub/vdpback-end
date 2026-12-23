@@ -1,4 +1,4 @@
-import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
+import { isRetiredDivision, STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { withLynxSchedules } from './division6.js';
 import { readFile } from 'node:fs/promises';
 import { effectiveRateAmendment } from './contract-hours-amendments.js';
@@ -68,8 +68,9 @@ export function calculationEngineView(library, division, { revisions = [], on = 
     return { ...value, ...(kind === 'schedules' ? engineFields(value) : {}), history, selectedRevision, inherited,
       latestRevisionId: stream.at(-1)?.id || null };
   };
-  const schedules = library.schedules.filter((schedule) => schedule.divisionCodes.includes(division.code)).map((item) => withRevision(item, 'schedules')).filter(Boolean);
-  const agreements = library.agreements.filter(item => (division.code !== 'DIV_6' || item.tuiMode === 'non_tui' ||
+  const retired = isRetiredDivision(division.code);
+  const schedules = retired ? [] : library.schedules.filter((schedule) => schedule.divisionCodes.includes(division.code)).map((item) => withRevision(item, 'schedules')).filter(Boolean);
+  const agreements = retired ? [] : library.agreements.filter(item => (division.code !== 'DIV_6' || item.tuiMode === 'non_tui' ||
     schedules.some(s => s.tuiMode === 'tui')) && (!item.divisionCodes || item.divisionCodes.includes(division.code))).map((item) => withRevision(item, 'agreements')).filter(Boolean);
   const base = `/api/staff/divisions/${encodeURIComponent(division.id)}/calculation-engine/documents/`;
   const document = (source, id) => source && division.code !== 'DIV_6' ? { filename: source.filename, pages: source.pages, startPage: source.startPage, url: base + encodeURIComponent(id) } : null;

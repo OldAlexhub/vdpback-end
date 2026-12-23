@@ -54,7 +54,7 @@ export function createOrionFinanceSource({ env, fetchImpl = fetch, sqlModule = s
           request.input('from', sqlModule.Date, new Date(`${period.from}T00:00:00Z`));
           request.input('to', sqlModule.Date, new Date(`${period.to}T00:00:00Z`));
           request.input('divisionCode', sqlModule.VarChar(128), divisionCode || '');
-          request.input('sourceDivision', sqlModule.VarChar(128), { DIV_2: '2 - IL', DIV_3: '3 - TX', DIV_3GL: '3 - TX', DIV_3U: '3 - TX', DIV_5: '5 - CA', DIV_6: '6 - FL', DIV_7: '7 - MI', DIV_8: '8 - OH', DIV_10: '10 - OR', DIV_10U: '10 - OR', DIV_11: '11 - GA', DIV_12: '12 - PA', DIV_13: '13 - ATX', DIV_14: '14 - KTX' }[divisionCode] || '');
+          request.input('sourceDivision', sqlModule.VarChar(128), { DIV_2: '2 - IL', DIV_3: '3 - TX', DIV_3GL: '3 - TX', DIV_3U: '3 - TX', DIV_5: '5 - CA', DIV_6: '6 - FL', DIV_7: '7 - MI', DIV_10: '10 - OR', DIV_10U: '10 - OR', DIV_12: '12 - PA', DIV_13: '13 - ATX', DIV_14: '14 - KTX' }[divisionCode] || '');
           request.input('leaseDivision', sqlModule.VarChar(128), divisionCode === 'DIV_13' ? 'LL - 11' : divisionCode || '');
           const parameters = ids.map((value, index) => { request.input(`id${index}`, sqlModule.VarChar(128), value); return `@id${index}`; }).join(',');
           const rows = (await request.query(query.replaceAll('/*ids*/', parameters))).recordset;

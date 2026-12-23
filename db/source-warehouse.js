@@ -146,6 +146,21 @@ export function createWarehouseSource({ uri, databaseName, sourceSync, sqlRoster
       };
       return refresh && sourceSync ? sourceSync.fresh(load) : load();
     },
+    async loadDartProviderRoster(divisionId) {
+      const division = objectId(divisionId);
+      const [program] = await read('divisions', { _id: division }, fields('code'), 1);
+      if (!['DIV_3', 'DIV_3GL'].includes(program?.code)) return null;
+      const [operators, cuts, plans] = await Promise.all([
+        read('operators', { division }, fields('provider')),
+        read('runcuts', { division }, fields('provider weekdayOverrides.provider')),
+        read('weeklysupplyplans', { division }, fields('provider')),
+      ]);
+      const providerIds = objectIds([...operators, ...cuts, ...plans, ...cuts.flatMap(row => row.weekdayOverrides || [])].map(row => row.provider));
+      const providers = providerIds.length ? await read('providers', { _id: { $in: providerIds } }, fields('')) : [];
+      const links = providers.length ? await read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': { $in: objectIds(providers) } },
+        fields('kind orionId profiles.entityId profiles.division')) : [];
+      return { division: program, providers, links };
+    },
     async loadProviderLinks(providerId) {
       return read('rostersourcelinks', { kind: 'provider', 'profiles.entityId': objectId(providerId) }, fields('kind orionId profiles.entityId profiles.division'), 30);
     },

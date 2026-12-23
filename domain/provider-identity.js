@@ -1,7 +1,7 @@
 import { id } from './warehouse-performance.js';
 
 const key = value => String(value ?? '').trim().toLowerCase();
-const region = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 8: 'OH', 10: 'OR', 11: 'GA', 12: 'PA', 13: 'ATX', 14: 'KTX' };
+const region = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 10: 'OR', 12: 'PA', 13: 'ATX', 14: 'KTX' };
 const service = { DIV_3: /^(DART|DARTADA|ADA)$/, DIV_3GL: /^(DARTGL|DARTGOLINK|GOLINK)$/, DIV_3U: /^UBER/, DIV_10: /^TDEV(?:NIGHT)?$/, DIV_10U: /^UBER/ };
 const location = value => key(value).replace(/\s/g, '');
 const matchesLocation = (value, division) => location(value) === location(division.code)

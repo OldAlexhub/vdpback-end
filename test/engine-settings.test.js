@@ -85,10 +85,11 @@ test('provider engine switches and agreement versions resolve by date, including
   assert.deepEqual(pinned, before);
 });
 
-test('a sole historical template cannot assign Division 8 rates to a recipient', () => {
-  const selectedDivision = { ...division, code: 'DIV_8' };
+test('a sole historical template cannot assign rates to a recipient', () => {
+  const selectedDivision = { ...division, code: 'DIV_7' };
+  const historical = library.schedules.find(row => row.id === 'div7-provider');
   const created = createEngine({ library, division: selectedDivision, actor, now, input: { name: 'Future', model: 'trip', tuiMode: 'non_tui', effectiveFrom: '2026-12-10' } });
-  const terms = statementTerms({ ...library, schedules: [...library.schedules, created] }, [], selectedDivision, cycle, '', providerA);
+  const terms = statementTerms({ ...library, schedules: [historical, created] }, [], selectedDivision, cycle, '', providerA);
   assert.deepEqual(terms, []);
 });
 

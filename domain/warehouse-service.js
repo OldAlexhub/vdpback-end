@@ -8,6 +8,7 @@ import { STANDARD_SERVICE_CODES } from './workspace-scope.js';
 import { tuiActive } from './tui-settings.js';
 import { fuelSettings } from './fuel-rules.js';
 import { payeeDirectory, payeeOwnsFact } from './payees.js';
+import { dartEligibleProviders } from './dart-eligibility.js';
 import { providerIdentityLinks, providerRegistrationIds, resolveProviderIdentity } from './provider-identity.js';
 import { createWorkGate } from './work-gate.js';
 import { buildContractRouteOptions } from './contract-route-options.js';
@@ -104,7 +105,17 @@ export function createWarehouseService({ source, financeSource, identitySource, 
   // One shared, on-demand check per enabled division. No timers, vendor
   // recollection, statement saves or full background reconciliation here.
   const activityChecks = new Map();
+  const dartProviders = persist('dart-providers-v1', async ({ divisionId, goLinkId }) => {
+    const ada = await source.loadDartProviderRoster(divisionId);
+    const goLink = await source.loadDartProviderRoster(goLinkId);
+    if (ada?.division.code !== 'DIV_3' || goLink?.division.code !== 'DIV_3GL') throw new Error('DART services unavailable.');
+    const ids = providerRegistrationIds([...ada.links, ...goLink.links]).sort();
+    const registrations = await identitySource.loadProviderRegistrations(ids);
+    const eligibilities = await identitySource.loadContractHours(ids);
+    return dartEligibleProviders(ada, goLink, registrations, eligibilities);
+  });
   const service = {
+    dartProviders,
     async checkProviderActivity(divisionId, history, cycle) {
       if (!sourceSync?.fresh || !source.loadPublishedActivity) return null;
       const key = [divisionId, history.from, history.to, cycle.id].join(':');

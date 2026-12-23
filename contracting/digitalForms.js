@@ -10,12 +10,8 @@ import div5Final from './forms/v1/div5-final.json' with { type: 'json' };
 import div5Supplied from './forms/v1/div5-supplied.json' with { type: 'json' };
 import div7Provider from './forms/v1/div7-provider.json' with { type: 'json' };
 import div7Extended from './forms/v1/div7-extended.json' with { type: 'json' };
-import div8Provider from './forms/v1/div8-provider.json' with { type: 'json' };
 import div10Day from './forms/v1/div10-day.json' with { type: 'json' };
 import div10Night from './forms/v1/div10-night.json' with { type: 'json' };
-import div11Io from './forms/v1/div11-io.json' with { type: 'json' };
-import div11Provider from './forms/v1/div11-provider.json' with { type: 'json' };
-import div11Fleet from './forms/v1/div11-fleet.json' with { type: 'json' };
 import fuelPolicy from './forms/v1/fuel-policy.json' with { type: 'json' };
 import tuiAgreement from './forms/v1/service-tui-2027.json' with { type: 'json' };
 import schedule from './forms/v1/div13-provider.json' with { type: 'json' };
@@ -33,7 +29,7 @@ const lynx = [master, fixed, sbp, standby];
 export const lynxTemplate = row => lynx.some(({ meta }) => row.family === meta.family &&
   row.financeId === meta.financeId && row.branch === meta.branch && row.tuiMode === 'non_tui');
 const schedules = [div3Provider, div3OwnerOperator, div5Final, div5Supplied, div7Provider,
-  div7Extended, div8Provider, div10Day, div10Night, div11Io, div11Provider, div11Fleet];
+  div7Extended, div10Day, div10Night];
 const editions = new Map([...current, ...lynx, ...schedules, serviceStandard2027, fuelPolicy]
   .map(form => [fingerprint(form), form]));
 

@@ -15,7 +15,7 @@ Startup logs each required project, account, calendar, settings and session step
 | Area | Modules |
 | --- | --- |
 | Runtime and HTTP | `server.js`, `startup.js`, `runtime-config.js`, `app.js`, `*-routes.js` |
-| Enabled divisions | `domain/workspace-scope.js` (non-Uber service in 3, 5, 6, 7, 8, 10, 11 and 13) |
+| Enabled divisions | `domain/workspace-scope.js` (non-Uber service in 3, 5, 6, 7, 10 and 13) |
 | Project domain operations | `db/project-database.js`, `db/statement-workflow.js`, `db/invoice-store.js` |
 | Native Mongo storage | `db/finance-models.js`, `db/mongo-finance-models.js` |
 | Connection protection | `db/project-mongo-config.js` (shared source/project separation checks) |
@@ -44,11 +44,17 @@ Division 13 financials and staff and provider VDPs read the dated weekly total f
 
 Do not delete these compatibility modules, local `data/`, reviewed `Documents/` originals, or evidence in `output/` as unused code. An existing legacy project is not automatically migrated at startup. Migration/compaction/cleanup commands are operational tools, not development startup tasks. Their backup, comparison, verification and stop-instance requirements still apply.
 
+## Division 3 and retired divisions
+
+Staff need access to both programs for the shared ADA and GoLink queue. Current warehouse eligibility groups matching Compass providers for display only. Each service keeps its own Schedule A and accounting history.
+
+For Divisions 8 and 11, run `node scripts/retire-division-defaults.js` for a read-only preview. Only the four unchanged, unreferenced default schedules qualify. After review and approval with every Finance process stopped, use `node scripts/retire-division-defaults.js --apply --imports-stopped <reviewed-fingerprint> <new-private-backup-path>`. The script verifies a private library backup and rechecks the original library in the project transaction. It leaves shared directory caches and accounting history intact. Resume only the reviewed build that excludes both divisions.
+
 ## Workflow references
 
 The shared calendar (`domain/pay-cycles.js`) supplies biweekly Monday-to-Sunday statement periods and external remittance references. Tests pin the 29 published 2026 rows and continued schedule; no calendar UI or funds execution is needed.
 
-The SignNow editions in the digital forms library include DART provider and owner-operator schedules, both CCCTA / One Seat variants, DDOT provider and extended schedules, COTA, TriMet day and night schedules, and MARTA IO, provider and fleet schedules. The master fuel policy is a reference. The supplied schedules do not activate payee rates. Unassigned service stays visible and unpriced. Missing service classifications, unresolved incentive eligibility and missing dated terms remain review items.
+The SignNow editions in the digital forms library include DART provider and owner-operator schedules, both CCCTA / One Seat variants, DDOT provider and extended schedules, and TriMet day and night schedules. Divisions 8 and 11 are excluded from imports, templates and calculations. The master fuel policy is a reference. The supplied schedules do not activate payee rates. Unassigned service stays visible and unpriced. Missing service classifications, unresolved incentive eligibility and missing dated terms remain review items.
 
 Contracting retains initial setup for existing providers, dated revisions and hours amendments, template reviews, signing links and audited signatures. Account/permission changes invalidate old sessions. Division guards apply to direct staff/provider/signing routes, not just navigation. Provider performance does not require statement delivery.
 

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parseTemplate } from './templateParser.js';
 import { BadRequest, applyAnswers, autofill, cleanMark, isMark, requireComplete, shapeData } from './answers.js';
 import { buildPdf, contractTerms } from './signedPdf.js';
-import { STANDARD_SERVICE_CODES, WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';
+import { isRetiredDivision, STANDARD_SERVICE_CODES, WORKSPACE_DIVISION_CODES } from '../domain/workspace-scope.js';
 import { digitalPages, digitalTemplates, standardTemplate, division13Template, lynxTemplate, fingerprint, reviseWording } from './digitalForms.js';
 import { formFields, renderForm, validateImage } from './formLayout.js';
 import { calculationEngineView } from '../domain/calculation-engine.js';
@@ -18,6 +18,7 @@ export const fail = (message, status = 400) => { throw new RevisionError(message
 const text = (value, label, max = 160, required = true) => { if (typeof value !== 'string' || value.length > max || (required && !value.trim())) fail(`Enter ${label} (up to ${max} characters).`); return value.trim(); };
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 export const availableTemplate = (row, division) =>
+  !isRetiredDivision(division.code) &&
   (!row.divisionCodes?.length || row.divisionCodes.includes(division.code)) &&
   (!STANDARD_SERVICE_CODES.includes(division.code) || !row.family.startsWith('bundled-') || (row.formHash && standardTemplate(row,division.code))) &&
   (division.code !== 'DIV_6' || (row.formHash && lynxTemplate(row))) &&
@@ -30,6 +31,7 @@ export const latestTemplates = (rows, division = null) => {
 export const scope = (payee) => ({ providerId: payee.type === 'provider' ? payee.id : null, operatorId: payee.type === 'operator' ? payee.id : null });
 
 export async function bundledTemplates(division, existing) {
+  if (isRetiredDivision(division.code)) return [];
   if (WORKSPACE_DIVISION_CODES.includes(division.code)) return digitalTemplates(existing, division.code);
   const rows = [...catalog.agreements.map((row) => ({ ...row, branch: 'serviceagreement' })), ...catalog.schedules.filter((row) => row.divisionCodes.includes(division.code)).map((row) => ({ ...row, branch: 'schedulea' }))];
   const added = [];

@@ -9,26 +9,41 @@ import { calculateStatement } from '../domain/statement-calculation.js';
 import { statementReadiness } from '../domain/statement-readiness.js';
 import { statementPerformance } from '../domain/statement-activity.js';
 import { providerFinancialReport } from '../domain/provider-financials.js';
-import { WORKSPACE_DIVISION_CODES, scopedDivisionDirectory } from '../domain/workspace-scope.js';
+import { WORKSPACE_DIVISION_CODES, scopedDivisionDirectory, divisionFeedFilter } from '../domain/workspace-scope.js';
 import sources from '../contracting/bundled-documents.json' with {type:'json'};
 
 const library = initialCalculationLibrary();
 const expected = {
   DIV_3: ['div3-provider','div3-owner-operator'], DIV_3GL: ['div3-provider','div3-owner-operator'],
   DIV_5: ['div5-final','div5-supplied'], DIV_7: ['div7-provider','div7-extended'],
-  DIV_8: ['div8-provider'], DIV_10: ['div10-day','div10-night'],
-  DIV_11: ['div11-io','div11-provider','div11-fleet'],
+  DIV_10: ['div10-day','div10-night'],
 };
 const division = code => ({id:code,code,serviceType:'standard'});
 const cycle = {startDate:'2026-11-16',endDate:'2026-11-29'};
 const payee = {id:'012345678901234567890123',type:'provider',name:'Transit'};
 
-test('only the nine standard service codes enter the workspace', async () => {
+test('only enabled services enter the workspace and sync, excluding Division 8, Division 11 and Uber', async () => {
   const enabled = [...Object.keys(expected),'DIV_6','DIV_13'];
-  const rows = [...enabled,'DIV_2','DIV_3U','DIV_10U','DIV_12','DIV_14','DIV_99'].map(division);
+  const rows = [...enabled,'DIV_8','DIV_11','DIV_2','DIV_3U','DIV_10U','DIV_12','DIV_14','DIV_99'].map(division);
   rows.push({...division('DIV_10'),serviceType:'uber'});
   const directory = scopedDivisionDirectory({listDivisions:async()=>rows}, WORKSPACE_DIVISION_CODES);
-  assert.deepEqual((await directory.listDivisions()).map(row=>row.code),enabled);
+  const available = await directory.listDivisions();
+  assert.deepEqual(available.map(row=>row.code),enabled);
+  assert.deepEqual([...WORKSPACE_DIVISION_CODES].sort(), enabled.sort());
+  const sync = divisionFeedFilter(available);
+  for (const code of ['DIV_8','DIV_11']) {
+    const div = division(code);
+    assert.equal(library.schedules.some(row => row.divisionCodes.includes(code)), false);
+    assert.deepEqual(await bundledTemplates(div, []), []);
+    const legacy = { ...library.schedules[0], divisionCodes: [code] };
+    const stored = { ...library, schedules: [legacy] };
+    assert.deepEqual(calculationEngineView(stored, div).schedules, []);
+    assert.deepEqual(statementTerms(stored, [], div, cycle, legacy.id, payee.id), []);
+    assert.deepEqual(latestTemplates([legacy], div), []);
+    assert.equal(sync({divisionId:code}),false);
+    assert.equal(sync([{divisionCode:code}]),false);
+    assert.equal(sync({filter:{division:code}}),false);
+  }
 });
 
 test('SignNow editions are digital, division scoped, repeatable and paired with the correct master', async () => {
@@ -103,8 +118,8 @@ test('DART program hours stay separate on each digital signing package',async()=
 });
 
 test('a later assigned rate prices only matching dates and leaves earlier service pending', () => {
-  const div = division('DIV_8');
-  const schedule = library.schedules.find(row=>row.id==='div8-provider');
+  const div = division('DIV_7');
+  const schedule = library.schedules.find(row=>row.id==='div7-provider');
   const assigned = {id:'assigned',kind:'schedules',documentId:schedule.id,divisionId:div.id,providerId:payee.id,
     effectiveFrom:'2026-11-17',terms:documentTerms(schedule,'schedules')};
   assigned.terms.rates.find(row=>row.role==='core').amountCents=2711;

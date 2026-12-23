@@ -20,13 +20,13 @@ async function fixture(t) {
 
 test('division catalogs retain multiple variants and agreement choice follows explicit TUI terms, including per-trip TUI', () => {
   const library = initialCalculationLibrary();
-  assert.equal(library.schedules.length, 21);
+  assert.equal(library.schedules.length, 17);
   const portland = calculationEngineView(library, division);
   assert.deepEqual(portland.schedules.map((row) => row.id), ['div10-day', 'div10-night']);
   assert.equal(portland.schedules[0].paymentBasis, 'Per trip');
   assert.equal(portland.schedules[0].agreementId, 'service-tui-2027');
   assert.equal(calculationEngineView(library, { ...division, code: 'DIV_6' }).schedules[0].agreementId, 'service-standard-2027');
-  assert.equal(calculationEngineView(library, { ...division, code: 'DIV_11' }).schedules.length, 3);
+  assert.equal(calculationEngineView(library, { ...division, code: 'DIV_11' }).schedules.length, 0);
   assert.deepEqual(calculationEngineView(library, { ...division, code: 'DIV_3GL' }).schedules.map((row) => row.id), ['div3-provider', 'div3-owner-operator']);
   assert.deepEqual(calculationEngineView(library, { ...division, code: 'DIV_10U' }).schedules.map((row) => row.id), ['div10-uber']);
   assert.equal(calculationEngineView(library, { ...division, code: 'DIV_NEW' }).schedules.length, 0);
@@ -51,7 +51,7 @@ test('calculation library persists once in project storage alongside accounts an
   const filename = path.join(directory, 'project-demo.json');
   const before = await stat(filename);
   const data = JSON.parse(await readFile(filename, 'utf8'));
-  assert.equal(data.users.length, 1); assert.ok(data.payCycles.length); assert.equal(data.calculationLibrary.schedules.length, 21);
+  assert.equal(data.users.length, 1); assert.ok(data.payCycles.length); assert.equal(data.calculationLibrary.schedules.length, 17);
   const first = await database.getCalculationLibrary(); first.schedules[0].tuiMode = 'non_tui';
   const reopened = await openProjectDatabase({ uri: 'demo://compass-finance', dataDirectory: directory });
   assert.equal((await reopened.getCalculationLibrary()).schedules[0].tuiMode, 'tui');

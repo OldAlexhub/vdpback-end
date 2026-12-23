@@ -5,7 +5,7 @@ import { payeeOwnsFact } from './payees.js';
 import { hasReportedService } from './statement-activity.js';
 
 const key = (value) => String(value ?? '').trim().toLowerCase();
-const region = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 8: 'OH', 10: 'OR', 11: 'GA', 12: 'PA', 13: 'ATX', 14: 'KTX' };
+const region = { 2: 'IL', 3: 'TX', 5: 'CA', 6: 'FL', 7: 'MI', 10: 'OR', 12: 'PA', 13: 'ATX', 14: 'KTX' };
 function date(value) {
   const text = value instanceof Date ? value.toISOString().slice(0, 10) : typeof value === 'string' ? value.slice(0, 10) : '';
   return /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(Date.parse(text)) && new Date(text).toISOString().slice(0, 10) === text ? text : null;

@@ -1,6 +1,7 @@
 import { usesServiceQueue, STANDARD_SERVICE_CODES } from './domain/workspace-scope.js';
 import { applyStatementAdjustments } from './domain/statement-adjustments.js';
 import { randomUUID } from 'node:crypto';
+import { divisionAllowed } from './auth/access.js';
 import { untrustedCrossSite } from './auth/request-origin.js';
 import { currentCalendarDate } from './domain/pay-cycles.js';
 import { statementPerformance } from './domain/statement-activity.js';
@@ -301,6 +302,14 @@ export function registerStatementRoutes(app, { requireStaff, database, divisionD
     if (!draft) throw new StatementError('Reopen the current draft to recalculate its corrected hours.', 409);
     const run = await generate(division, correction.cycleId, request.session.user, false, savedSelection(draft), 'hours');
     response.status(202).json({ accepted: true, run: runStatus(run) });
+  }));
+  app.get(base + '/statement-dart-providers', requireStaff, handle(async (request, response, division) => {
+    const programs = (await divisionDirectory.listDivisions()).filter(row =>
+      row.serviceType === 'standard' && divisionAllowed(request.session.user, row.id));
+    const ada = programs.find(row => row.code === 'DIV_3');
+    const goLink = programs.find(row => row.code === 'DIV_3GL');
+    if (!ada || !goLink || ![ada.id, goLink.id].includes(division.id)) throw new StatementError('Both DART services are required.', 403);
+    response.json({ providers: await warehouse.dartProviders({ divisionId: ada.id, goLinkId: goLink.id }) });
   }));
   app.get(base + '/statement-queue', requireStaff, handle(async (request, response, division) => {
     const cycleId = request.query.cycleId;

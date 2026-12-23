@@ -13,10 +13,13 @@ const paused = { id: id(32), code: 'DIV_3U', name: 'DART Uber', serviceType: 'ub
 test('workspace feed roots require an enabled exact canonical division', () => {
   const includes = divisionFeedFilter([active]);
   for (const query of [{ divisionId: active.id }, [active.id, {}], [{ divisionCode: 'DIV_13' }], { filter: { division: active.id } }, { collection: 'divisions', filter: { _id: active.id } }]) assert.equal(includes(query), true);
-  for (const query of [{ divisionId: paused.id }, [paused.id, {}], [{ divisionCode: 'DIV_13U' }], { filter: { division: { $in: [active.id, paused.id] } } }, [[active.id]], {}, { collection: 'operators', filter: { _id: active.id } }]) assert.equal(includes(query), false);
+  for (const query of [{ divisionId: active.id, goLinkId: paused.id }, { divisionId: paused.id }, [paused.id, {}], [{ divisionCode: 'DIV_13U' }], { filter: { division: { $in: [active.id, paused.id] } } }, [[active.id]], {}, { collection: 'operators', filter: { _id: active.id } }]) assert.equal(includes(query), false);
 });
 
-test('focused staff, provider and signing routes cannot access or mutate paused divisions; automation stays scoped', async t => {
+for (const excluded of [paused, ...[8,11].map(n => ({
+  id: id(n), code: 'DIV_' + n, name: 'Division ' + n, serviceType: 'standard',
+}))]) test('staff, provider, signing and automation exclude ' + excluded.code, async t => {
+  const paused = excluded;
   const providerId = id(101), token = 'a'.repeat(43), sourceReads = [];
   const passwordHash = await hashPassword('fixture-password');
   let state = { users: [{ id: 'staff', username: 'staff', displayName: 'Staff', role: 'staff', owner: true, passwordHash },
@@ -78,4 +81,30 @@ test('automatic approval preserves paused releases and resumes only when their d
   await createProjectDatabase(storage, { enabledDivisionCodes: [...WORKSPACE_DIVISION_CODES, paused.code] }).autoApproveStatements(new Date('2026-12-15T17:00:00Z'));
   assert.equal(state.statementApprovals.length, 2);
   assert.deepEqual(state.statements, originals);
+});
+
+test('DART eligibility requires both program grants and excludes Uber even by direct URL', async t => {
+  const ada = { ...active, id: id(3), code: 'DIV_3' };
+  const go = { ...active, id: id(31), code: 'DIV_3GL' };
+  const passwordHash = await hashPassword('fixture-password');
+  const user = { id: 'staff', username: 'staff', displayName: 'Staff', role: 'staff', passwordHash, divisionIds: [ada.id] };
+  const database = createProjectDatabase({ mode: 'fixture', read: async () => ({ users: [structuredClone(user)] }), update: async () => {} });
+  const calls = [];
+  const app = createApp({ database, sessionSecret: 'workspace-scope-test-secret-at-least-32',
+    divisionDirectory: { listDivisions: async () => [go, paused, ada] },
+    warehouse: { dartProviders: async query => { calls.push(query); return ['verified']; } } });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+  const result = await fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'staff', password: 'fixture-password', role: 'staff' }) });
+  const headers = { cookie: result.headers.get('set-cookie').split(';')[0] };
+  const get = division => fetch(base + '/staff/divisions/' + division.id + '/statement-dart-providers', { headers });
+  assert.equal((await get(ada)).status, 403);
+  assert.equal((await get(go)).status, 403);
+  assert.deepEqual(calls, []);
+  user.divisionIds = null;
+  assert.equal((await get(paused)).status, 403);
+  assert.deepEqual(await (await get(go)).json(), { providers: ['verified'] });
+  assert.deepEqual(calls, [{ divisionId: ada.id, goLinkId: go.id }]);
 });

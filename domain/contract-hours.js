@@ -9,8 +9,8 @@ const key = (value) => String(value || '').trim().toLowerCase();
 const label = (value) => key(value).toUpperCase().replace(/[^A-Z0-9]/g, '');
 const nonnegative = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const round = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-const locationByCode = { DIV_2: '2 - IL', DIV_3: '3 - TX', DIV_3GL: '3 - TX', DIV_3U: '3 - TX', DIV_5: '5 - CA', DIV_6: '6 - FL', DIV_7: '7 - MI', DIV_8: '8 - OH', DIV_10: '10 - OR', DIV_10U: '10 - OR', DIV_11: '11 - GA', DIV_12: '12 - PA', DIV_13: '13 - ATX', DIV_14: '14 - KTX' };
-const eligibilityByCode = { DIV_2: /^UBER/, DIV_3: /^(DART|DARTADA|ADA)$/, DIV_3GL: /^(DARTGL|DARTGOLINK|GOLINK)$/, DIV_3U: /^UBER/, DIV_5: /^(CCCTA|CENTRALCONTRACOSTATRANSITAUTHORITY)$/, DIV_6: /^LYNX$/, DIV_7: /^DDOT$/, DIV_8: /^COTA$/, DIV_10: /^TDEV(?:NIGHT)?$/, DIV_10U: /^UBER/, DIV_11: /^MARTA$/, DIV_12: /^UBER/, DIV_13: /^(CAPMETRO|METROACCESS)$/, DIV_14: /^UBER/ };
+const locationByCode = { DIV_2: '2 - IL', DIV_3: '3 - TX', DIV_3GL: '3 - TX', DIV_3U: '3 - TX', DIV_5: '5 - CA', DIV_6: '6 - FL', DIV_7: '7 - MI', DIV_10: '10 - OR', DIV_10U: '10 - OR', DIV_12: '12 - PA', DIV_13: '13 - ATX', DIV_14: '14 - KTX' };
+const eligibilityByCode = { DIV_2: /^UBER/, DIV_3: /^(DART|DARTADA|ADA)$/, DIV_3GL: /^(DARTGL|DARTGOLINK|GOLINK)$/, DIV_3U: /^UBER/, DIV_5: /^(CCCTA|CENTRALCONTRACOSTATRANSITAUTHORITY)$/, DIV_6: /^LYNX$/, DIV_7: /^DDOT$/, DIV_10: /^TDEV(?:NIGHT)?$/, DIV_10U: /^UBER/, DIV_12: /^UBER/, DIV_13: /^(CAPMETRO|METROACCESS)$/, DIV_14: /^UBER/ };
 
 function matchesDivision(row, division) {
   const location = key(row.eligibility_division_id).toUpperCase();
